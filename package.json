@@ -1,6 +1,6 @@
 {
   "name": "artifacts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -27,9 +27,16 @@
       "types": "./dist/worker.d.ts",
       "default": "./dist/worker.js"
     },
+    "./type": {
+      "types": "./dist/type.d.ts",
+      "default": "./dist/type.js"
+    },
     "./client": {
       "types": "./dist/client.d.ts",
       "default": "./dist/client.js"
+    },
+    "./agent": {
+      "types": "./dist/agent.d.ts"
     },
     "./embed": {
       "types": "./dist/embed.d.ts",

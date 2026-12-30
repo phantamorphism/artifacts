@@ -1,6 +1,6 @@
 // What a document type may contain. One Schema per type; the parser, the renderer and the checks all read it.
 import { EditError } from "./types";
-import type { Doc, Node } from "./types";
+import type { Doc, Node, NodeView } from "./types";
 
 export interface Element {
   /** Elements allowed directly inside. An element has children or text, not both. */
@@ -56,6 +56,6 @@ export function only(rules: Record<string, RegExp | null>): (name: string, value
   };
 }
 
-export function required(node: Node, ...names: string[]): void {
+export function required(node: NodeView, ...names: string[]): void {
   for (const name of names) if (!node.props[name]) throw new EditError("schema", `<${node.kind} id="${node.id}"> needs the attribute "${name}"`);
 }

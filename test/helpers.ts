@@ -4,7 +4,7 @@ import { expect } from "vitest";
 import { callerOf } from "../src/access";
 import type { Caller } from "../src/access";
 import type { Artifact, Replacement } from "../src/artifact";
-import type { Data } from "../src/types/type";
+import type { Data } from "../src/contract";
 import { MAIN } from "../src/core/types";
 
 let n = 0;

@@ -9,7 +9,7 @@
 import { attributeProblem, element } from "./schema";
 import type { Schema } from "./schema";
 import { EditError } from "./types";
-import type { Doc, Node, Props } from "./types";
+import type { Doc, DocView, Node, Props } from "./types";
 
 /** A parsed element, before IDs have been checked against the stored document. */
 export interface Parsed {
@@ -178,7 +178,7 @@ export function render(schema: Schema, doc: Doc, id = doc.root): string {
   return [line(schema, node), ...node.children.map((child) => render(schema, doc, child)), `</${node.kind}>`].join("\n");
 }
 
-export function subtree(doc: Doc, id: string): string[] {
+export function subtree(doc: DocView, id: string): string[] {
   const found: string[] = [];
   const visit = (each: string) => { found.push(each); doc.nodes.get(each)!.children.forEach(visit); };
   visit(id);

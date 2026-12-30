@@ -1,12 +1,8 @@
 // A diagram: shapes with a position, and arrows between them. Agents can't see it, so the type does the parts
 // that need eyes: it sizes shapes to their text, places new ones, arranges the whole, and reports overlaps.
-import { z } from "zod";
-import { only, required } from "../core/schema";
-import type { Edit } from "../core/ops";
-import { escape, escapeAttr } from "../core/text";
-import { EditError } from "../core/types";
-import type { Doc, Node } from "../core/types";
-import type { DocType } from "./type";
+import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
+import type { Doc, Edit, Input, Node } from "../contract";
+import { GUIDES } from "../web.gen";
 
 const SHAPES = ["box", "round", "ellipse", "diamond", "cylinder", "note"] as const;
 const COLORS = ["plain", "blue", "green", "yellow", "red", "purple"] as const;
@@ -18,9 +14,18 @@ const DIAMOND = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidd
 
 interface Box { x: number; y: number; w: number; h: number }
 
-export const diagram: DocType = {
+const text = { type: "string" } as const satisfies Input;
+const shapeKind = { type: "string", enum: SHAPES } as const satisfies Input;
+const color = { type: "string", enum: COLORS } as const satisfies Input;
+const pairOf = { type: "string", pattern: PAIR.source } as const satisfies Input;
+const line = { type: "string", enum: ["solid", "dashed"] } as const satisfies Input;
+
+export const diagram = defineType({
   name: "diagram",
+  label: "Diagram",
   about: "Shapes joined by arrows: flows, architectures, org charts, state machines.",
+  guide: GUIDES["artifact-diagram"]!,
+  icon: "M4 4h7v5H4zM13 15h7v5h-7zM7.5 9v8.500H13",
   schema: {
     root: "diagram",
     elements: {
@@ -52,59 +57,58 @@ export const diagram: DocType = {
     else for (const shape of loose) place(edit, shape.id);
   },
 
-  tool: {
-    name: "artifact_diagram_edit",
-    description: `Change a diagram: add shapes, connect them, change or remove them, all as one change. Give a new shape a short name to connect it in the same call. Leave out positions: shapes are placed for you, and arrange lays out everything again by its arrows.
+  commands: {
+    edit: command({
+      description: `Change a diagram: add shapes, connect them, change or remove them, all as one change. Give a new shape a short name to connect it in the same call. Leave out positions: shapes are placed for you, and arrange lays out everything again by its arrows.
 Removing a shape removes its arrows. To point an arrow somewhere else, use set with from or to. Positions are "x,y" of the top left corner in pixels, y grows downwards.`,
-    input: {
-      title: z.string().optional(),
-      add: z.array(z.object({
-        name: z.string().describe("A name for this call only, to use in connect"),
-        text: z.string(), kind: z.enum(SHAPES).optional(), color: z.enum(COLORS).optional(), at: z.string().regex(PAIR).optional(),
-      })).optional(),
-      connect: z.array(z.object({
-        from: z.string().describe("Id of a shape, or a name from add"), to: z.string(), text: z.string().optional(), line: z.enum(["solid", "dashed"]).optional(),
-      })).optional(),
-      set: z.array(z.object({
-        id: z.string(), text: z.string().optional(), kind: z.enum(SHAPES).optional(), color: z.enum(COLORS).optional(), at: z.string().regex(PAIR).optional(),
-        size: z.string().regex(PAIR).optional(), line: z.enum(["solid", "dashed"]).optional(), from: z.string().optional(), to: z.string().optional(),
-      })).optional().describe("Shapes and arrows to change"),
-      remove: z.array(z.string()).optional().describe("Ids of shapes and arrows"),
-      arrange: z.enum(["right", "down"]).optional().describe("Lay the whole diagram out again, flowing this way. Overrides positions people chose"),
-    },
-    run(edit, input) {
-      const names = new Map<string, string>();
-      const shape = (ref: string) => {
-        const id = names.get(ref) ?? ref;
-        if (edit.node(id)?.kind !== "shape") throw new EditError("no_such_node", `there is no shape "${ref}"`);
-        return id;
-      };
-      for (const id of input.remove ?? []) {
-        if (!["shape", "arrow"].includes(edit.node(id)?.kind ?? "")) throw new EditError("no_such_node", `there is no shape or arrow ${id}`);
-        edit.remove(id);
-      }
-      if (input.title !== undefined) edit.set(edit.doc.root, "title", input.title);
-      for (const { name, text, ...rest } of input.add ?? []) {
-        if (names.has(name)) throw new EditError("bad_input", `two new shapes are called "${name}"`);
-        names.set(name, edit.insert(edit.last(edit.doc.root), "shape", { "#text": text.trim(), ...defined(rest) }));
-      }
-      const arrows: string[] = [];
-      for (const { from, to, text, line } of input.connect ?? []) {
-        arrows.push(edit.insert(edit.last(edit.doc.root), "arrow", { "#text": text?.trim() ?? "", from: shape(from), to: shape(to), ...defined({ line }) }));
-      }
-      for (const { id, text, ...rest } of input.set ?? []) {
-        const node = edit.node(id);
-        if (!node || node.id === edit.doc.root) throw new EditError("no_such_node", `there is no shape or arrow ${id}`);
-        if (text !== undefined) edit.set(id, "#text", text.trim());
-        for (const [prop, value] of Object.entries(defined(rest))) edit.set(id, prop, prop === "from" || prop === "to" ? shape(value) : value);
-      }
-      if (input.arrange) arrange(edit, input.arrange);
-      const remarks = names.size ? [`New shapes: ${[...names].map(([name, id]) => `${name} is ${id}`).join(", ")}.`] : [];
-      if (arrows.length) remarks.push(`New arrows: ${arrows.join(", ")}.`);
-      const clashes = overlaps(edit.doc);
-      if (clashes.length) remarks.push(`These shapes overlap: ${clashes.map((c) => c.join(" and ")).join(", ")}.`);
-      return remarks;
-    },
+      input: { type: "object", properties: {
+        title: text,
+        add: { type: "array", items: { type: "object", required: ["name", "text"], properties: {
+          name: { type: "string", description: "A name for this call only, to use in connect" }, text, kind: shapeKind, color, at: pairOf,
+        } } },
+        connect: { type: "array", items: { type: "object", required: ["from", "to"], properties: {
+          from: { type: "string", description: "Id of a shape, or a name from add" }, to: text, text, line,
+        } } },
+        set: { type: "array", description: "Shapes and arrows to change", items: { type: "object", required: ["id"], properties: {
+          id: text, text, kind: shapeKind, color, at: pairOf, size: pairOf, line, from: text, to: text,
+        } } },
+        remove: { type: "array", items: text, description: "Ids of shapes and arrows" },
+        arrange: { type: "string", enum: ["right", "down"], description: "Lay the whole diagram out again, flowing this way. Overrides positions people chose" },
+      } },
+      run(edit, input) {
+        const names = new Map<string, string>();
+        const shape = (ref: string) => {
+          const id = names.get(ref) ?? ref;
+          if (edit.node(id)?.kind !== "shape") throw new EditError("no_such_node", `there is no shape "${ref}"`);
+          return id;
+        };
+        for (const id of input.remove ?? []) {
+          if (!["shape", "arrow"].includes(edit.node(id)?.kind ?? "")) throw new EditError("no_such_node", `there is no shape or arrow ${id}`);
+          edit.remove(id);
+        }
+        if (input.title !== undefined) edit.set(edit.doc.root, "title", input.title);
+        for (const { name, text, ...rest } of input.add ?? []) {
+          if (names.has(name)) throw new EditError("bad_input", `two new shapes are called "${name}"`);
+          names.set(name, edit.insert(edit.last(edit.doc.root), "shape", { "#text": text.trim(), ...defined(rest) }));
+        }
+        const arrows: string[] = [];
+        for (const { from, to, text, line } of input.connect ?? []) {
+          arrows.push(edit.insert(edit.last(edit.doc.root), "arrow", { "#text": text?.trim() ?? "", from: shape(from), to: shape(to), ...defined({ line }) }));
+        }
+        for (const { id, text, ...rest } of input.set ?? []) {
+          const node = edit.node(id);
+          if (!node || node.id === edit.doc.root) throw new EditError("no_such_node", `there is no shape or arrow ${id}`);
+          if (text !== undefined) edit.set(id, "#text", text.trim());
+          for (const [prop, value] of Object.entries(defined(rest))) edit.set(id, prop, prop === "from" || prop === "to" ? shape(value) : value);
+        }
+        if (input.arrange) arrange(edit, input.arrange);
+        const remarks = names.size ? [`New shapes: ${[...names].map(([name, id]) => `${name} is ${id}`).join(", ")}.`] : [];
+        if (arrows.length) remarks.push(`New arrows: ${arrows.join(", ")}.`);
+        const clashes = overlaps(edit.doc);
+        if (clashes.length) remarks.push(`These shapes overlap: ${clashes.map((c) => c.join(" and ")).join(", ")}.`);
+        return remarks;
+      },
+    }),
   },
 
   view(doc) {
@@ -142,7 +146,7 @@ h1{font-size:1.5rem;line-height:1.2;margin:0 0 .6rem;letter-spacing:-.01em}.scro
 .box{border-radius:5px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:2px;border-style:dashed;text-align:start;justify-content:start}
 .cylinder{border-radius:50%/14px}.diamond{border:0;background:none}.diamond svg{position:absolute;left:0;top:0;width:100%;height:100%;color:var(--edge)}.diamond polygon{fill:var(--fill)}.diamond span{position:relative;max-width:64%}
 .label{position:absolute;transform:translate(-50%,-50%);font-size:13px;line-height:1.2;color:var(--ink);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}`,
-};
+});
 
 const shapesOf = (doc: Doc): Node[] => doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).filter((n) => n.kind === "shape");
 const defined = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined)) as Record<string, string>;

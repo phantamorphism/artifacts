@@ -3,21 +3,23 @@
 //
 // The author says what is on a slide and picks a layout. How it looks belongs to the deck, so slides made by different
 // agents still look like one presentation. Text grows with the slide, so it breaks the same way on every screen.
-import { only } from "../core/schema";
-import type { Edit } from "../core/ops";
-import { escape, escapeAttr, subtree } from "../core/text";
-import type { Doc, Node } from "../core/types";
-import { attribute, elements, inline, plain, show } from "./html";
-import type { DocType } from "./type";
+import { defineType, escape, escapeAttr, only, prose, subtree } from "../contract";
+import type { Node } from "../contract";
+import { GUIDES } from "../web.gen";
 
+const { attribute, elements, inline, plain, show } = prose;
 const LAYOUTS = ["title", "text", "columns", "picture", "quote"];
 const LOOKS = ["plain", "night", "paper", "bold"];
 const PARTS = ["h1", "h2", "h3", "p", "ul", "ol", "table", "blockquote", "pre", "figure", "img"];
 const MAX_WORDS = 90, MAX_LINES = 9;
 
-export const slides: DocType = {
+export const slides = defineType({
   name: "slides",
+  label: "Slides",
   about: "A presentation: slides with a title, a few points, columns, pictures and speaker notes.",
+  guide: GUIDES["artifact-slides"]!,
+  icon: "M3 5h18v11H3zM12 16v4M8 20h8",
+  presents: true,
   schema: {
     root: "deck",
     elements: {
@@ -44,7 +46,7 @@ export const slides: DocType = {
   },
 
   /** Nobody who writes markup sees that a slide is full, so say it when it probably is. */
-  follow(_before: Doc, edit: Edit) {
+  follow(_before, edit) {
     const slideOf = (id: string): Node | undefined => { const node = edit.node(id); return !node || node.kind === "slide" ? node : node.parent === null ? undefined : slideOf(node.parent); };
     const touched = new Set(edit.ops.filter((op) => op.op !== "delete").map((op) => slideOf(op.id)).filter((n) => n?.kind === "slide"));
     return [...touched].flatMap((slide) => {
@@ -103,4 +105,4 @@ body{background:var(--panel);padding:clamp(10px,2.5vw,28px)}
 .notes{margin:10px 4px 0;color:var(--soft);font-size:15px}.notes::before{content:"Notes: ";font-weight:650}
 .presenting body{padding:0;background:#000;overflow:hidden;cursor:default}.presenting .deck{display:block;max-width:none}.presenting .page{display:none}.presenting .page:has([data-now]){display:block;width:min(100vw,177.78vh);margin:calc((100dvh - min(56.25vw,100dvh))/2) auto 0}
 .presenting [data-now]{border-radius:0;box-shadow:none}.presenting .notes{display:none}`,
-};
+});

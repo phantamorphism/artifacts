@@ -6,12 +6,13 @@ import type { Answers } from "./core/merge";
 
 /** What the viewer may send. Everything arrives from a browser, so nothing in it is trusted. */
 export interface ClientMessage {
-  t: "edit" | "data" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture";
+  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture";
   image?: string;
   /** Made up by the client, so that a message sent twice counts once. */
   command: string;
   id?: string; value?: string; base?: string;
-  change?: unknown;
+  /** One of the type's commands. */
+  name?: string; input?: unknown;
   text?: string;
   draft?: string;
   /** A version, by the number of its last change. */
@@ -23,6 +24,8 @@ interface Attachment { caller: Caller; draft: string; role: Role }
 export interface Present { id: string; name: string; for?: string; kind: string; draft: string; tool: string | null; at: number; changed?: number; done?: boolean }
 
 const ACTIVE_MS = 60_000;
+/** Tools that change nothing. By their whole name, because a type's own tools have names that anybody may choose. */
+const LOOKING = /^artifact_(read|grep|wait|list|guide|history)$/;
 /** Codes a viewer understands when its connection is closed. */
 export const CLOSE = { expired: 4401, noAccess: 4403, gone: 4404 } as const;
 
@@ -83,7 +86,7 @@ export class Live {
   active(who: Actor, draft: string, tool: string, done = false): void {
     const key = `${who.id}@${draft}`;
     const before = this.agents.get(key);
-    const looking = /read|grep|wait|list|guide|history/.test(tool);
+    const looking = LOOKING.test(tool);
     this.agents.set(key, { id: who.id, name: who.name, ...(who.for && { for: who.for }), kind: who.kind, draft, tool, at: Date.now(), changed: looking ? before?.changed : Date.now(), done: done || (looking && before?.done) });
     if (done && !before?.done) this.wake(); // others may be waiting only for this. Once, or two waiting agents would wake each other forever.
     this.presence();

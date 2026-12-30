@@ -10,15 +10,15 @@ const h = (tag, props = {}, ...children) => {
   el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 };
-const ICONS = {
-  html: "M6 4h9l4 4v12H6zM9 11h7M9 14h7M9 17h4", sheet: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14",
-  diagram: "M4 4h7v5H4zM13 15h7v5h-7zM7.5 9v8.500H13", slides: "M3 5h18v11H3zM12 16v4M8 20h8", app: "M4 5h16v14H4zM4 9h16M8 13l2 2 5-4",
-};
+/** The types this server has: name, label, about, icon, presents, pictures. The viewer knows none by itself. */
+const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
+const typeOf = (name) => TYPES.find((t) => t.name === name);
+const PAGE = "M6 4h9l4 4v12H6zM15 4v4h4";
 const icon = (type) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v); svg.classList.add("icon");
   const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", ICONS[type] ?? ICONS.html);
+  path.setAttribute("d", typeOf(type)?.icon ?? PAGE);
   svg.append(path);
   return svg;
 };
@@ -61,6 +61,7 @@ addEventListener("message", ({ source, origin, data: m }) => {
   embedder.origin = origin;
   if (m.artifacts === "pass") embedder.waiting.splice(0).forEach((resolve) => resolve(typeof m.pass === "string" ? m.pass.trim() : null));
   if (m.artifacts === "open" && typeof m.document === "string") go(m.document);
+  if (m.artifacts === "agent" && typeof m.run === "string") Talk.hear(m);
   if (m.artifacts === "theme") { theme = m.theme; paint(); open?.post({ artifact: "theme", theme }); }
 });
 
@@ -134,6 +135,10 @@ const live = {
   list(onMessage, onEnd) { return this.connect(null, onMessage, (up) => document.body.classList.toggle("offline", !up), onEnd); },
   open(address, onMessage, onState, onEnd) { return this.connect(address, onMessage, onState, onEnd); },
   frame: (type) => `${base}/frame/${type}`,
+  async create(document) {
+    const response = await fetch(`${base}/v1/documents`, { method: "POST", body: JSON.stringify(document), headers: { authorization: `Bearer ${await passes.get()}`, "content-type": "application/json" } });
+    return { ok: response.ok, ...await response.json() };
+  },
   async upload(name, file) {
     const response = await fetch(`${base}/v1/documents/${name}/images`, { method: "POST", body: file, headers: { authorization: `Bearer ${await passes.get()}` } });
     return response.json();
@@ -143,6 +148,7 @@ const net = window.artifactRecording ?? live;
 
 let me = "";
 let docs = null;
+let mayCreate = false;
 let open = null; // the document on the stage
 
 // ---- The list ----
@@ -157,8 +163,8 @@ function drawList() {
   });
   $("list").hidden = false;
   $("list").replaceChildren(
-    h("header", {}, h("h1", { textContent: "Artifacts" })),
-    docs === null ? h("p", { className: "hint", textContent: "Connecting…" }) : items.length ? h("ul", {}, items) : h("p", { className: "hint", textContent: "No documents yet. Ask an agent to create one." }),
+    h("header", {}, h("h1", { textContent: "Artifacts" }), mayCreate && h("button", { textContent: "New", label: "New document", ariaPressed: panel === "new", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } })),
+    docs === null ? h("p", { className: "hint", textContent: "Connecting…" }) : items.length ? h("ul", {}, items) : h("p", { className: "hint", textContent: mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one." }),
     me && h("footer", {}, `You are ${me}`));
 }
 
@@ -166,14 +172,53 @@ function drawList() {
 function go(address, again = false) {
   if (open?.address === address && !again) return;
   open?.close();
+  closePanel();
   open = address ? new OpenDocument(address) : null;
   document.body.classList.toggle("reading", !!open);
-  if (!open) { drawHome(); closePanel(); document.title = "Artifacts"; }
+  if (!open) { drawHome(); document.title = "Artifacts"; }
   drawList();
 }
 
 const say = (title, text) => { $("stage").replaceChildren(h("div", { className: "home" }, h("h2", { textContent: title }), text && h("p", { textContent: text }))); };
-function drawHome() { say("Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); }
+function drawHome() { say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); }
+
+// ---- A new one ----
+/** Names are permanent and one line of plain letters. Somebody else's document can have the same one without this reader knowing. */
+const nameFor = (title, type, again) => {
+  const plain = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
+  return !plain || again ? `${plain || type}-${newId().slice(0, 6)}` : plain;
+};
+async function create(type, title) {
+  for (const again of [false, true]) {
+    const made = await net.create({ name: nameFor(title, type, again), type, title }).catch(() => ({ ok: false, text: "The document could not be made. Try again in a moment." }));
+    if (made.ok || made.code !== "exists" || again) return made;
+  }
+}
+function drawNew() {
+  open?.leavePanel();
+  panel = "new";
+  const title = h("input", { id: "newtitle", required: true, maxLength: 200, autocomplete: "off" });
+  const picks = TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "newtype", value: t.name, checked: i === 0 }), h("span", {}, h("b", { textContent: t.label }), h("span", { textContent: t.about }))));
+  const button = h("button", { className: "main", textContent: "Make an empty one" });
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    button.disabled = true;
+    const made = await create(form.querySelector("[name=newtype]:checked").value, title.value.trim());
+    button.disabled = false;
+    if (made.ok) go(made.document.name); else toast(made.text, true);
+  } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
+  if (!agentName) fillPanel("New document", form);
+  else {
+    const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
+    const ask = h("form", { onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
+      h("label", { htmlFor: "newwords", textContent: `Tell ${agentName} what to make` }), words, h("button", { className: "main", textContent: `Ask ${agentName}` }));
+    // A conversation that hasn't come to a document yet has no other place to be found again.
+    const back = Talk.fresh && h("button", { type: "button", textContent: `Back to what you asked ${agentName}`, onclick: () => Talk.fresh.open() });
+    fillPanel("New document", back, ask, h("h4", { textContent: "Or start with an empty one" }), form);
+  }
+  $("panel").querySelector("textarea, input").focus();
+  drawList();
+}
 
 /** What the frame may do. The server says the same in the frame's own policy, see frame.ts. */
 const SANDBOX = { scripts: "allow-scripts allow-forms", plain: "allow-scripts allow-popups allow-popups-to-escape-sandbox" };
@@ -187,12 +232,13 @@ class OpenDocument {
     this.notice = h("div", { className: "notice", hidden: true });
     this.holder = h("div", { className: "holder" });
     $("stage").replaceChildren(this.bar, this.notice, this.holder);
-    closePanel();
     this.drawBar();
     this.listen = (e) => this.fromFrame(e);
     addEventListener("message", this.listen);
     this.socket = net.open(address, (m) => this.receive(m), (up) => { this.up = up; this.drawBar(); }, (why) => this.end(why));
   }
+  /** The panel is about to show something that isn't about this document. */
+  leavePanel() { panel = null; this.drawBar(); }
   close() { removeEventListener("message", this.listen); this.socket.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
   /** Nothing more will come: it was deleted, or access has ended. What was shown goes too. */
   end(why) {
@@ -265,7 +311,7 @@ class OpenDocument {
     return new Promise((resolve) => {
       this.asked.set(command, { resolve, message });
       // What somebody typed or clicked is kept, and goes when the connection is back.
-      if (!this.socket.send({ ...message, command }) && !["edit", "data"].includes(message.t)) { this.asked.delete(command); resolve({ ok: false, text: "Not connected. Try again in a moment." }); }
+      if (!this.socket.send({ ...message, command }) && !["edit", "command"].includes(message.t)) { this.asked.delete(command); resolve({ ok: false, text: "Not connected. Try again in a moment." }); }
     });
   }
 
@@ -308,10 +354,14 @@ class OpenDocument {
       const done = await this.ask({ t: "edit", id: m.id, value: m.value, base: typeof m.base === "string" ? m.base : undefined });
       this.post({ artifact: "saved", id: m.id, ok: done.ok });
       if (!done.ok) { toast(done.text, true); this.refresh(); } else if (/Yours were kept/.test(done.text)) toast(done.text.split("\n").at(-1));
-    } else if (m.artifact === "data" && Number.isInteger(m.n)) {
-      const done = this.at !== null ? { ok: false, text: "This is an earlier version." } : await this.ask({ t: "data", change: m.change });
+    } else if (m.artifact === "command" && Number.isInteger(m.n) && typeof m.command === "string") {
+      const done = this.at !== null ? { ok: false, text: "This is an earlier version." } : await this.ask({ t: "command", name: m.command, input: m.input });
       if (!done.ok) toast(done.text, true);
       this.post({ artifact: "done", n: m.n, ok: done.ok, text: done.text });
+    } else if (m.artifact === "selected" && Array.isArray(m.ids) && typeof m.text === "string") {
+      const ids = m.ids.filter((id) => typeof id === "string" && id.length <= 100).slice(0, 50);
+      this.selection = ids.length || m.text ? { ids, text: m.text.slice(0, 2000) } : null;
+      this.talk?.drawAbout();
     } else if (m.artifact === "at" && typeof m.id === "string") {
       this.cursor = m.id;
     } else if (m.artifact === "present" && m.on === false) {
@@ -351,7 +401,7 @@ class OpenDocument {
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
     const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
     const chip = (p) => {
-      const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : /read|grep/.test(p.tool ?? "") ? "reading" : "working";
+      const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
       const el = h("span", { className: `chip ${p.kind}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("i"), h("b", { textContent: p.name }), h("small", { textContent: doing }));
       el.style.setProperty("--who", colorOf(p.name));
       return el;
@@ -366,8 +416,9 @@ class OpenDocument {
       h("div", { className: "title" }, h("h2", { textContent: i ? i.title || this.name : this.name })),
       h("div", { className: "people" }, people.map(chip)),
       h("div", { className: "tools" }, pick,
-        i?.type === "slides" && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
-        this.canEdit && ["html", "slides"].includes(i.type) && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
+        i && agentName && h("button", { className: "main", textContent: `Ask ${agentName}`, ariaPressed: this.talking, onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.askAgent(); } }),
+        typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
+        this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
         i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
         i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
         i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
@@ -386,6 +437,15 @@ class OpenDocument {
     this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [h("button", { textContent: "Restore this version", onclick: back })] : [])]));
   }
 
+  /** The conversation about this document. It goes on while the panel is closed, and starts anew when the page does. */
+  get talk() { return Talk.about.get(this.address); }
+  get talking() { return !!this.talk?.showing; }
+  askAgent() {
+    if (!this.talk) Talk.about.set(this.address, new Talk());
+    this.talk.open();
+    this.drawBar();
+  }
+
   drawPanel() {
     if (!panel || !this.info) return;
     if (panel === "history") this.drawHistory();
@@ -398,7 +458,7 @@ class OpenDocument {
     const last = this.info.history.at(-1)?.seq;
     const rows = [...this.info.history].reverse().map((e) => {
       const dot = h("i"); dot.style.setProperty("--who", colorOf(e.who));
-      const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}": ${e.what}` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
+      const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}": ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
       const current = this.at === null ? e.seq === last : e.seq === this.at;
       return h("li", {}, h("button", { ariaCurrent: String(current), onclick: () => this.show(e.seq === last ? null : e.seq) }, dot,
         h("span", {}, h("b", { textContent: e.for ? `${e.who} for ${e.for}` : e.who }), h("span", { textContent: what }), h("small", { textContent: when(e.ts) }))));
@@ -457,6 +517,121 @@ class OpenDocument {
   }
 }
 
+// ---- An agent that belongs to the page around this one ----
+// There is no agent in here. This is only where people talk to one: what somebody writes goes to the page around, with
+// the document and what they have selected, and what comes back is shown. The page's adapter decides what an agent is.
+// An agent changes documents with its own tools and its own pass, so whatever it does arrives like any other change.
+// No message on this channel changes anything. Without a page around, or without an adapter in it, none of this shows.
+const agentName = framed ? (asked.get("agent") ?? "").trim().slice(0, 60) : "";
+
+class Talk {
+  /** By the address of the document. One that is to make a document gets its place here when the document is there. */
+  static about = new Map();
+  /** The last one that asks for a new document, until that is there. */
+  static fresh = null;
+  static runs = new Map();
+  static hear({ run, event, end, error }) {
+    const talk = Talk.runs.get(run);
+    if (!talk) return; // stopped, or never asked
+    if (end) talk.end(run, typeof error === "string" ? error : null); else if (event && typeof event === "object") talk.take(event);
+  }
+
+  constructor() {
+    this.id = newId();
+    this.run = null;
+    this.log = h("div", { className: "talk" });
+    this.log.setAttribute("role", "log");
+    this.about = h("div", { className: "about", hidden: true });
+    this.words = h("textarea", { rows: 3, required: true, label: `Message to ${agentName}`, placeholder: "What should change?",
+      onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(this.words.value); } } });
+    this.go = h("button", { className: "main", textContent: "Send" });
+    this.halt = h("button", { type: "button", textContent: "Stop", hidden: true, onclick: () => this.stop() });
+    this.form = h("form", { className: "write", onsubmit: (e) => { e.preventDefault(); this.send(this.words.value); } }, this.about, this.words, h("div", {}, this.go, this.halt));
+  }
+  /** The document this is about, when it is the one on show. */
+  get here() { return open?.talk === this && open.info ? open : null; }
+  open() {
+    panel = "agent";
+    fillPanel(agentName, this.log, this.form);
+    drawList();
+    this.drawAbout();
+    this.down();
+    this.words.focus();
+  }
+  get showing() { return panel === "agent" && this.log.isConnected; }
+  down() { if (this.showing) $("panel").scrollTop = $("panel").scrollHeight; }
+  line(kind, text) { const el = h("p", { className: kind, textContent: text }); this.log.append(el); this.down(); return el; }
+
+  /** People see what goes along with their words, and can leave it out. */
+  drawAbout() {
+    const selection = this.here?.selection;
+    this.about.hidden = !selection;
+    if (!selection) return this.about.replaceChildren();
+    const { ids, text } = selection;
+    this.about.replaceChildren(h("span", { textContent: text ? `About “${text.length > 80 ? `${text.slice(0, 80)}…` : text}”` : `About ${ids.length === 1 ? `the part you are in (${ids[0]})` : `${ids.length} parts`}` }),
+      h("button", { type: "button", textContent: "Leave out", onclick: () => { this.here.selection = null; this.drawAbout(); } }));
+  }
+
+  send(words) {
+    const text = words.trim();
+    if (!text || this.run) return;
+    const { here } = this;
+    this.options?.remove();
+    this.line("mine", text);
+    this.words.value = "";
+    this.run = newId();
+    this.said = null; this.quiet = true;
+    Talk.runs.set(this.run, this);
+    const info = here?.info;
+    embedder.tell({ artifacts: "agent", run: this.run, request: { conversation: this.id, text,
+      document: info ? { address: here.address, type: info.type, title: info.title, version: here.at ?? info.seq } : null,
+      selection: here?.selection ?? null } });
+    this.busy(true);
+  }
+  busy(on) { this.go.hidden = on; this.halt.hidden = !on; this.log.setAttribute("aria-busy", String(on)); }
+  stop() {
+    const { run } = this;
+    if (!run) return;
+    embedder.tell({ artifacts: "agent-stop", run });
+    this.end(run, null, "Stopped.");
+  }
+  end(run, error, note) {
+    Talk.runs.delete(run);
+    if (this.run !== run) return;
+    this.run = null;
+    this.doing?.remove(); this.doing = null;
+    if (error) this.line("failed", `It didn't work: ${error.slice(0, 500)}`); else if (note || this.quiet) this.line("note", note ?? "Done.");
+    this.busy(false);
+  }
+  /** Something from the agent. Only ever shown as text. */
+  take({ type, text, options, document: address }) {
+    if (type === "text" && typeof text === "string") {
+      this.quiet = false;
+      if (!this.said) this.said = this.line("theirs", "");
+      this.said.append(text);
+      if (this.doing) this.log.append(this.doing);
+      this.down();
+    } else if (type === "activity" && typeof text === "string") {
+      this.doing?.remove();
+      this.doing = this.line("doing", text.slice(0, 200));
+      this.said = null;
+    } else if (type === "question" && typeof text === "string") {
+      this.quiet = false;
+      this.said = null;
+      this.line("theirs", text);
+      const picks = (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o).slice(0, 6);
+      if (picks.length) this.log.append(this.options = h("div", { className: "options" }, picks.map((o) => h("button", { type: "button", textContent: o, onclick: () => this.send(o) }))));
+      if (this.showing) this.down(); else toast(`${agentName} asks: ${text.slice(0, 200)}`);
+    } else if (type === "open" && typeof address === "string" && /^[a-z0-9-]+(@[a-z0-9-]+)?$/.test(address)) {
+      const { showing } = this;
+      if (Talk.fresh === this) Talk.fresh = null;
+      if (!Talk.about.has(address)) Talk.about.set(address, this);
+      // Whoever has gone on to something else isn't pulled away from it.
+      if (showing) { go(address); open.askAgent(); } else toast(`${agentName} has made something: ${address}`);
+    }
+  }
+}
+
 // ---- The side panel and messages ----
 let panel = null;
 function togglePanel(name) {
@@ -473,7 +648,7 @@ function fillPanel(title, ...content) {
   $("panel").replaceChildren(h("header", {}, h("h3", { textContent: title }), h("button", { textContent: "Close", onclick: () => { closePanel(); open?.drawBar(); } })), ...content.flat().filter(Boolean));
   $("panel").scrollTop = scroll;
 }
-function closePanel() { panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); }
+function closePanel() { const was = panel; panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new") drawList(); }
 
 let toastTimer = 0;
 function toast(text, bad = false) {
@@ -489,7 +664,7 @@ else {
   document.body.classList.add("listed");
   drawHome();
   net.list((m) => {
-    if (m.t === "list") { docs = m.docs; me = m.me ?? me; }
+    if (m.t === "list") { docs = m.docs; me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (!open) drawHome(); } }
     if (m.t === "doc") docs = [m.doc, ...(docs ?? []).filter((d) => d.name !== m.doc.name)];
     if (m.t === "gone") docs = (docs ?? []).filter((d) => d.name !== m.name);
     drawList();

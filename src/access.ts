@@ -70,6 +70,9 @@ export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
 const rank = (r: Role | null | undefined) => (r ? ROLES.indexOf(r) + 1 : 0);
 export const atLeast = (has: Role | null, needs: Role) => rank(has) >= rank(needs);
 
+/** Whether a caller may make a document, with this name or at all. Not when their pass is for one document, or for ones that somebody else has listed. */
+export const mayCreate = (caller: Caller, name?: string): boolean => !caller.grant && (caller.doc === undefined || caller.doc === name) && atLeast(caller.max, "edit") && caller.until > Date.now();
+
 /** What a caller may do with a document, or null when for them it doesn't exist. */
 export function roleIn(caller: Caller, name: string, access: Access): Role | null {
   if (caller.doc !== undefined && caller.doc !== name) return null;

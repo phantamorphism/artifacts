@@ -1,3 +1,6 @@
+import type { AgentAdapter } from "./agent.js";
+export type { AgentAdapter, AgentEvent, AgentRequest } from "./agent.js";
+
 export interface EmbedOptions {
   /** Where the artifacts are served, such as "/artifacts" or "https://artifacts.example.com". */
   url: string;
@@ -11,6 +14,8 @@ export interface EmbedOptions {
   fit?: boolean;
   /** Follows the reader's system if left out. */
   theme?: "light" | "dark";
+  /** An agent to talk to beside the document. Left out, the viewer shows nothing of the kind. */
+  agent?: AgentAdapter;
   /** For people who use a screen reader: what the frame holds. */
   title?: string;
   /** The document is on show, was renamed, or the user may do something else with it now. */

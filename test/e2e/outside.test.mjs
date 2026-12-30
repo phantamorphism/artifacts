@@ -36,7 +36,12 @@ async function as(id) {
     pass: async () => (await browser.fetch(`${server.base}/pass`)).text(),
     /** The HTTP interface, with this person's own pass. */
     api: async (path, method = "GET", body) => { const r = await fetch(`${server.base}/artifacts/v1/${path}`, { method, headers: { authorization: `Bearer ${await person.pass()}` }, ...(body && { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; },
-    agent: async (artifact, words) => (await browser.fetch(`${server.base}/agent`, { method: "POST", body: JSON.stringify({ artifact, words }) })).json(),
+    /** What the page's agent answers to a request, whatever document that names. */
+    agent: async (address, text) => { const r = await browser.fetch(`${server.base}/agent`, { method: "POST", body: JSON.stringify({ conversation: "from-a-test", text, document: { address, type: "html", title: "", version: 1 }, selection: null, before: [] }) }); return (await r.text()).trim().split("\n").map((l) => JSON.parse(l)); },
+    button: (name) => [...person.viewer().querySelectorAll("button")].find((b) => b.textContent === name),
+    /** Writes into the panel and sends it, as Enter does. */
+    tell(text) { const field = person.viewer().querySelector("#panel textarea"); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); },
+    panel: () => person.viewer().querySelector("#panel").textContent,
   };
   await until(() => person.viewer()?.querySelector("#list li"), "the list");
   return person;
@@ -47,7 +52,7 @@ describe("three people", () => {
   before(async () => { mia = await as("mia"); [leo, kim] = await Promise.all([as("leo"), as("kim")]); });
 
   it("each sees what they have access to", () => {
-    assert.deepEqual([mia, leo, kim].map((p) => p.titles()), [["Surprise for Kim", "Weekend trip"], ["Surprise for Kim", "Weekend trip"], ["Weekend trip"]]);
+    assert.deepEqual([mia, leo, kim].map((p) => p.titles()), [["Surprise for Kim", "Weekend trip", "What to pack"], ["Surprise for Kim", "Weekend trip", "What to pack"], ["Weekend trip", "What to pack"]]);
   });
 
   it("a document shows up inside the page, through both frames and their policies", async () => {
@@ -72,9 +77,14 @@ describe("three people", () => {
   });
 
   it("an agent works for Leo: with his access, under his name, live on both screens", async () => {
-    assert.equal((await leo.agent("trip", "Bring <warm> socks & a torch")).ok, true);
+    leo.button("Ask Helper").click();
+    leo.tell("Bring <warm> socks & a torch");
+    await until(() => /Where should that go\?|It's in/.test(leo.panel()), "an answer");
+    leo.button("At the end")?.click(); // it asks when Leo is in some part of the document
+    await until(() => /It's in/.test(leo.panel()), "the agent to finish");
     await until(() => /Bring <warm> socks & a torch/.test(mia.text()), "Mia to see it");
-    await until(() => /Helper \w{3} for Leo/.test(leo.viewer().querySelector("#panel").textContent), "the history");
+    leo.button("History").click();
+    await until(() => /Helper \w{3} for Leo/.test(leo.panel()), "the history");
   });
 
   it("Kim may read the trip and nothing more, and neither may her agent", async () => {
@@ -82,7 +92,7 @@ describe("three people", () => {
     await until(() => /Friday/.test(kim.text()), "its text");
     assert.equal(kim.doc().window.document.querySelectorAll("[contenteditable]").length, 0);
     assert.deepEqual([...kim.viewer().querySelectorAll("button")].map((b) => b.textContent).filter((b) => /draft|Delete|picture|Merge/i.test(b)), []);
-    assert.deepEqual([await kim.agent("trip", "x")].map((r) => [r.ok, r.code]), [[false, "not_allowed"]]);
+    assert.deepEqual((await kim.agent("trip", "x")).at(-1).code, "not_allowed");
     // Going around the page doesn't help: the socket refuses too.
     const before = (await mia.api("documents/trip")).body.document.seq;
     kim.socket().send(JSON.stringify({ t: "delete", command: "x" }));
@@ -94,7 +104,7 @@ describe("three people", () => {
   it("Kim must not see the surprise: not with her pass, not through her agent, not by its address", async () => {
     for (const path of ["documents/surprise", "documents/surprise/content", "documents/surprise/log"]) assert.equal((await kim.api(path)).status, 404, path);
     assert.equal((await kim.api("tools/artifact_read", "POST", { artifact: "surprise" })).status, 404);
-    assert.equal((await kim.agent("surprise", "x")).code, "no_such_artifact");
+    assert.equal((await kim.agent("surprise", "x")).at(-1).code, "no_such_artifact");
     const view = await kim.browser.open(`${server.base}/artifacts/view#doc=surprise&pass=${await kim.pass()}`);
     await until(() => /no such document|no access/.test(view.window.document.body.textContent), "a refusal");
     assert.ok(kim.browser.pages.every((p) => !p.window.document.documentElement.outerHTML.includes("blue box")));
@@ -138,8 +148,72 @@ describe("three people", () => {
     assert.deepEqual(await leo.doc().pictures(), ["shown"]);
   });
 
+  it("a type that the package doesn't know is like any other: ticked in one browser, seen in the other, and a tool for agents", async () => {
+    for (const who of [mia, leo, kim]) { await who.open("What to pack"); await until(() => /1 of 3 done/.test(who.text()), "the list"); }
+    const box = (who, name) => who.doc().window.document.querySelector(`[aria-label="${name}"]`);
+    assert.equal(box(kim, "Rain jackets").disabled, true);
+    box(mia, "Rain jackets").click();
+    await until(() => /2 of 3 done/.test(leo.text()) && box(leo, "Rain jackets").getAttribute("aria-checked") === "true", "Leo to see it");
+    assert.match(leo.text(), /Rain jackets\s*Mia/);
+    const field = leo.doc().window.document.querySelector("input");
+    field.value = "Rope <b>";
+    field.dispatchEvent(new (leo.doc().window.KeyboardEvent)("keydown", { key: "Enter", bubbles: true }));
+    await until(() => /Rope <b>/.test(mia.text()), "Mia to see it");
+    const id = box(mia, "Rope <b>").closest("li").dataset.id;
+    const asAgent = await leo.api("tools/artifact_checklist_tick", "POST", { artifact: "packing", id });
+    assert.equal(asAgent.body.ok, true, asAgent.body.text);
+    assert.equal((await kim.api("tools/artifact_checklist_tick", "POST", { artifact: "packing", id })).status, 403);
+    // Around the page: Kim's connection may not, and nobody may run what the type keeps for agents.
+    const before = (await mia.api("documents/packing")).body.document.seq;
+    kim.socket().send(JSON.stringify({ t: "command", name: "tick", input: { id }, command: "k1" }));
+    mia.socket().send(JSON.stringify({ t: "command", name: "clear", input: {}, command: "k2" }));
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal((await mia.api("documents/packing")).body.document.seq, before);
+    assert.deepEqual([mia.browser.blocked, mia.browser.errors], [[], []]);
+  });
+
+  it("New makes an empty document of any type, which nobody else sees", async () => {
+    mia.button("New").click();
+    const $new = (selector) => mia.viewer().querySelector(`#panel ${selector}`);
+    $new("#newtitle").value = "Shopping";
+    $new("[value=checklist]").checked = true;
+    $new("#newtitle").closest("form").dispatchEvent(new (mia.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await until(() => /0 of 0 done/.test(mia.text()), "the new list");
+    assert.ok(mia.titles().includes("Shopping") && !leo.titles().includes("Shopping"));
+  });
+
+  it("New can ask the agent, which makes the document in front of whoever asked", async () => {
+    leo.button("New").click();
+    const field = leo.viewer().querySelector("#newwords");
+    field.value = "Tools: hammer, nails";
+    field.closest("form").dispatchEvent(new (leo.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await until(() => /hammer[\s\S]*nails/.test(leo.text()), "the list");
+    await until(() => /with 2 things on it/.test(leo.panel()), "the agent to finish");
+    assert.match(leo.panel(), /Tools: hammer, nails/); // the conversation came along
+    leo.tell("saw");
+    await until(() => /saw/.test(leo.text()), "the third thing");
+    assert.ok(leo.titles().includes("Tools") && !mia.titles().includes("Tools"));
+  });
+
+  it("Stop ends the agent on the server too", async () => {
+    await until(() => leo.button("Send") && !leo.button("Send").hidden, "the agent to be free");
+    leo.button("New").click();
+    const field = leo.viewer().querySelector("#newwords");
+    field.value = `Long: ${Array.from({ length: 60 }, (_, i) => `thing ${i}`).join(", ")}`;
+    field.closest("form").dispatchEvent(new (leo.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await until(() => /thing 1\b/.test(leo.text()), "it to begin");
+    leo.button("Stop").click();
+    await new Promise((r) => setTimeout(r, 1500));
+    const count = () => (leo.text().match(/thing \d+/g) ?? []).length;
+    const then = count();
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(count(), then);
+    assert.ok(then < 20);
+    assert.match(leo.panel(), /Stopped\./);
+  });
+
   it("a new document of every type opens for whoever made it", async () => {
-    for (const type of ["html", "slides", "sheet", "diagram", "app"]) {
+    for (const type of ["html", "slides", "sheet", "diagram", "app", "checklist"]) {
       const { body } = await mia.api("documents", "POST", { name: `new-${type}`, title: `New ${type}`, type });
       assert.equal(body.document.role, "manage");
       await mia.open(`New ${type}`);

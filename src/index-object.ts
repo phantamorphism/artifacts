@@ -1,7 +1,7 @@
 // One per space: the list of its documents. It holds nothing that isn't also in the documents themselves, except
 // who was cut off.
 import { DurableObject } from "cloudflare:workers";
-import { atLeast, cutOffNames, objectName, roleIn } from "./access";
+import { atLeast, cutOffNames, mayCreate, objectName, roleIn } from "./access";
 import type { Access, Caller, Role } from "./access";
 import type { ArtifactsEnv } from "./env";
 import { CLOSE, hangUp } from "./live";
@@ -89,7 +89,7 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(caller);
-    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), docs: this.list(caller) }));
+    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), docs: this.list(caller) }));
     return new Response(null, { status: 101, webSocket: client });
   }
   webSocketMessage(): void { /* there is nothing to ask */ }

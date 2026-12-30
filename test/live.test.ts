@@ -135,27 +135,27 @@ describe("an app's own script", () => {
   it("can change records, and nothing else, and the log says it was the app", async () => {
     const a = await watch("Mia");
     const id = idIn(await doc.line("<record"));
-    expect((await a.ask({ t: "data", change: { add: [{ id, field: "votes", by: 1 }] } })).ok).toBe(true);
+    expect((await a.ask({ t: "command", name: "data", input: { add: [{ id, field: "votes", by: 1 }] } })).ok).toBe(true);
     await until(() => !!a.last("change"));
     expect(a.now.data.o[0].votes).toBe(1);
     expect((await doc.log()).at(-1)).toMatchObject({ who: "user/Mia", kind: "app", tool: "app" });
     const script = idIn(await doc.line("<script"));
-    expect((await a.ask({ t: "data", change: { remove: [script] } })).ok).toBe(false);
-    expect((await a.ask({ t: "data", change: { put: "everything" } })).ok).toBe(false);
-    expect((await a.ask({ t: "data", change: { remove: [idIn(await doc.line("<app"))] } })).ok).toBe(false);
+    expect((await a.ask({ t: "command", name: "data", input: { remove: [script] } })).ok).toBe(false);
+    expect((await a.ask({ t: "command", name: "data", input: { put: "everything" } })).ok).toBe(false);
+    expect((await a.ask({ t: "command", name: "data", input: { remove: [idIn(await doc.line("<app"))] } })).ok).toBe(false);
   });
 
   it("two clicks at once are two votes", async () => {
     const [a, b] = [await watch("Mia"), await watch("Leo")];
     const id = idIn(await doc.line("<record"));
-    await Promise.all([a, b, a, b].map((w) => w.ask({ t: "data", change: { add: [{ id, field: "votes", by: 1 }] } })));
+    await Promise.all([a, b, a, b].map((w) => w.ask({ t: "command", name: "data", input: { add: [{ id, field: "votes", by: 1 }] } })));
     expect(((await doc.view()).data as any).o[0].votes).toBe(4);
   });
 
   it("a runaway script is slowed down", async () => {
     const a = await watch("Mia");
     const id = idIn(await doc.line("<record"));
-    const all = await Promise.all(Array.from({ length: 60 }, () => a.ask({ t: "data", change: { add: [{ id, field: "votes", by: 1 }] } })));
+    const all = await Promise.all(Array.from({ length: 60 }, () => a.ask({ t: "command", name: "data", input: { add: [{ id, field: "votes", by: 1 }] } })));
     expect(all.filter((d) => !d.ok).length).toBeGreaterThan(5);
   });
 

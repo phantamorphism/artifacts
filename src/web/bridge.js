@@ -22,7 +22,7 @@
     const waiting = new Map();
     let n = 0;
     const call = (fn) => { try { fn(artifact.data); } catch (e) { report(e.message); console.error(e); } };
-    const ask = (change) => new Promise((resolve) => { waiting.set(++n, resolve); tell({ artifact: "data", n, change }); });
+    const run = (command, input = {}) => new Promise((resolve) => { waiting.set(++n, resolve); tell({ artifact: "command", n, command, input }); });
     const artifact = {
       data: {},
       user: "",
@@ -30,10 +30,13 @@
       onChange(fn) { listeners.push(fn); if (running) call(fn); },
       /** The address of a stored picture, for one that is named in the data as image:... */
       image: (ref) => { const id = /^image:([0-9a-f]{20})$/.exec(ref ?? "")?.[1]; return id ? `${pictures.base}${id}?k=${pictures.key}` : ""; },
-      put: (collection, fields, id) => ask({ put: [{ collection, fields, ...(id && { id }) }] }),
-      add: (id, field, by = 1) => ask({ add: [{ id, field, by }] }),
-      remove: (id) => ask({ remove: [id] }),
-      change: ask,
+      /** Runs one of the type's commands, if the type allows that from in here. Resolves with { ok, text }. */
+      run,
+      put: (collection, fields, id) => artifact.change({ put: [{ collection, fields, ...(id && { id }) }] }),
+      add: (id, field, by = 1) => artifact.change({ add: [{ id, field, by }] }),
+      remove: (id) => artifact.change({ remove: [id] }),
+      /** The command of an app. The three above are short for it. */
+      change: (change) => run("data", change),
     };
     window.artifact = artifact;
     /** Puts the document in and runs its scripts, in order, as if it had arrived this way. */
@@ -153,6 +156,7 @@
       if (next.length !== old.length || next.some((c, i) => c !== old[i])) from.replaceChildren(...next);
     };
     const prepare = () => {
+      for (const el of document.querySelectorAll("[data-command]")) el.disabled = !editable;
       if (editable) for (const el of document.querySelectorAll("[data-edit]:not([contenteditable])")) el.contentEditable = rich(el) ? "true" : "plaintext-only";
       else for (const el of document.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
       requestAnimationFrame(crowded);
@@ -182,6 +186,41 @@
         setTimeout(() => delete el.dataset.changed, 2600);
       }
     };
+    // ---- Commands that the type put into its view ----
+    const doing = new Map(); // what to do when the answer comes, by number
+    let count = 0;
+    const command = (el, more = {}) => {
+      if (!editable || !el.dataset.command) return;
+      let input = {};
+      try { input = JSON.parse(el.dataset.commandInput ?? "{}"); } catch { return report("A command in this document has an input that is not JSON."); }
+      // What was typed is on its way, so the field is free for the next. It comes back if it was refused and nothing new is there.
+      const typed = el.value;
+      if ("commandValue" in el.dataset) el.value = "";
+      doing.set(++count, (ok) => { if (!ok && "commandValue" in el.dataset && !el.value) el.value = typed; });
+      tell({ artifact: "command", n: count, command: el.dataset.command, input: { ...input, ...more } });
+    };
+    addEventListener("click", ({ target }) => { const el = target.closest?.("[data-command]"); if (el && at === null && !("commandValue" in el.dataset)) command(el); });
+    addEventListener("keydown", (e) => {
+      const el = e.target;
+      if (e.key !== "Enter" || e.isComposing || !el.dataset?.commandValue || !el.value?.trim()) return;
+      e.preventDefault();
+      command(el, { [el.dataset.commandValue]: el.value });
+    });
+
+    // ---- What the reader has selected, or where they are. It stays with the viewer until they send it to somebody. ----
+    let selecting = 0, was = "";
+    const selected = () => {
+      const s = getSelection();
+      const near = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest("[data-id]")?.dataset.id;
+      const text = s && !s.isCollapsed ? s.toString().trim().slice(0, 2000) : "";
+      const range = text ? s.getRangeAt(0) : null;
+      const inside = range ? [...document.querySelectorAll("[data-id]")].filter((el) => !el.querySelector("[data-id]") && range.intersectsNode(el)).map((el) => el.dataset.id) : [];
+      const ids = [...new Set(inside.length ? inside : [near(s?.anchorNode)])].filter(Boolean).slice(0, 50);
+      const now = JSON.stringify([ids, text]);
+      if (now !== was) { was = now; tell({ artifact: "selected", ids, text }); }
+    };
+    document.addEventListener("selectionchange", () => { clearTimeout(selecting); selecting = setTimeout(selected, 200); });
+
     // ---- Presenting: one part at a time, filling the frame ----
     let at = null; // the number of the slide, or null
     const slides = () => [...document.querySelectorAll("[data-slide]")];
@@ -210,6 +249,7 @@
       if (m.artifact === "theme") themed(m);
       if (m.artifact === "present") present(m.on === true);
       if (m.artifact === "saved") saved(m);
+      if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true); doing.delete(m.n); }
       if (m.artifact !== "show") return;
       editable = m.editable === true;
       themed(m);

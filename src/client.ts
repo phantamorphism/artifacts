@@ -10,7 +10,19 @@ import { signPass } from "./pass";
 import type { Pass, Role } from "./pass";
 
 export type { Role } from "./pass";
-export type Type = "html" | "slides" | "sheet" | "diagram" | "app";
+/** The built-in ones, or one of yours. */
+export type Type = "html" | "slides" | "sheet" | "diagram" | "app" | (string & {});
+/** A document type as the server knows it. */
+export interface TypeInfo {
+  name: Type; label: string; about: string; icon?: string; version: number;
+  /** The outermost element of its markup. */
+  root: string;
+  /** Whether a new one can be made from markup, and an existing one changed as markup. */
+  markup: { create: boolean; edit: boolean };
+  presents: boolean; pictures: boolean;
+  /** `tool` is the name to call it by. */
+  commands: { name: string; tool: string; description: string; input: Record<string, unknown>; inView: boolean }[];
+}
 /** Keys are "user:<id>", "agent:<id>" or "group:<id>", with your own IDs. null takes somebody off. */
 export interface AccessChange { everyone?: Role | null; members?: Record<string, Role | null> }
 
@@ -111,6 +123,9 @@ export class Session {
   changes = async (name: string, after = 0): Promise<{ seq: number; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[] }[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
   /** Stores a picture. The answer is what to put in src, such as "image:0a1b...". */
   addImage = async (name: string, bytes: ArrayBuffer | Uint8Array | Blob): Promise<string> => /image:[0-9a-f]+/.exec((await this.request("POST", `${path(name)}/images`, bytes)).text)![0];
+
+  /** What kinds of document there are, and what can be done to each. */
+  types = async (): Promise<TypeInfo[]> => (await this.request("GET", "types")).types;
 
   /** The tools as most model APIs take them: name, description and input_schema. */
   tools = async (): Promise<{ name: string; description: string; input_schema: Record<string, unknown> }[]> => (await this.request("GET", "tools")).tools;

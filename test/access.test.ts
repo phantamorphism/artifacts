@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { callerOf, roleIn } from "../src/access";
 import type { AccessChange, Caller } from "../src/access";
 import { signPass } from "../src/pass";
-import { TOOLS } from "../src/tools";
+import { builtIn } from "../src/registry";
+import { Toolbox } from "../src/tools";
 import { callerFor, connectTo, fresh, idIn, until } from "./helpers";
 import type { Handle } from "./helpers";
 
@@ -50,7 +51,7 @@ describe("every way in is closed to somebody without access", () => {
   it("every method of the document", async () => {
     await doc.stub.fork(mia, "d");
     const { stub } = doc;
-    const id = await doc.stub.content(mia, "main").then((c) => idIn(c!.markup));
+    const id = await doc.stub.content(mia, "main").then((c) => idIn((c as any).markup));
     const tries: Record<string, () => Promise<unknown>> = {
       read: () => stub.read(leo, "main"), grep: () => stub.grep(leo, "main", "raise"), edit: () => edit(leo, "raise", "cut"), move: () => stub.move(leo, "main", id, { into: id }),
       typeTool: () => stub.typeTool(leo, "main", "artifact_app_data", {}), wait: () => stub.wait(leo, "main", 1), history: () => stub.history(leo, "main"), fork: () => stub.fork(leo, "x"),
@@ -61,7 +62,7 @@ describe("every way in is closed to somebody without access", () => {
     for (const [name, run] of Object.entries(tries)) expect(await run(), name).toMatchObject({ ok: false, code: "no_such_artifact" });
     expect(await stub.info(leo)).toBeNull();
     expect(await stub.content(leo, "main")).toBeNull();
-    expect(await runInDurableObject(stub, (o) => { try { return (o as any).log(leo, "main"); } catch (e) { return (e as Error).message; } })).toContain("no artifact with this name");
+    expect(await stub.log(leo, "main")).toBeNull();
     expect(await stub.log(system, "main")).toEqual(before);
     expect(((await stub.read(mia, "d")) as R).ok).toBe(true);
   });
@@ -69,7 +70,7 @@ describe("every way in is closed to somebody without access", () => {
   it("every tool, over HTTP", async () => {
     const authorization = `Bearer ${await signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "leo", kind: "person" }, 60)}`;
     const args: Record<string, object> = { artifact_grep: { pattern: "a" }, artifact_edit: { old_string: "raise", new_string: "cut" }, artifact_move: { id: "x", into: "y" }, artifact_wait: { seconds: 1 }, artifact_fork: { draft: "x" }, artifact_image: {}, artifact_create: { type: "html", title: "Mine now" } };
-    for (const { name } of TOOLS.filter((t) => t.input.artifact)) {
+    for (const { name } of new Toolbox(builtIn).tools.filter((t) => Object.hasOwn(t.schema.properties as object, "artifact"))) {
       const response = await SELF.fetch(`${base}/v1/tools/${name}`, { method: "POST", headers: { authorization }, body: JSON.stringify({ artifact: name === "artifact_merge" ? `${doc.name}@d` : doc.name, ...args[name] }) });
       const answer = await response.json() as R;
       expect([response.status, answer.code], name).toEqual(name === "artifact_create" ? [409, "exists"] : [404, "no_such_artifact"]);
@@ -132,7 +133,7 @@ describe("sharing", () => {
     await until(() => got.some((m) => m.t === "hello"));
     await share(mia, { members: { "user:leo": "view" } });
     await until(() => got.some((m) => m.t === "role" && m.role === "view"));
-    socket.send(JSON.stringify({ t: "edit", id: await doc.stub.content(mia, "main").then((c) => idIn(c!.markup.split("\n").find((l) => l.includes("raise"))!)), value: "Leo gets a raise.", command: "1" }));
+    socket.send(JSON.stringify({ t: "edit", id: await doc.stub.content(mia, "main").then((c) => idIn((c as any).markup.split("\n").find((l: string) => l.includes("raise"))!)), value: "Leo gets a raise.", command: "1" }));
     await until(() => got.some((m) => m.t === "done"));
     expect(got.find((m) => m.t === "done").ok).toBe(false);
     await share(mia, { members: { "user:leo": null } });
@@ -169,7 +170,7 @@ describe("agents", () => {
   it("the log names the agent and its person", async () => {
     await doc.stub.read(agentFor("mia"), "main");
     await edit(agentFor("mia"), "raise", "pay raise");
-    expect((await doc.stub.log(mia, "main")).at(-1)).toMatchObject({ who: "agent/mia/claude/s1", name: "Claude s1", for: "mia", kind: "agent" });
+    expect((await doc.stub.log(mia, "main"))!.at(-1)).toMatchObject({ who: "agent/mia/claude/s1", name: "Claude s1", for: "mia", kind: "agent" });
   });
 });
 
@@ -315,5 +316,22 @@ describe("the list keeps up", () => {
     await index.touch(entry, { everyone: "view", members: {} }, 5);
     await index.touch({ ...entry, title: "Old" }, { everyone: "manage", members: {} }, 4);
     expect(await index.list(caller)).toMatchObject([{ title: "New", role: "view" }]);
+  });
+});
+
+describe("making a document", () => {
+  it("the viewer is told whether this person may, and the document's own answer is the same whatever the viewer shows", async () => {
+    const limits: [string, object, boolean][] = [["nothing", {}, true], ["editing", { max: "edit" }, true], ["reading", { max: "view" }, false], ["one document", { doc: "only-this" }, false], ["listed documents", { grant: { "some-plan": "manage" } }, false]];
+    for (const [what, claims, may] of limits) {
+      const token = await signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "nia", kind: "person", ...claims } as any, 60);
+      const socket = (await SELF.fetch(`${base}/live`, { headers: { upgrade: "websocket", "sec-websocket-protocol": `artifacts, ${token}` } })).webSocket!;
+      const got: any[] = [];
+      socket.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+      socket.accept();
+      await until(() => got.length > 0);
+      expect(got[0].create, what).toBe(may);
+      const made = await SELF.fetch(`${base}/v1/documents`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ name: fresh("made").name, type: "html", title: "T" }) });
+      expect(made.status, what).toBe(may ? 201 : 403);
+    }
   });
 });

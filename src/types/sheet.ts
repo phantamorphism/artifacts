@@ -1,26 +1,26 @@
 // A spreadsheet. Rows, columns and cells are nodes. Row numbers and column letters are their permanent IDs:
 // B5 is the same cell for everyone forever, whatever is added, moved or deleted around it. That is what makes
 // it safe for several agents to work in one sheet, and it is why the numbers can appear out of order.
-import { z } from "zod";
-import { only, required } from "../core/schema";
-import type { Edit } from "../core/ops";
-import { escape, escapeAttr } from "../core/text";
-import { EditError } from "../core/types";
-import type { Doc, Place } from "../core/types";
+import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
+import type { Doc, Edit, Input, Place } from "../contract";
+import { GUIDES } from "../web.gen";
 import { between, CellError, evaluate, FUNCTION_NAMES, REFERENCE, split, tidy, tokens } from "./formula";
 import type { Result } from "./formula";
-import type { DocType } from "./type";
 
-const FORMATS = ["text", "number", "0.00", "$", "%"];
+const FORMATS = ["text", "number", "0.00", "$", "%"] as const;
 const COLUMNS = "columns", ROWS = "rows";
 const MAX_CELLS = 20_000, MAX_GRID = 50_000, MAX_INPUT = 8_000, MAX_FORMULA = 2_000;
 
-const scalar = z.union([z.string(), z.number(), z.boolean()]);
-const where = z.string().optional().describe('Put it after this one, or "start". Leave out for the end');
+const scalar = { type: ["string", "number", "boolean"] } as const satisfies Input;
+const after = { type: "string", description: 'Put it after this one, or "start". Leave out for the end' } as const satisfies Input;
+const text = { type: "string" } as const satisfies Input;
 
-export const sheet: DocType = {
+export const sheet = defineType({
   name: "sheet",
+  label: "Spreadsheet",
   about: "A spreadsheet with formulas. For numbers, budgets, trackers and anything in rows and columns.",
+  guide: GUIDES["artifact-sheet"]!,
+  icon: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14",
   schema: {
     root: "sheet",
     elements: {
@@ -60,78 +60,75 @@ export const sheet: DocType = {
   },
 
   read: (doc, id) => asText(doc, id),
+  searched: ["cell"],
 
-  tool: {
-    name: "artifact_sheet_edit",
-    description: `Change a spreadsheet: set cells, add or remove rows and columns, all as one change. Cells are named like B5. Row numbers and column letters are permanent names, not positions, so B5 stays B5 when rows are added or moved, and a new row gets the next unused number wherever you put it.
+  commands: {
+    edit: command({
+      description: `Change a spreadsheet: set cells, add or remove rows and columns, all as one change. Cells are named like B5. Row numbers and column letters are permanent names, not positions, so B5 stays B5 when rows are added or moved, and a new row gets the next unused number wherever you put it.
 A value that starts with = is a formula. Functions: ${FUNCTION_NAMES.join(", ")}. D2:D9 covers the rows from 2 to 9 in the order they are shown, D:D the whole column.
 To reorder rows or columns use artifact_move. The reply shows what the formulas came to.`,
-    input: {
-      title: z.string().optional().describe("New title for the sheet"),
-      columns: z.array(z.object({
-        id: z.string().optional().describe("Letter of an existing column to change. Leave out to add one"),
-        title: z.string().optional(), format: z.enum(FORMATS as [string, ...string[]]).optional().describe('How numbers are shown. "$" is money, "%" shows 0.12 as 12%'), after: where,
-      })).optional().describe("Columns to add or change. New ones get the next letters, in this order"),
-      sort: z.object({
-        from: z.string().describe("First row to sort, as shown now"), to: z.string().describe("Last row to sort. Leave totals out"),
-        by: z.string().describe("Column letter"), order: z.enum(["ascending", "descending"]).optional(),
-      }).optional().describe("Put the rows between two rows in order. Happens after everything else in the call. Totals keep covering the same rows"),
-      rows: z.array(z.object({
-        values: z.union([z.array(scalar.nullable()), z.record(z.string(), scalar)]).describe('Values from left to right, or by column letter: {"B":"=C{row}*2"}. {row} stands for the new row\'s own number'),
-        after: where,
-      })).optional().describe("Rows to add"),
-      cells: z.record(z.string(), scalar).optional().describe('Cells to set, such as {"B5":"=SUM(B1:B4)"}. An empty string clears a cell'),
-      remove: z.array(z.string()).optional().describe("Row numbers and column letters to delete"),
-    },
-    run(edit, input, issued) {
-      const { title, columns = [], rows = [], cells = {}, remove = [], sort } = input as {
-        title?: string; columns?: { id?: string; title?: string; format?: string; after?: string }[];
-        rows?: { values: (string | number | boolean | null)[] | Record<string, string | number | boolean>; after?: string }[];
-        cells?: Record<string, string | number | boolean>; remove?: string[]; sort?: { from: string; to: string; by: string; order?: string };
-      };
-      const taken = new Set<string>();
-      const next = (names: Iterable<string>) => { for (const name of names) if (!issued(name) && !taken.has(name)) { taken.add(name); return name; } throw new EditError("schema", "no names left"); };
-      const formulas: string[] = [];
-      const put = (cell: string, value: string) => { setCell(edit, cell, value); if (value.startsWith("=")) formulas.push(cell); };
+      input: { type: "object", properties: {
+        title: { type: "string", description: "New title for the sheet" },
+        columns: { type: "array", description: "Columns to add or change. New ones get the next letters, in this order", items: { type: "object", properties: {
+          id: { type: "string", description: "Letter of an existing column to change. Leave out to add one" },
+          title: text, format: { type: "string", enum: FORMATS, description: 'How numbers are shown. "$" is money, "%" shows 0.12 as 12%' }, after,
+        } } },
+        sort: { type: "object", required: ["from", "to", "by"], description: "Put the rows between two rows in order. Happens after everything else in the call. Totals keep covering the same rows", properties: {
+          from: { type: "string", description: "First row to sort, as shown now" }, to: { type: "string", description: "Last row to sort. Leave totals out" },
+          by: { type: "string", description: "Column letter" }, order: { type: "string", enum: ["ascending", "descending"] },
+        } },
+        rows: { type: "array", description: "Rows to add", items: { type: "object", required: ["values"], properties: {
+          values: { anyOf: [{ type: "array", items: { type: ["string", "number", "boolean", "null"] } }, { type: "object", additionalProperties: scalar }], description: 'Values from left to right, or by column letter: {"B":"=C{row}*2"}. {row} stands for the new row\'s own number' },
+          after,
+        } } },
+        cells: { type: "object", additionalProperties: scalar, description: 'Cells to set, such as {"B5":"=SUM(B1:B4)"}. An empty string clears a cell' },
+        remove: { type: "array", items: text, description: "Row numbers and column letters to delete" },
+      } },
+      run(edit, { title, columns = [], rows = [], cells = {}, remove = [], sort }, { issued }) {
+        const taken = new Set<string>();
+        const next = (names: Iterable<string>) => { for (const name of names) if (!issued(name) && !taken.has(name)) { taken.add(name); return name; } throw new EditError("schema", "no names left"); };
+        const formulas: string[] = [];
+        const put = (cell: string, value: string) => { setCell(edit, cell, value); if (value.startsWith("=")) formulas.push(cell); };
 
-      for (const id of remove.map((r) => r.toUpperCase())) {
-        const node = edit.node(id);
-        if (node?.kind !== "row" && node?.kind !== "col") throw new EditError("no_such_node", `there is no row or column ${id}`);
-        edit.remove(id);
-      }
-      if (title !== undefined) edit.set(edit.doc.root, "title", title);
-      const newColumns: string[] = [], newRows: string[] = [];
-      // Several new ones "after 3" end up in the order they were given.
-      const behind = new Map<string, string>();
-      const placeNew = (parent: string, after?: string) => placeIn(edit, parent, after === undefined ? undefined : behind.get(after) ?? after);
-      for (const { id, title, format, after } of columns) {
-        let column = id?.toUpperCase();
-        if (column === undefined) {
-          column = edit.insert(placeNew(COLUMNS, after), "col", {}, next(letters()));
-          if (after !== undefined) behind.set(after, column);
-          newColumns.push(column);
-        } else if (edit.node(column)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${column}. Leave the id out to add one.`);
-        if (title !== undefined) edit.set(column, "title", title);
-        if (format !== undefined) edit.set(column, "format", format);
-      }
-      for (const { values, after } of rows) {
-        const order = columnsOf(edit.doc);
-        if (Array.isArray(values) && values.length > order.length) throw new EditError("bad_input", `a new row has ${values.length} values, but there are ${order.length} columns (${order.join(", ") || "none yet"})`);
-        const row = edit.insert(placeNew(ROWS, after), "row", {}, next(numbers()));
-        if (after !== undefined) behind.set(after, row);
-        newRows.push(row);
-        const pairs = Array.isArray(values) ? values.map((v, i) => [order[i]!, v] as const) : Object.entries(values);
-        for (const [column, value] of pairs) if (value !== null) put(column.toUpperCase() + row, String(value).replaceAll("{row}", row));
-      }
-      for (const [cell, value] of Object.entries(cells)) put(cell.toUpperCase(), String(value));
+        for (const id of remove.map((r) => r.toUpperCase())) {
+          const node = edit.node(id);
+          if (node?.kind !== "row" && node?.kind !== "col") throw new EditError("no_such_node", `there is no row or column ${id}`);
+          edit.remove(id);
+        }
+        if (title !== undefined) edit.set(edit.doc.root, "title", title);
+        const newColumns: string[] = [], newRows: string[] = [];
+        // Several new ones "after 3" end up in the order they were given.
+        const behind = new Map<string, string>();
+        const placeNew = (parent: string, after?: string) => placeIn(edit, parent, after === undefined ? undefined : behind.get(after) ?? after);
+        for (const { id, title, format, after } of columns) {
+          let column = id?.toUpperCase();
+          if (column === undefined) {
+            column = edit.insert(placeNew(COLUMNS, after), "col", {}, next(letters()));
+            if (after !== undefined) behind.set(after, column);
+            newColumns.push(column);
+          } else if (edit.node(column)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${column}. Leave the id out to add one.`);
+          if (title !== undefined) edit.set(column, "title", title);
+          if (format !== undefined) edit.set(column, "format", format);
+        }
+        for (const { values, after } of rows) {
+          const order = columnsOf(edit.doc);
+          if (Array.isArray(values) && values.length > order.length) throw new EditError("bad_input", `a new row has ${values.length} values, but there are ${order.length} columns (${order.join(", ") || "none yet"})`);
+          const row = edit.insert(placeNew(ROWS, after), "row", {}, next(numbers()));
+          if (after !== undefined) behind.set(after, row);
+          newRows.push(row);
+          const pairs = Array.isArray(values) ? values.map((v, i) => [order[i]!, v] as const) : Object.entries(values);
+          for (const [column, value] of pairs) if (value !== null) put(column.toUpperCase() + row, String(value).replaceAll("{row}", row));
+        }
+        for (const [cell, value] of Object.entries(cells)) put(cell.toUpperCase(), String(value));
 
-      if (sort) sortRows(edit, sort);
+        if (sort) sortRows(edit, sort);
 
-      const remarks: string[] = [];
-      if (newColumns.length) remarks.push(`New columns: ${newColumns.map((c) => `${c} ${edit.node(c)!.props.title ?? ""}`.trim()).join(", ")}.`);
-      if (newRows.length) remarks.push(`New rows: ${newRows.join(", ")}.`);
-      return [...remarks, ...explain(edit.doc, formulas)];
-    },
+        const remarks: string[] = [];
+        if (newColumns.length) remarks.push(`New columns: ${newColumns.map((c) => `${c} ${edit.node(c)!.props.title ?? ""}`.trim()).join(", ")}.`);
+        if (newRows.length) remarks.push(`New rows: ${newRows.join(", ")}.`);
+        return [...remarks, ...explain(edit.doc, formulas)];
+      },
+    }),
   },
 
   edit: (edit, id, value) => setCell(edit, id, value),
@@ -157,7 +154,7 @@ th,td{border:1px solid var(--line);padding:.42rem .7rem;text-align:start;min-wid
 thead th{background:var(--panel);font-weight:650;vertical-align:bottom}thead small{display:block;font-weight:400;color:var(--soft)}
 tbody th,thead th:first-child{background:var(--panel);color:var(--soft);font-weight:400;min-width:2.4rem;text-align:center}
 td.num{text-align:end}td.bad{color:var(--bad)}`,
-};
+});
 
 const columnsOf = (doc: Doc) => doc.nodes.get(COLUMNS)!.children;
 const rowsOf = (doc: Doc) => doc.nodes.get(ROWS)!.children;
@@ -238,7 +235,7 @@ function keepRanges(before: Doc, edit: Edit): void {
   const now = { rows: rowsOf(edit.doc), columns: columnsOf(edit.doc) };
   if (old.rows === now.rows && old.columns === now.columns) return;
   const moved = new Set(edit.ops.filter((o) => o.op === "move").map((o) => o.id));
-  const ends = (was: string[], is: string[], from: string, to: string): [string, string] => {
+  const ends = (was: readonly string[], is: readonly string[], from: string, to: string): [string, string] => {
     const covered = between(was, from, to);
     const span = between(is, from, to);
     if (!covered) return [from, to];

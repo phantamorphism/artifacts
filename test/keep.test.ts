@@ -217,3 +217,8 @@ it("tables made by the proof of concept are brought up to date, with their histo
   expect(await stub.log(person("mia"), "main")).toMatchObject([{ who: "ann", name: "ann" }, { who: "user/mia", name: "mia" }]);
   expect(await stub.sound("main")).toBe(true);
 });
+
+it("the name of a deleted document is taken, so that whoever makes a new one can pick another", async () => {
+  await doc.stub.remove(manager, "main");
+  expect(await doc.stub.create(person("mia"), doc.name, "html", "Again")).toMatchObject({ ok: false, code: "exists", text: expect.stringContaining("was deleted by boss") });
+});

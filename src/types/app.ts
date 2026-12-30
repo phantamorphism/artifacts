@@ -3,38 +3,33 @@
 // The code and the data are separate nodes. Records change only through commands, whether an agent, a person or
 // the app's own script asks for it, so everyone looking at the app sees the same data. The script gets the data
 // handed to it and asks for changes; it never owns any state that others should see.
-import { z } from "zod";
-import { only, required } from "../core/schema";
-import type { Edit } from "../core/ops";
-import { escapeAttr } from "../core/text";
-import { EditError } from "../core/types";
-import type { Doc, Node } from "../core/types";
-import type { Data, DocType } from "./type";
+import { command, defineType, EditError, escapeAttr, only, required } from "../contract";
+import type { Data, Edit, FromInput, Input, Node } from "../contract";
+import { GUIDES } from "../web.gen";
 
 const NAME = /^[a-zA-Z]\w{0,39}$/;
 const FIELDS = /^\s*[a-zA-Z]\w{0,39}:(text|number|yesno)(\s+[a-zA-Z]\w{0,39}:(text|number|yesno))*\s*$/;
 const MAX_VALUE = 20_000;
 type Scalar = string | number | boolean;
 
-export interface DataChange {
-  put?: { collection: string; id?: string; fields: Record<string, Scalar | null> }[];
-  add?: { id: string; field: string; by: number }[];
-  remove?: string[];
-}
+const input = {
+  type: "object",
+  properties: {
+    put: { type: "array", items: { type: "object", required: ["collection", "fields"], properties: {
+      collection: { type: "string" }, id: { type: "string", description: "Id of a record to change. Leave out to add one" },
+      fields: { type: "object", additionalProperties: { type: ["string", "number", "boolean", "null"] }, description: "Only the fields to set. null clears one" },
+    } } },
+    add: { type: "array", description: "Add to a number, such as a vote count. Safe when others do the same", items: { type: "object", required: ["id", "field", "by"], properties: { id: { type: "string" }, field: { type: "string" }, by: { type: "number" } } } },
+    remove: { type: "array", items: { type: "string" }, description: "Ids of records to delete" },
+  },
+} as const satisfies Input;
 
-const scalar = z.union([z.string(), z.number(), z.boolean()]);
-export const dataInput = {
-  put: z.array(z.object({
-    collection: z.string(), id: z.string().optional().describe("Id of a record to change. Leave out to add one"),
-    fields: z.record(z.string(), scalar.nullable()).describe("Only the fields to set. null clears one"),
-  })).optional(),
-  add: z.array(z.object({ id: z.string(), field: z.string(), by: z.number() })).optional().describe("Add to a number, such as a vote count. Safe when others do the same"),
-  remove: z.array(z.string()).optional().describe("Ids of records to delete"),
-};
-
-export const app: DocType = {
+export const app = defineType({
   name: "app",
+  label: "App",
   about: "An HTML page with its own script and shared data: a board, a poll, a tracker, a calculator, a dashboard.",
+  guide: GUIDES["artifact-app"]!,
+  icon: "M4 5h16v14H4zM4 9h16M8 13l2 2 5-4",
   schema: {
     root: "app",
     elements: {
@@ -71,19 +66,19 @@ export const app: DocType = {
     return null;
   },
 
-  tool: {
-    name: "artifact_app_data",
-    description: `Change the records of an app document: add, change or remove them, all as one change. Everyone who has the app open sees it at once, without a reload. Records live in collections, whose names and fields you see with artifact_read. To change the app's code or its collections, use artifact_edit.`,
-    input: dataInput,
-    run: (edit, input) => changeData(edit, input),
+  commands: {
+    data: command({
+      description: `Change the records of an app document: add, change or remove them, all as one change. Everyone who has the app open sees it at once, without a reload. Records live in collections, whose names and fields you see with artifact_read. To change the app's code or its collections, use artifact_edit.`,
+      input,
+      inView: true, // the document's own script asks for this, in the name of whoever uses the app
+      run: (edit, input) => changeData(edit, input),
+    }),
   },
 
   view(doc) {
     const parts = (kind: string) => doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).filter((n) => n.kind === kind).map((n) => n.props["#text"] ?? "");
     return [...parts("style").map((s) => `<style>\n${s}\n</style>`), ...parts("markup"), ...parts("script").map((s) => `<script>\n${s}\n</script>`)].join("\n");
   },
-  css: "",
-
   data(doc) {
     const data: Data = {};
     for (const node of doc.nodes.values()) {
@@ -101,7 +96,7 @@ export const app: DocType = {
     }
     return data;
   },
-};
+});
 
 /** Field names as written, looked up in lower case, because attribute names have no case. */
 const fieldsOf = (collection: Node) => new Map((collection.props.fields ?? "").trim().split(/\s+/).map((f) => {
@@ -109,14 +104,14 @@ const fieldsOf = (collection: Node) => new Map((collection.props.fields ?? "").t
   return [name.toLowerCase(), { name, type }] as const;
 }));
 
-export function changeData(edit: Edit, input: DataChange): string[] {
+function changeData(edit: Edit, change: FromInput<typeof input>): string[] {
   const record = (id: string) => {
     const node = edit.node(id);
     if (node?.kind !== "record") throw new EditError("no_such_node", `there is no record ${id}`);
     return node;
   };
   const added: string[] = [];
-  for (const { collection, id, fields } of input.put ?? []) {
+  for (const { collection, id, fields } of change.put ?? []) {
     const home = [...edit.doc.nodes.values()].find((n) => n.kind === "collection" && n.props.name === collection);
     if (!home) throw new EditError("no_such_node", `there is no collection "${collection}"`);
     const known = fieldsOf(home);
@@ -129,12 +124,11 @@ export function changeData(edit: Edit, input: DataChange): string[] {
       for (const [name, value] of values) edit.set(id, name, value);
     }
   }
-  for (const { id, field, by } of input.add ?? []) {
+  for (const { id, field, by } of change.add ?? []) {
     const name = field.toLowerCase();
     if (fieldsOf(edit.node(record(id).parent!)!).get(name)?.type !== "number") throw new EditError("schema", `"${field}" is not a number field`);
-    if (!edit.ops.some((op) => op.id === id)) edit.unchecked.add(id);
-    edit.set(id, name, String(Number(record(id).props[name] ?? 0) + by));
+    edit.add(id, name, by);
   }
-  for (const id of input.remove ?? []) { record(id); edit.remove(id); }
+  for (const id of change.remove ?? []) { record(id); edit.remove(id); }
   return added.length ? [`New records: ${added.join(", ")}.`] : [];
 }

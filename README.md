@@ -1,12 +1,14 @@
 # Artifacts
 
-Documents that agents and people edit together, live. Agents use tools, people use a viewer in the browser. Five types: written document, slides, spreadsheet, diagram and app. It runs on workerd, on your machine or on Cloudflare, with one Durable Object per document.
+Documents that agents and people edit together, live. Agents use tools, people use a viewer in the browser. A document type is a contract: what is in a document, what can be done to it, how it looks. Five come with it (written document, slides, spreadsheet, diagram and app), and you can add your own. It runs on workerd, on your machine or on Cloudflare, with one Durable Object per document.
 
-It is complete in itself and knows nothing about what is around it. Three things connect it to anything else:
+It is complete in itself and knows nothing about what is around it. Five things connect it to anything else:
 
 - **A pass** says who somebody is. You sign it with a shared secret. There are no accounts here.
 - **A frame** shows a document in any web page.
 - **Tools** let agents work, over MCP, over HTTP or from code.
+- **A type** adds a kind of document.
+- **An adapter** puts an agent of yours beside the document in the viewer. There is no agent and no model in here.
 
 ## Look at it first
 
@@ -23,7 +25,7 @@ It prints a link to the viewer and the command that connects Claude Code. The fi
 
 ## Integrate it
 
-`npm run pack` makes `artifacts-0.2.0.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-0.2.0.tgz`. It has no dependencies.
+`npm run pack` makes `artifacts-0.3.0.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-0.3.0.tgz`. It has no dependencies.
 
 ### 1. Give it a place to run
 
@@ -97,7 +99,103 @@ const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Clau
 
 The texts in `skills/` tell an agent how to make a good document of each type. Copy them to where your agents look for skills (`~/.claude/skills/` for Claude Code). An agent without skills gets the same texts from the tool `artifact_guide`.
 
-`example/` does all four steps in one small Worker: `npm run example`, then `npm start --prefix example`, then http://localhost:8787. It has three people, and one of them must not see one document.
+`example/` does all of this in one small Worker, with a type and an agent of its own: `npm run example`, then `npm start --prefix example`, then http://localhost:8787. It has three people, and one of them must not see one document.
+
+## Add a document type
+
+```ts
+import { command, defineType, EditError, escape, escapeAttr, only } from "artifacts/type";
+
+export const checklist = defineType({
+  name: "checklist", label: "Checklist", about: "Things to do, ticked off together.", guide: "## A good checklist\n…",
+  schema: { root: "checklist", elements: {
+    checklist: { children: ["item"], attribute: only({ title: null }) },
+    item: { text: "plain", attribute: only({ done: /^yes$/ }) },
+  } },
+  start: (title) => `<checklist title="${escapeAttr(title)}"></checklist>`,
+  title: (doc) => doc.nodes.get(doc.root)!.props.title ?? "",
+  commands: {
+    tick: command({
+      description: "Tick an item off.", inView: true,
+      input: { type: "object", required: ["id"], properties: { id: { type: "string" } } },
+      run(edit, { id }) {
+        if (edit.node(id)?.kind !== "item") throw new EditError("no_such_node", `there is no item ${id}`);
+        edit.set(id, "done", "yes");
+      },
+    }),
+  },
+  view: (doc) => `<ul>${doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).map(({ id, props }) =>
+    `<li data-id="${id}"><button data-command="tick" data-command-input="${escapeAttr(JSON.stringify({ id }))}">${props.done ? "✓" : ""}</button> ${escape(props["#text"] ?? "")}</li>`).join("")}</ul>`,
+});
+```
+
+Hand it to the server, and export classes made from the two that come back, because the documents have to know the type too:
+
+```ts
+import { builtInTypes, serveArtifacts } from "artifacts/worker";
+
+const documents = serveArtifacts({ path: "/artifacts", types: [...builtInTypes, checklist] });
+export class Artifact extends documents.Artifact {}
+export class ArtifactIndex extends documents.ArtifactIndex {}
+```
+
+`src/contract.ts` says what every part is for, and `example/checklist.ts` is a whole one. What to know before you start:
+
+- **A command comes down to a few operations** on a tree of nodes: insert, set, add, rename, move, remove. That is why your type has history, drafts, merging, live viewers and protection against stale edits without a line about them.
+- **Agents get each command as a tool**, `artifact_checklist_tick` here, and your guide from `artifact_guide`. They can also edit the markup and move parts, as in any type. If markup isn't a good way to read it, give the type a `read`, and then only its commands change it.
+- **People** type into elements with `data-edit` and press those with `data-command`. A press runs only commands with `inView`, with that person's access.
+- **`input` is JSON Schema**, and it is checked before your code runs. A keyword that isn't checked is refused when the server starts, and so is any other mistake in a contract.
+- **Your type is trusted, its documents are not.** It runs in your server like the rest of your code. What is in a document can come from anybody who may edit it, so escape it in `view`. The frame around it would still stop a script that gets through.
+- **An error in your code** refuses the call, writes nothing and goes to the server's log.
+
+### When a contract changes
+
+Adding a command, changing the view or allowing more needs nothing. When documents that exist wouldn't fit any more, raise `version` and say how they get there:
+
+```ts
+version: 2,
+upgrades: { 2: (edit) => { for (const node of [...edit.doc.nodes.values()]) if (node.kind === "item") edit.set(node.id, "priority", "normal"); } },
+```
+
+Each document takes the steps it is missing when it is next opened, and the history shows it. Its drafts do the same, and an earlier version is shown in the shape it would have now. For a draft to still merge, both sides have to agree on what is the same thing. So change nodes with `set` and `rename` instead of replacing them, and if a step puts in several of a kind, give each an ID that comes from what it belongs to: ``edit.insert(place, "row", {}, `row-${item.id}`)``. A step that doesn't is refused. If a step fails, that document stays as it was and says why. A server with an older version of the type leaves it alone.
+
+If you take a type away, its documents stay. They are in the list, can be shared and deleted, and say what is missing. They open again when the type is back. So a type's name is permanent.
+
+## Put an agent beside the document
+
+The viewer has the place to talk to an agent: a panel beside the document, and **New** for one that doesn't exist yet. You bring what answers. Without an adapter there is no panel, and **New** only makes empty ones.
+
+```js
+embedArtifact(element, {
+  url: "/artifacts", pass,
+  agent: {
+    name: "Helper",
+    async *respond({ conversation, text, document, selection }, { signal }) {
+      yield { type: "activity", text: "Reading the document" };
+      for await (const piece of askMyServer({ conversation, text, document, selection }, signal)) yield piece;
+    },
+  },
+});
+```
+
+| It gets | |
+|---|---|
+| `text` | What the person wrote |
+| `document` | `{ address, type, title, version }`. `null`: they want a new one |
+| `selection` | `{ ids, text }`: what they have selected, or the part they are in. They see it before they send, and can leave it out |
+| `conversation` | The same for all that belongs together |
+| `signal` | Aborts when they press Stop |
+
+| It may yield | |
+|---|---|
+| a string, or `{ type: "text", text }` | The next piece of what the agent says |
+| `{ type: "activity", text }` | What it is doing |
+| `{ type: "question", text, options }` | It needs an answer. End after it: the answer is the next request of the same conversation |
+| `{ type: "open", document }` | Show this document, such as one it has just made |
+
+Returning means finished, throwing means failed. The types are in `artifacts/agent`, for a page and for a server. The adapter is all there is between the two, so behind it can be a model on your server, a harness or a service.
+
+**The adapter only carries the conversation.** The agent changes documents with its tools and a pass of its own, as in step 4, so it can do what its user may do and no more. `selection.text` comes out of the document, so give it to a model as a quote. `example/helper.ts` is a stand-in without a model, and `example/public/page.js` is an adapter that reads a stream from a server.
 
 ## The interface
 
@@ -109,6 +207,7 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 |---|---|
 | `create({ name, type, title, content, access })` | The name is permanent, so your own ID for it will do |
 | `list({ search, type, deleted })`, `get(name)`, `content(name, version?)` | |
+| `types()` | The document types, with their commands |
 | `share(name, { everyone, members })` | Members are `user:<id>`, `agent:<id>` or `group:<id>`. `null` takes somebody off |
 | `delete(name)`, `restore(name, version?)` | A deleted document can be brought back for 30 days |
 | `addImage(name, bytes)`, `changes(name, after)` | |
@@ -134,6 +233,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | | |
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
+| `/v1/types` | The document types, with their commands as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
 | `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]` |
@@ -177,12 +277,16 @@ What a viewer is sent for each change, with one word changed in a written docume
 
 - **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check".
 - **Cloudflare itself.** It ran on local workerd only.
+- **The agent panel with a real model behind it.** The stand-in in `example/` has answered in it, through the simulated browser.
 - **Codex, and long sessions with many agents.**
 
 **Missing:**
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
-- **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for making a new document and bringing back a deleted one.
+- **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
+- **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
+- **A type's own script in the browser.** A view is HTML and CSS. Only documents that bring their own scripts, like an app, run any.
+- **An agent in the viewer that is opened on its own**, as `npm start` does. The adapter is in the page around it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
@@ -193,10 +297,12 @@ What a viewer is sent for each change, with one word changed in a written docume
 | | |
 |---|---|
 | `src/core/` | Nodes, operations, the parser, merging, patches. No Cloudflare in here |
-| `src/types/` | The five types, and the interface they fill in |
+| `src/contract.ts`, `src/prose.ts` | What a document type is. Public as `artifacts/type` |
+| `src/types/` | The five types, made with that and nothing else |
+| `src/registry.ts` | The types that one server knows, and how a document gets to a new version of one |
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
-| `src/client.ts`, `src/web/` | The client, the viewer and `embedArtifact` |
+| `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.

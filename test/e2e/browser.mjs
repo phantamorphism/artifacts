@@ -34,13 +34,17 @@ export class Browser {
     window.fetch = (input, init = {}) => {
       const to = new URL(input, page.url);
       if (!this.allows(page, "connect-src", to.href)) { this.blocked.push(`fetch ${to}`); return Promise.reject(new window.TypeError("blocked")); }
-      return this.fetch(to, { ...init, headers: { ...init.headers, ...(!["GET", undefined].includes(init.method) && { origin: page.origin }) } }, init.credentials !== "omit" && !page.opaque);
+      // The page's own AbortSignal means nothing to Node's fetch.
+      const { signal } = init, stop = new AbortController();
+      signal?.addEventListener("abort", () => stop.abort());
+      return this.fetch(to, { ...init, signal: stop.signal, headers: { ...init.headers, ...(!["GET", undefined].includes(init.method) && { origin: page.origin }) } }, init.credentials !== "omit" && !page.opaque);
     };
     const Socket = window.WebSocket, browser = this;
     window.WebSocket = class extends Socket { constructor(to, protocols) { if (!browser.allows(page, "connect-src", String(to))) { browser.blocked.push(`socket ${to}`); throw new Error("blocked"); } super(String(to), protocols); page.socket = this; } };
     window.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { setTimeout(() => this.fn()); } };
     window.HTMLBodyElement.prototype.getBoundingClientRect = () => ({ height: 432, width: 600, top: 0, bottom: 432, left: 0, right: 600 });
     window.structuredClone = structuredClone;
+    window.TextDecoder ??= TextDecoder;
     window.Element.prototype.scrollIntoView ??= () => {};
     if (parent) Object.defineProperty(window, "parent", { value: { postMessage: (m, target) => deliver(parent.page, page, m, target) } });
     page.self = { postMessage: (m, target) => deliver(page, parent?.page, m, target), focus() {} }; // what the page around it holds
