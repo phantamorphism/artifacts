@@ -1,0 +1,258 @@
+// Routes. Everything that reads or changes a document needs a pass. What doesn't is either the same for everybody
+// (the viewer's own files, the empty frame) or carries a key of its own (pictures, uploads).
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { z } from "zod";
+import { accessChange, callerOf, cutOffNames, NAME, objectName } from "./access";
+import type { Caller } from "./access";
+import type { ErrorCode, ToolResult } from "./core/types";
+import type { ArtifactsEnv } from "./env";
+import { framePage } from "./frame";
+import { MAX_IMAGE } from "./images";
+import { openPass, PassError } from "./pass";
+import { address, documentOf, runTool, toolList, toolServer } from "./tools";
+import { TYPES } from "./types";
+import { FILES, VERSION } from "./web.gen";
+
+export interface ServeOptions {
+  /** Where this is mounted, such as "/artifacts". The root if left out. */
+  path?: string;
+  /** Origins of pages that may show a document in a frame, such as "https://app.example.com". Its own origin always may. */
+  frameAncestors?: string[];
+}
+
+const MAX_BODY = 2_000_000;
+
+export function serveArtifacts({ path = "", frameAncestors = [] }: ServeOptions = {}) {
+  const mount = path.replace(/\/+$/, "");
+  if (mount && !mount.startsWith("/")) throw new Error('path must start with "/"');
+  for (const origin of frameAncestors) if (origin !== originOf(origin)) throw new Error(`frameAncestors takes origins such as https://app.example.com, not "${origin}"`);
+
+  return {
+    async fetch(request: Request, env: ArtifactsEnv): Promise<Response> {
+      const url = new URL(request.url);
+      if (url.pathname !== mount && !url.pathname.startsWith(`${mount}/`)) return new Response("Not found", { status: 404 });
+      const [root = "", ...rest] = url.pathname.slice(mount.length + 1).split("/").map(plain);
+      const base = url.origin + mount;
+      try {
+        if (request.method === "GET" || request.method === "HEAD") {
+          if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors);
+          if (root === "frame" && rest[0] && Object.hasOwn(TYPES, rest[0])) return framePage(TYPES[rest[0]]!, base, FILES["bridge.js"]!);
+          if (root === "files") return picture(env, rest, url.searchParams.get("k") ?? "");
+          if (Object.hasOwn(PUBLIC, root) && !rest.length) return ownFile(root);
+        }
+        if (root === "upload" && (request.method === "POST" || request.method === "PUT")) return await upload(request, env, rest);
+        if (root === "live" && request.headers.get("upgrade") === "websocket") return await live(request, env, url);
+        if (root === "mcp") return await mcp(request, env, base);
+        if (root === "v1") return await api(request, env, url, base, rest);
+        return new Response("Not found", { status: 404 });
+      } catch (e) {
+        if (e instanceof PassError) return problem(401, e.why, e.message, { "www-authenticate": "Bearer" });
+        if (e instanceof TooBig) return problem(413, "too_big", e.message);
+        throw e;
+      }
+    },
+  };
+}
+
+// ---- Who is asking ------------------------------------------------------------------------------------------
+
+/** Remembered for a few seconds, so that a busy agent doesn't ask the list every time. */
+const cutOffs = new Map<string, { before: (number | null)[]; until: number }>();
+const REMEMBER_MS = 10_000;
+
+async function callerFrom(env: ArtifactsEnv, token: string | null | undefined, session = ""): Promise<Caller> {
+  const pass = await openPass(env.ARTIFACTS_SECRET, token);
+  const caller = callerOf(pass, session);
+  if (caller.system) return caller;
+  const names = cutOffNames(caller);
+  const key = JSON.stringify([caller.space, names]);
+  let known = cutOffs.get(key);
+  if (!known || known.until < Date.now()) {
+    known = { before: await env.ARTIFACT_INDEX.getByName(caller.space).cutOffs(names), until: Date.now() + REMEMBER_MS };
+    if (cutOffs.size > 5000) cutOffs.clear();
+    cutOffs.set(key, known);
+  }
+  if (known.before.some((before) => before !== null && pass.iat * 1000 < before)) throw new PassError("expired", "This pass has been withdrawn.");
+  return caller;
+}
+const bearer = (request: Request) => /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+const withCaller = (url: URL | string, request: Request, caller: Caller) => {
+  const headers = new Headers({ upgrade: "websocket", "x-artifact-caller": JSON.stringify(caller).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`) });
+  return new Request(url, { method: request.method, headers });
+};
+
+// ---- Live connections, for the viewer and for harnesses that can hold one -------------------------------------------
+
+/** A browser can't put a header on a WebSocket, and an address ends up in logs. So the pass comes as a second "protocol". */
+async function live(request: Request, env: ArtifactsEnv, url: URL): Promise<Response> {
+  const [protocol, token] = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+  const caller = await callerFrom(env, protocol === "artifacts" ? token : bearer(request), sessionOf(request));
+  const doc = url.searchParams.get("doc");
+  const to = doc === null ? null : address(doc);
+  if (doc !== null && !to) return new Response("Not found", { status: 404 });
+  const response = await (to ? documentOf(env, caller, to.name).fetch(withCaller(`${url.origin}/?draft=${to.draft}`, request, caller)) : env.ARTIFACT_INDEX.getByName(caller.space).fetch(withCaller(url.origin, request, caller)));
+  if (protocol !== "artifacts") return response;
+  const named = new Response(null, { status: 101, webSocket: response.webSocket });
+  named.headers.set("sec-websocket-protocol", "artifacts");
+  return named;
+}
+
+// ---- MCP --------------------------------------------------------------------------------------------------
+
+const SESSION = /^[\w-]{1,64}$/;
+/** Which run of an agent this is. It can be anything: it only divides the identity that the pass proves. */
+const sessionOf = (request: Request) => { const s = request.headers.get("mcp-session-id") ?? request.headers.get("x-agent-session") ?? ""; return SESSION.test(s) ? s : ""; };
+
+/**
+ * Tools over streamable HTTP, without a stream: notes ride on results, and artifact_wait holds its call open.
+ * What an agent has read is tracked per run, so each connection gets a session of its own and sends it back.
+ */
+async function mcp(request: Request, env: ArtifactsEnv, base: string): Promise<Response> {
+  // Who it is comes first: nobody gets this server to read a long message without a pass.
+  let caller = await callerFrom(env, bearer(request), sessionOf(request));
+  if (request.method === "DELETE") return new Response(null, { status: 204 });
+  if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  let parsedBody: { method?: string } | null;
+  try { parsedBody = JSON.parse(new TextDecoder().decode(await bytes(request, MAX_BODY))); } catch (e) { if (e instanceof TooBig) throw e; parsedBody = null; }
+  if (!parsedBody || typeof parsedBody !== "object") return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "This is not JSON." } }, { status: 400 });
+  const starting = parsedBody.method === "initialize";
+  const session = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  if (starting) caller = await callerFrom(env, bearer(request), session);
+  await toolServer({ env, caller, base }).connect(transport);
+  const response = await transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers }), { parsedBody });
+  if (!starting) return response;
+  const named = new Response(response.body, response);
+  named.headers.set("mcp-session-id", session);
+  return named;
+}
+
+// ---- Plain HTTP. src/client.ts wraps it. ------------------------------------------------
+
+const STATUS: Partial<Record<ToolResult["code"], number>> = { ok: 200, replayed: 200, no_change: 200, not_allowed: 403, no_such_artifact: 404, no_such_node: 404, exists: 409, stale: 409, not_read: 409, conflicts: 409, closed: 409, command_reused: 409, too_big: 413 };
+const answer = (result: ToolResult & object) => Response.json(result, { status: STATUS[result.code] ?? 400 });
+const creation = z.object({ name: z.string().regex(NAME, "lower case letters, digits and hyphens"), type: z.string(), title: z.string().min(1).max(200), content: z.string().optional(), access: accessChange.optional() });
+
+async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[]): Promise<Response> {
+  const caller = await callerFrom(env, bearer(request), sessionOf(request));
+  const { method } = request;
+  const commandId = request.headers.get("idempotency-key")?.slice(0, 200) || undefined;
+  const nothing = () => problem(404, "no_such_artifact", "There is no such document, or you have no access to it.");
+  if (more.length) return nothing();
+
+  if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolList() });
+  if (root === "tools" && method === "POST" && name) {
+    const result = await runTool({ env, caller, base }, name, await body(request), commandId);
+    return result ? answer(result) : problem(404, "no_such_tool", `There is no tool called ${name}.`);
+  }
+  if (root === "cut-off" && method === "POST") {
+    const { sub } = await body(request) as { sub?: unknown };
+    if (!caller.system) return problem(403, "not_allowed", 'Only a pass of the kind "system" may do that.');
+    if (typeof sub !== "string" || !/^(user|agent):\S+$/.test(sub)) return problem(400, "bad_input", 'sub is "user:<id>" or "agent:<id>".');
+    await env.ARTIFACT_INDEX.getByName(caller.space).cutOff(caller.space, sub);
+    cutOffs.clear();
+    return Response.json({ ok: true });
+  }
+  if (root !== "documents") return problem(404, "not_found", "There is no such address.");
+
+  if (!name) {
+    if (method === "GET") {
+      const q = url.searchParams;
+      const number = (key: string) => (q.has(key) ? Number(q.get(key)) || undefined : undefined);
+      return Response.json({ documents: await env.ARTIFACT_INDEX.getByName(caller.space).list(caller, { search: q.get("search") ?? undefined, type: q.get("type") ?? undefined, deleted: q.get("deleted") === "true", limit: number("limit"), before: number("before") }) });
+    }
+    if (method !== "POST") return problem(405, "bad_input", "Use GET or POST.");
+    const input = creation.safeParse(await body(request));
+    if (!input.success) return problem(400, "bad_input", input.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+    const { name: wanted, type, title, content, access } = input.data;
+    const stub = env.ARTIFACTS.getByName(objectName(caller.space, wanted));
+    const made = await stub.create(caller, wanted, type, title, content, commandId, access);
+    if (!made.ok) return answer(made);
+    return Response.json({ document: await stub.info(caller) }, { status: 201 });
+  }
+
+  const to = address(name);
+  if (!to) return nothing();
+  const stub = documentOf(env, caller, to.name);
+  const info = async () => { const found = await stub.info(caller); return found ? Response.json({ document: found }) : nothing(); };
+  if (!part) {
+    if (method === "GET") return info();
+    if (method === "DELETE") return answer(await (url.searchParams.get("forever") === "true" ? stub.destroy(caller) : stub.remove(caller, to.draft)));
+    if (method === "PATCH") {
+      const input = z.object({ access: accessChange }).strict().safeParse(await body(request));
+      if (!input.success) return problem(400, "bad_input", input.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+      const shared = await stub.share(caller, input.data.access);
+      return shared.ok ? info() : answer(shared);
+    }
+  }
+  if (part === "content" && method === "GET") {
+    const content = await stub.content(caller, to.draft, url.searchParams.has("at") ? Number(url.searchParams.get("at")) : undefined);
+    return content ? Response.json(content) : nothing();
+  }
+  if (part === "log" && method === "GET") {
+    if (!(await stub.content(caller, to.draft))) return nothing();
+    return Response.json({ changes: await stub.log(caller, to.draft, Number(url.searchParams.get("after")) || 0) });
+  }
+  if (part === "restore" && method === "POST") {
+    const { version } = (await body(request) ?? {}) as { version?: unknown };
+    return answer(await (version === undefined ? stub.bringBack(caller, to.draft) : stub.restoreVersion(caller, to.draft, Number(version), commandId)));
+  }
+  if (part === "images" && method === "POST") return answer(await stub.addImage(caller, await bytes(request)));
+  return problem(404, "not_found", "There is no such address.");
+}
+
+async function upload(request: Request, env: ArtifactsEnv, [space, name, ticket]: string[]): Promise<Response> {
+  if (!space || !name || !ticket || !NAME.test(name)) return new Response("Not found\n", { status: 404 });
+  const stub = env.ARTIFACTS.getByName(objectName(space, name));
+  if (!(await stub.expects(ticket))) return new Response("This upload address has been used or has run out. Ask for a new one.\n", { status: 400 });
+  const { ok, text } = await stub.upload(ticket, await bytes(request));
+  return new Response(`${text}\n`, { status: ok ? 200 : 400 });
+}
+
+async function picture(env: ArtifactsEnv, [space, name, id]: string[], key: string): Promise<Response> {
+  const found = space && name && NAME.test(name) && id && key ? await env.ARTIFACTS.getByName(objectName(space, name)).image(id, key) : null;
+  if (!found) return new Response("Not found", { status: 404 });
+  return new Response(found.bytes as Uint8Array<ArrayBuffer>, { headers: { "content-type": found.type, "cache-control": "private, max-age=86400, immutable", "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox", "cross-origin-resource-policy": "cross-origin" } });
+}
+
+// ---- The viewer's own files ---------------------------------------------------------------------------------
+
+const PUBLIC: Record<string, string> = { "viewer.js": "text/javascript", "viewer.css": "text/css", "embed.js": "text/javascript", "icon.svg": "image/svg+xml" };
+const ownFile = (name: string) => new Response(FILES[name], { headers: { "content-type": `${PUBLIC[name]}; charset=utf-8`, "x-content-type-options": "nosniff", "cross-origin-resource-policy": "cross-origin",
+  "cache-control": name === "embed.js" ? "public, max-age=300" : "public, max-age=31536000, immutable", ...(name === "embed.js" && { "access-control-allow-origin": "*" }) } });
+
+/** The viewer, to put in a frame or to open on its own. It holds nothing until it is handed a pass. */
+function viewPage(base: string, frameAncestors: string[]): Response {
+  const policy = ["default-src 'none'", `script-src ${base}/viewer.js`, `style-src ${base}/viewer.css 'unsafe-inline'`, `img-src ${base}/icon.svg`, `connect-src ${base}/v1/ ${base}/live ${base.replace(/^http/, "ws")}/live`,
+    `frame-src ${base}/frame/`, `frame-ancestors ${["'self'", ...frameAncestors].join(" ")}`, "base-uri 'none'", "form-action 'none'"].join("; ");
+  const page = FILES["view.html"]!.replaceAll("%V%", VERSION).replace("%EMBEDDERS%", frameAncestors.join(" ")).replaceAll("%BASE%", new URL(base).pathname.replace(/\/$/, ""));
+  return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
+}
+
+// ---- Small things -------------------------------------------------------------------------------------------
+
+class TooBig extends Error {}
+function checkSize(request: Request, max: number): void {
+  if (Number(request.headers.get("content-length") ?? 0) > max) throw new TooBig(`This is more than ${max / 1_000_000} MB.`);
+}
+/** Reads a body, and stops when it is longer than it may be, whatever its headers said. */
+async function bytes(request: Request, max = MAX_IMAGE): Promise<Uint8Array> {
+  checkSize(request, max);
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for await (const part of request.body ?? []) {
+    size += part.length;
+    if (size > max) throw new TooBig(`This is more than ${max / 1_000_000} MB.`);
+    parts.push(part);
+  }
+  const all = new Uint8Array(size);
+  parts.reduce((at, part) => { all.set(part, at); return at + part.length; }, 0);
+  return all;
+}
+async function body(request: Request): Promise<any> {
+  try { return JSON.parse(new TextDecoder().decode(await bytes(request, MAX_BODY))); } catch (e) { if (e instanceof TooBig) throw e; return {}; }
+}
+const problem = (status: number, code: ErrorCode | string, text: string, headers: Record<string, string> = {}) => Response.json({ ok: false, code, text }, { status, headers });
+const plain = (part: string) => { try { return decodeURIComponent(part); } catch { return ""; } };
+const originOf = (text: string) => { try { return new URL(text).origin; } catch { return null; } };

@@ -1,0 +1,96 @@
+// A pass says who somebody is. Whoever holds the secret signs it, this side only checks it. There are no accounts,
+// passwords or sign-in pages here: who somebody is, and how that is known, is settled before a pass is made.
+//
+// It is an ordinary JWT (HS256), so it can be made in any language with the usual library. No dependencies in this
+// file, because the client uses it too.
+
+/** view: read and watch. edit: change it, make drafts, merge. manage: also share it and delete it. */
+export type Role = "view" | "edit" | "manage";
+
+export interface Pass {
+  aud: "artifacts";
+  /** Documents in different spaces never meet. "main" if left out. */
+  space?: string;
+  /** An ID for this user or agent. Permanent, never shown. */
+  sub: string;
+  /** Shown to others. */
+  name?: string;
+  /** "system" is whoever holds the secret, as itself. It may do everything in the space. */
+  kind: "person" | "agent" | "system";
+  /** The person an agent works for. It then has that person's access, never more. Without it, an agent has only what was given to itself. */
+  for?: { id: string; name?: string };
+  /** Groups this user is in, so a document can be shared with "group:<id>". What a group is, is up to you. */
+  groups?: string[];
+  /** Good for this one document only. */
+  doc?: string;
+  /** Exactly these documents, with these roles. Who a document is shared with is not asked. */
+  grant?: Record<string, Role>;
+  /** Never more than this, whatever the document says. Agents: "edit" if left out. */
+  max?: Role;
+  /** What an agent may merge. "agents" (if left out): anything, unless a person's change is in a conflict. */
+  merge?: "none" | "agents" | "any";
+  /** What everybody in the space may do with documents made with this pass. Left out: nothing, only the maker sees them. */
+  share?: Role;
+  iat: number;
+  exp: number;
+}
+
+export type Refusal = "missing" | "malformed" | "signature" | "expired";
+export class PassError extends Error {
+  constructor(readonly why: Refusal, message: string) { super(message); }
+}
+
+const MIN_SECRET = 32;
+const MAX_TOKEN = 4000;
+const SKEW = 30; // seconds that two servers' clocks may differ
+const text = new TextEncoder();
+const HEADER = base64url(text.encode(JSON.stringify({ alg: "HS256", typ: "JWT" })));
+
+/** Two secrets with a space between them: the first signs, both are accepted. That is how you change it without cutting anybody off. */
+export function secretsOf(secret: string | undefined): string[] {
+  const all = (secret ?? "").split(/\s+/).filter(Boolean);
+  if (!all.length || all.some((s) => s.length < MIN_SECRET)) throw new Error(`ARTIFACTS_SECRET must be at least ${MIN_SECRET} characters. Make one with: openssl rand -hex 32`);
+  return all;
+}
+
+export async function signPass(secret: string, pass: Omit<Pass, "aud" | "iat" | "exp">, seconds: number, now = Date.now()): Promise<string> {
+  const iat = Math.floor(now / 1000);
+  const body = `${HEADER}.${base64url(text.encode(JSON.stringify({ aud: "artifacts", ...pass, iat, exp: iat + Math.floor(seconds) })))}`;
+  const token = `${body}.${base64url(new Uint8Array(await crypto.subtle.sign("HMAC", await key(secretsOf(secret)[0]!, "sign"), text.encode(body))))}`;
+  if (token.length > MAX_TOKEN) throw new Error("This pass is too large. Put fewer groups or documents in it.");
+  return token;
+}
+
+/** The claims of a genuine pass that hasn't run out. Whether they make sense is checked in access.ts. */
+export async function openPass(secret: string | undefined, token: string | null | undefined, now = Date.now()): Promise<Record<string, unknown> & { iat: number; exp: number }> {
+  const secrets = secretsOf(secret);
+  if (!token) throw new PassError("missing", "This needs a pass.");
+  const [head, claims, signature, more] = token.split(".");
+  if (token.length > MAX_TOKEN || !head || !claims || !signature || more !== undefined) throw new PassError("malformed", "This is not a pass.");
+  // The algorithm is ours to choose, never the token's.
+  if (json(head)?.alg !== "HS256") throw new PassError("malformed", "This is not a pass.");
+  const signed = bytes(signature);
+  let genuine = false;
+  for (const secret of secrets) genuine ||= !!signed && await crypto.subtle.verify("HMAC", await key(secret, "verify"), signed, text.encode(`${head}.${claims}`));
+  if (!genuine) throw new PassError("signature", "This pass was not signed with this server's secret.");
+  const pass = json(claims);
+  if (!pass || pass.aud !== "artifacts" || typeof pass.iat !== "number" || typeof pass.exp !== "number" || pass.iat > now / 1000 + SKEW) throw new PassError("malformed", "This is not a pass for artifacts.");
+  if (pass.exp <= now / 1000) throw new PassError("expired", "This pass has run out. Get a new one.");
+  return pass as Record<string, unknown> & { iat: number; exp: number };
+}
+
+const key = (secret: string, use: "sign" | "verify") => crypto.subtle.importKey("raw", text.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use]);
+
+function base64url(data: Uint8Array): string {
+  let binary = "";
+  for (const byte of data) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function bytes(encoded: string): Uint8Array<ArrayBuffer> | null {
+  if (!/^[\w-]+$/.test(encoded)) return null;
+  try { return Uint8Array.from(atob(encoded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)); } catch { return null; }
+}
+function json(encoded: string): Record<string, unknown> | null {
+  const data = bytes(encoded);
+  try { const value: unknown = data && JSON.parse(new TextDecoder().decode(data)); return value && typeof value === "object" ? value as Record<string, unknown> : null; } catch { return null; }
+}

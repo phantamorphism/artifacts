@@ -1,0 +1,322 @@
+// A spreadsheet. Rows, columns and cells are nodes. Row numbers and column letters are their permanent IDs:
+// B5 is the same cell for everyone forever, whatever is added, moved or deleted around it. That is what makes
+// it safe for several agents to work in one sheet, and it is why the numbers can appear out of order.
+import { z } from "zod";
+import { only, required } from "../core/schema";
+import type { Edit } from "../core/ops";
+import { escape, escapeAttr } from "../core/text";
+import { EditError } from "../core/types";
+import type { Doc, Place } from "../core/types";
+import { between, CellError, evaluate, FUNCTION_NAMES, REFERENCE, split, tidy, tokens } from "./formula";
+import type { Result } from "./formula";
+import type { DocType } from "./type";
+
+const FORMATS = ["text", "number", "0.00", "$", "%"];
+const COLUMNS = "columns", ROWS = "rows";
+const MAX_CELLS = 20_000, MAX_GRID = 50_000, MAX_INPUT = 8_000, MAX_FORMULA = 2_000;
+
+const scalar = z.union([z.string(), z.number(), z.boolean()]);
+const where = z.string().optional().describe('Put it after this one, or "start". Leave out for the end');
+
+export const sheet: DocType = {
+  name: "sheet",
+  about: "A spreadsheet with formulas. For numbers, budgets, trackers and anything in rows and columns.",
+  schema: {
+    root: "sheet",
+    elements: {
+      sheet: { children: [COLUMNS, ROWS], attribute: only({ title: null }) },
+      columns: { children: ["col"] },
+      rows: { children: ["row"] },
+      col: { attribute: only({ title: null, format: new RegExp(`^(${FORMATS.map((f) => f.replace(/[$.]/g, "\\$&")).join("|")})$`) }) },
+      row: { children: ["cell"] },
+      cell: { attribute: only({ input: null }) },
+    },
+  },
+  title: (doc) => doc.nodes.get(doc.root)?.props.title ?? "",
+
+  build(edit, title) {
+    const root = edit.insert({ parent: null, after: null }, "sheet", { title }, "sheet");
+    edit.insert({ parent: root, after: null }, COLUMNS, {}, COLUMNS);
+    edit.insert({ parent: root, after: COLUMNS }, ROWS, {}, ROWS);
+  },
+
+  check(doc) {
+    if (doc.nodes.size > MAX_CELLS) return `a sheet can hold at most ${MAX_CELLS} cells`;
+    if (rowsOf(doc).length * columnsOf(doc).length > MAX_GRID) return `a sheet can have at most ${MAX_GRID} places for cells, rows times columns`;
+    for (const node of doc.nodes.values()) if (node.kind === "cell") {
+      required(node, "input");
+      const most = node.props.input!.startsWith("=") ? MAX_FORMULA : MAX_INPUT;
+      if (node.props.input!.length > most) return `cell ${node.id} holds more than ${most} characters`;
+      if (!doc.nodes.has(split(node.id).column)) return `cell ${node.id} is in a column that no longer exists`;
+    }
+    return null;
+  },
+
+  follow(before, edit) {
+    const lost = columnsOf(before).filter((c) => !edit.node(c));
+    if (lost.length) for (const id of [...edit.doc.nodes.keys()]) if (edit.node(id)?.kind === "cell" && lost.includes(split(id).column)) edit.remove(id);
+    keepRanges(before, edit);
+    return growRanges(before, edit);
+  },
+
+  read: (doc, id) => asText(doc, id),
+
+  tool: {
+    name: "artifact_sheet_edit",
+    description: `Change a spreadsheet: set cells, add or remove rows and columns, all as one change. Cells are named like B5. Row numbers and column letters are permanent names, not positions, so B5 stays B5 when rows are added or moved, and a new row gets the next unused number wherever you put it.
+A value that starts with = is a formula. Functions: ${FUNCTION_NAMES.join(", ")}. D2:D9 covers the rows from 2 to 9 in the order they are shown, D:D the whole column.
+To reorder rows or columns use artifact_move. The reply shows what the formulas came to.`,
+    input: {
+      title: z.string().optional().describe("New title for the sheet"),
+      columns: z.array(z.object({
+        id: z.string().optional().describe("Letter of an existing column to change. Leave out to add one"),
+        title: z.string().optional(), format: z.enum(FORMATS as [string, ...string[]]).optional().describe('How numbers are shown. "$" is money, "%" shows 0.12 as 12%'), after: where,
+      })).optional().describe("Columns to add or change. New ones get the next letters, in this order"),
+      sort: z.object({
+        from: z.string().describe("First row to sort, as shown now"), to: z.string().describe("Last row to sort. Leave totals out"),
+        by: z.string().describe("Column letter"), order: z.enum(["ascending", "descending"]).optional(),
+      }).optional().describe("Put the rows between two rows in order. Happens after everything else in the call. Totals keep covering the same rows"),
+      rows: z.array(z.object({
+        values: z.union([z.array(scalar.nullable()), z.record(z.string(), scalar)]).describe('Values from left to right, or by column letter: {"B":"=C{row}*2"}. {row} stands for the new row\'s own number'),
+        after: where,
+      })).optional().describe("Rows to add"),
+      cells: z.record(z.string(), scalar).optional().describe('Cells to set, such as {"B5":"=SUM(B1:B4)"}. An empty string clears a cell'),
+      remove: z.array(z.string()).optional().describe("Row numbers and column letters to delete"),
+    },
+    run(edit, input, issued) {
+      const { title, columns = [], rows = [], cells = {}, remove = [], sort } = input as {
+        title?: string; columns?: { id?: string; title?: string; format?: string; after?: string }[];
+        rows?: { values: (string | number | boolean | null)[] | Record<string, string | number | boolean>; after?: string }[];
+        cells?: Record<string, string | number | boolean>; remove?: string[]; sort?: { from: string; to: string; by: string; order?: string };
+      };
+      const taken = new Set<string>();
+      const next = (names: Iterable<string>) => { for (const name of names) if (!issued(name) && !taken.has(name)) { taken.add(name); return name; } throw new EditError("schema", "no names left"); };
+      const formulas: string[] = [];
+      const put = (cell: string, value: string) => { setCell(edit, cell, value); if (value.startsWith("=")) formulas.push(cell); };
+
+      for (const id of remove.map((r) => r.toUpperCase())) {
+        const node = edit.node(id);
+        if (node?.kind !== "row" && node?.kind !== "col") throw new EditError("no_such_node", `there is no row or column ${id}`);
+        edit.remove(id);
+      }
+      if (title !== undefined) edit.set(edit.doc.root, "title", title);
+      const newColumns: string[] = [], newRows: string[] = [];
+      // Several new ones "after 3" end up in the order they were given.
+      const behind = new Map<string, string>();
+      const placeNew = (parent: string, after?: string) => placeIn(edit, parent, after === undefined ? undefined : behind.get(after) ?? after);
+      for (const { id, title, format, after } of columns) {
+        let column = id?.toUpperCase();
+        if (column === undefined) {
+          column = edit.insert(placeNew(COLUMNS, after), "col", {}, next(letters()));
+          if (after !== undefined) behind.set(after, column);
+          newColumns.push(column);
+        } else if (edit.node(column)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${column}. Leave the id out to add one.`);
+        if (title !== undefined) edit.set(column, "title", title);
+        if (format !== undefined) edit.set(column, "format", format);
+      }
+      for (const { values, after } of rows) {
+        const order = columnsOf(edit.doc);
+        if (Array.isArray(values) && values.length > order.length) throw new EditError("bad_input", `a new row has ${values.length} values, but there are ${order.length} columns (${order.join(", ") || "none yet"})`);
+        const row = edit.insert(placeNew(ROWS, after), "row", {}, next(numbers()));
+        if (after !== undefined) behind.set(after, row);
+        newRows.push(row);
+        const pairs = Array.isArray(values) ? values.map((v, i) => [order[i]!, v] as const) : Object.entries(values);
+        for (const [column, value] of pairs) if (value !== null) put(column.toUpperCase() + row, String(value).replaceAll("{row}", row));
+      }
+      for (const [cell, value] of Object.entries(cells)) put(cell.toUpperCase(), String(value));
+
+      if (sort) sortRows(edit, sort);
+
+      const remarks: string[] = [];
+      if (newColumns.length) remarks.push(`New columns: ${newColumns.map((c) => `${c} ${edit.node(c)!.props.title ?? ""}`.trim()).join(", ")}.`);
+      if (newRows.length) remarks.push(`New rows: ${newRows.join(", ")}.`);
+      return [...remarks, ...explain(edit.doc, formulas)];
+    },
+  },
+
+  edit: (edit, id, value) => setCell(edit, id, value),
+
+  view(doc) {
+    const value = evaluate(gridOf(doc));
+    const columns = columnsOf(doc);
+    const col = (c: string) => doc.nodes.get(c)!.props;
+    const head = columns.map((c) => `<th data-id="${c}"><small>${c}</small>${escape(col(c).title ?? "")}</th>`).join("");
+    const body = rowsOf(doc).map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
+      const input = doc.nodes.get(c + row)?.props.input ?? "";
+      const result = value(c + row);
+      const kind = result instanceof CellError ? "bad" : typeof result === "number" ? "num" : "";
+      return `<td data-id="${c}${row}" data-edit="${c}${row}" data-plain data-source="${escapeAttr(input)}" class="${kind}">${escape(show(result, input, col(c).format))}</td>`;
+    }).join("")}</tr>`).join("\n");
+    return `<h1>${escape(this.title(doc))}</h1><div class="grid"><table><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  },
+
+  css: `
+h1{font-size:1.5rem;line-height:1.2;margin:0 0 1rem;letter-spacing:-.01em}.grid{overflow-x:auto}
+table{border-collapse:collapse;font-size:.94rem;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:.42rem .7rem;text-align:start;min-width:5rem;max-width:22rem}
+thead th{background:var(--panel);font-weight:650;vertical-align:bottom}thead small{display:block;font-weight:400;color:var(--soft)}
+tbody th,thead th:first-child{background:var(--panel);color:var(--soft);font-weight:400;min-width:2.4rem;text-align:center}
+td.num{text-align:end}td.bad{color:var(--bad)}`,
+};
+
+const columnsOf = (doc: Doc) => doc.nodes.get(COLUMNS)!.children;
+const rowsOf = (doc: Doc) => doc.nodes.get(ROWS)!.children;
+const gridOf = (doc: Doc) => ({ rows: rowsOf(doc), columns: columnsOf(doc), input: (cell: string) => doc.nodes.get(cell)?.props.input });
+
+function setCell(edit: Edit, id: string, value: string): void {
+  const m = /^([A-Z]{1,2})([1-9]\d*)$/.exec(id);
+  if (!m) throw new EditError("bad_input", `"${id}" is not a cell name like B5`);
+  const [, column, row] = m;
+  if (edit.node(column!)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${column}. Columns: ${columnsOf(edit.doc).join(", ") || "none yet"}.`);
+  if (edit.node(row!)?.kind !== "row") throw new EditError("no_such_node", `there is no row ${row}. Rows: ${rowsOf(edit.doc).join(", ") || "none yet"}. Use "rows" to add one.`);
+  const input = value.trim();
+  if (input.startsWith("=")) {
+    try { tokens(input.slice(1)); } catch { throw new EditError("bad_input", `${id}: ${input} is not a formula I can read`); }
+  }
+  if (!edit.node(id)) { if (input) edit.insert({ parent: row!, after: null }, "cell", { input }, id); }
+  else if (input) edit.set(id, "input", input);
+  else edit.remove(id);
+}
+
+function placeIn(edit: Edit, parent: string, after?: string): Place {
+  if (after === undefined) return edit.last(parent);
+  if (after === "start") return { parent, after: null };
+  const id = after.toUpperCase();
+  if (edit.node(id)?.parent !== parent) throw new EditError("no_such_node", `there is no ${parent === ROWS ? "row" : "column"} ${after} to put it after`);
+  return { parent, after: id };
+}
+
+function sortRows(edit: Edit, { from, to, by, order }: { from: string; to: string; by: string; order?: string }): void {
+  const rows = between(rowsOf(edit.doc), from, to);
+  if (!rows) throw new EditError("no_such_node", `there is no row ${edit.node(from)?.kind === "row" ? to : from}`);
+  const column = by.toUpperCase();
+  if (edit.node(column)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${column}`);
+  const value = evaluate(gridOf(edit.doc));
+  const rank = (v: Result) => (v === null ? 3 : v instanceof CellError ? 2 : typeof v === "string" ? 1 : 0); // numbers, text, errors, empty
+  const flip = order === "descending" ? -1 : 1;
+  const sorted = rows.map((row) => ({ row, v: value(column + row) })).sort((a, b) => rank(a.v) - rank(b.v)
+    || flip * (typeof a.v === "string" && typeof b.v === "string" ? a.v.localeCompare(b.v) : Number(a.v) - Number(b.v)));
+  let after = rowsOf(edit.doc)[rowsOf(edit.doc).indexOf(rows[0]!) - 1] ?? null;
+  for (const { row } of sorted) { edit.move(row, { parent: ROWS, after }); after = row; }
+}
+
+/**
+ * A row added right after the last one that a formula further down covers almost always belongs to it: the next item in
+ * a list with a total. The range grows to take it in, and the author is told.
+ */
+function growRanges(before: Doc, edit: Edit): string[] {
+  const added = new Set(edit.ops.filter((o) => o.op === "insert" && o.kind === "row").map((o) => o.id));
+  if (!added.size) return [];
+  const order = rowsOf(edit.doc);
+  const said: string[] = [];
+  for (const { id, kind, props, parent } of [...edit.doc.nodes.values()]) {
+    if (kind !== "cell" || !before.nodes.has(id) || !props.input!.startsWith("=")) continue;
+    const input = props.input!.replace(REFERENCE, (all, c1?: string, r1?: string, c2?: string, r2?: string) => {
+      const covered = c2 && r1 !== r2 ? between(order, r1!, r2!) : null;
+      if (!covered) return all;
+      let end = order.indexOf(covered.at(-1)!);
+      const start = end;
+      const refersBack = (row: string) => edit.node(row)!.children.some((cell) => [...edit.node(cell)!.props.input!.matchAll(REFERENCE)].some((m) => m[4] && covered.includes(m[2]!)));
+      while (added.has(order[end + 1] ?? "") && !refersBack(order[end + 1]!)) end++;
+      if (end === start || end >= order.indexOf(parent!)) return all;
+      const [first, last] = [covered[0]!, order[end]!];
+      return `${c1!.toUpperCase()}${first}:${c2!.toUpperCase()}${last}`;
+    });
+    if (input === props.input) continue;
+    edit.set(id, "input", input);
+    said.push(`${id} now takes in the new rows: ${input}.`);
+  }
+  return said;
+}
+
+/**
+ * When the row or column at the end of a range moves or goes away, the range keeps covering what it covered.
+ * Without this, sorting a list would silently change its total.
+ */
+function keepRanges(before: Doc, edit: Edit): void {
+  const old = { rows: rowsOf(before), columns: columnsOf(before) };
+  const now = { rows: rowsOf(edit.doc), columns: columnsOf(edit.doc) };
+  if (old.rows === now.rows && old.columns === now.columns) return;
+  const moved = new Set(edit.ops.filter((o) => o.op === "move").map((o) => o.id));
+  const ends = (was: string[], is: string[], from: string, to: string): [string, string] => {
+    const covered = between(was, from, to);
+    const span = between(is, from, to);
+    if (!covered) return [from, to];
+    const complete = span && covered.every((c) => span.includes(c) || !is.includes(c));
+    const clean = span?.every((c) => covered.includes(c) || !was.includes(c));
+    if (complete && (clean || !(moved.has(from) || moved.has(to)))) return [from, to]; // a row moved into the middle now counts
+    // Everything still there, if it is still side by side. Otherwise without whatever moved away from the rest.
+    const left = is.filter((c) => covered.includes(c));
+    if (!left.length) return [from, to];
+    const whole = between(is, left[0]!, left.at(-1)!)!;
+    if (whole.every((c) => covered.includes(c) || !was.includes(c))) return [left[0]!, left.at(-1)!];
+    const runs: string[][] = [];
+    is.forEach((c, i) => { if (covered.includes(c)) { if (i && covered.includes(is[i - 1]!)) runs.at(-1)!.push(c); else runs.push([c]); } });
+    const longest = runs.reduce((best, r) => (r.length > best.length ? r : best));
+    return [longest[0]!, longest.at(-1)!];
+  };
+  for (const { id, kind, props } of [...edit.doc.nodes.values()]) {
+    if (kind !== "cell" || !props.input!.startsWith("=")) continue;
+    const input = props.input!.replace(REFERENCE, (all, c1?: string, r1?: string, c2?: string, r2?: string) => {
+      if (!c2) return all;
+      const [ra, rb] = ends(old.rows, now.rows, r1!, r2!);
+      const [ca, cb] = ends(old.columns, now.columns, c1!.toUpperCase(), c2.toUpperCase());
+      const next = `${ca}${ra}:${cb}${rb}`;
+      return next === all.toUpperCase() ? all : next;
+    });
+    if (input !== props.input) edit.set(id, "input", input);
+  }
+}
+
+function show(result: Result, input: string, format?: string): string {
+  if (result instanceof CellError) return result.code;
+  if (typeof result !== "number") return result === null ? "" : typeof result === "boolean" ? String(result).toUpperCase() : result;
+  const digits = (min: number, max: number) => Math.abs(result).toLocaleString("en-US", { minimumFractionDigits: min, maximumFractionDigits: max });
+  const minus = result < 0 ? "-" : "";
+  if (format === "$") return `${minus}$${digits(Number.isInteger(tidy(result)) ? 0 : 2, 2)}`;
+  if (format === "%") return `${tidy(Number((result * 100).toFixed(2)))}%`;
+  if (format === "0.00") return minus + digits(2, 2);
+  if (format === "number") return minus + digits(0, 6);
+  return input.startsWith("=") ? String(tidy(result)) : input;
+}
+
+/** What each new formula came to, and which rows its ranges cover when that isn't obvious from their numbers. */
+function explain(doc: Doc, formulas: string[]): string[] {
+  const value = evaluate(gridOf(doc));
+  const order = rowsOf(doc);
+  return [...new Set(formulas)].filter((f) => doc.nodes.has(f)).map((id) => {
+    const input = doc.nodes.get(id)!.props.input!;
+    const odd: string[] = [];
+    for (const m of input.matchAll(REFERENCE)) {
+      if (!m[4]) continue;
+      const covered = between(order, m[2]!, m[4]);
+      const [low, high] = [Math.min(+m[2]!, +m[4]), Math.max(+m[2]!, +m[4])];
+      const expected = order.filter((r) => +r >= low && +r <= high);
+      if (covered && covered.join() !== expected.join()) odd.push(`${m[0]} covers rows ${covered.join(", ")}`);
+    }
+    return `${id} = ${show(value(id), input, "number")}${odd.length ? ` (${odd.join("; ")})` : ""}`;
+  });
+}
+
+/** The grid as agents read it: what was typed, and what each formula comes to. */
+function asText(doc: Doc, id: string): string {
+  const value = evaluate(gridOf(doc));
+  const columns = columnsOf(doc);
+  const cut = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const row = (r: string) => `${r} | ${columns.map((c) => {
+    const input = doc.nodes.get(c + r)?.props.input ?? "";
+    return cut(input.startsWith("=") ? `${input} → ${show(value(c + r), input, doc.nodes.get(c)!.props.format)}` : input);
+  }).join(" | ")}`;
+  const node = doc.nodes.get(id)!;
+  if (node.kind === "row") return row(id);
+  if (node.kind === "cell") return `${id}: ${node.props.input}`;
+  const head = `# | ${columns.map((c) => { const { title, format } = doc.nodes.get(c)!.props; return cut(`${c} ${title ?? ""}${format ? ` [${format}]` : ""}`.trim()); }).join(" | ")}`;
+  return [`Sheet ${JSON.stringify(doc.nodes.get(doc.root)!.props.title ?? "")}. The first column is the row's permanent number.`, head, ...rowsOf(doc).map(row)].join("\n");
+}
+
+function* letters() {
+  const A = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  yield* A;
+  for (const a of A) for (const b of A) yield a + b;
+}
+function* numbers() { for (let n = 1; ; n++) yield String(n); }

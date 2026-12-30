@@ -1,0 +1,223 @@
+// Runs inside the sandboxed frame. It shows what the viewer hands it and passes on what the reader does.
+// It holds no secrets and has no powers: a hostile document could replace it and gain nothing.
+{
+  const scripts = document.documentElement.dataset.scripts === "true";
+  const tell = (message) => parent.postMessage(message, "*");
+  const report = (text) => tell({ artifact: "problem", text: String(text).slice(0, 300) });
+  addEventListener("error", (e) => report(`${e.message}${e.lineno ? ` (line ${e.lineno})` : ""}`));
+  addEventListener("unhandledrejection", (e) => report(e.reason?.message ?? e.reason));
+  addEventListener("securitypolicyviolation", (e) => report(`Blocked: this document may not use ${e.blockedURI || e.violatedDirective} (${e.effectiveDirective}).`));
+  const themed = ({ theme }) => { document.documentElement.style.colorScheme = theme ?? ""; };
+  /** How tall the document is, for a page that wants a frame without its own scroll bar. */
+  const measure = () => {
+    let last = 0;
+    new ResizeObserver(() => { const height = Math.ceil(document.body.getBoundingClientRect().height); if (Math.abs(height - last) > 1) tell({ artifact: "size", height: last = height }); }).observe(document.body);
+  };
+
+  // ---- For documents with their own scripts ----
+  if (scripts) {
+    const listeners = [];
+    let running = false;
+    let pictures = { base: "", key: "" };
+    const waiting = new Map();
+    let n = 0;
+    const call = (fn) => { try { fn(artifact.data); } catch (e) { report(e.message); console.error(e); } };
+    const ask = (change) => new Promise((resolve) => { waiting.set(++n, resolve); tell({ artifact: "data", n, change }); });
+    const artifact = {
+      data: {},
+      user: "",
+      /** Calls fn with the data now and after every change, whoever made it. Not before all scripts have run, so it may use what a later one defines. */
+      onChange(fn) { listeners.push(fn); if (running) call(fn); },
+      /** The address of a stored picture, for one that is named in the data as image:... */
+      image: (ref) => { const id = /^image:([0-9a-f]{20})$/.exec(ref ?? "")?.[1]; return id ? `${pictures.base}${id}?k=${pictures.key}` : ""; },
+      put: (collection, fields, id) => ask({ put: [{ collection, fields, ...(id && { id }) }] }),
+      add: (id, field, by = 1) => ask({ add: [{ id, field, by }] }),
+      remove: (id) => ask({ remove: [id] }),
+      change: ask,
+    };
+    window.artifact = artifact;
+    /** Puts the document in and runs its scripts, in order, as if it had arrived this way. */
+    const begin = (m) => {
+      Object.assign(artifact, { data: m.data, user: m.user });
+      pictures = m.pictures;
+      themed(m);
+      document.body.innerHTML = m.view;
+      for (const old of document.body.querySelectorAll("script")) { // the ones that innerHTML makes never run
+        const script = document.createElement("script");
+        for (const { name, value } of old.attributes) script.setAttribute(name, value);
+        script.textContent = old.textContent;
+        old.replaceWith(script);
+      }
+      running = true;
+      document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+      dispatchEvent(new Event("load"));
+      listeners.forEach(call);
+      measure();
+    };
+    addEventListener("message", ({ data: m, source }) => {
+      if (source !== parent || !m) return;
+      if (m.artifact === "show" && !running) begin(m);
+      if (m.artifact === "theme") themed(m);
+      if (m.artifact === "data" && m.pictures) pictures = m.pictures;
+      if (m.artifact === "data") { artifact.data = m.data; listeners.forEach(call); }
+      if (m.artifact === "done") { waiting.get(m.n)?.({ ok: m.ok, text: m.text }); waiting.delete(m.n); }
+    });
+  } else {
+    // ---- For documents the server renders ----
+    let editing = null; // { el, base, sent, shown }. base: the text as last saved
+    let latest = null;
+    let timer = 0;
+    let editable = false;
+
+    const rich = (el) => !("plain" in el.dataset);
+    const KEEP = new Set(["STRONG", "EM", "B", "I", "U", "S", "CODE", "SPAN", "SUB", "SUP", "SMALL", "MARK", "A"]);
+    const quote = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\u00a0/g, " ");
+    /** What the element says, in the document's own markup, without what browsers add while typing. */
+    const markup = (node) => [...node.childNodes].map((c) => {
+      if (c.nodeType === Node.TEXT_NODE) return quote(c.data);
+      if (c.nodeType !== Node.ELEMENT_NODE) return "";
+      if (c.tagName === "BR") return c === node.lastChild ? "" : "<br>";
+      const inner = markup(c);
+      if (!KEEP.has(c.tagName)) return inner;
+      const tag = c.tagName.toLowerCase();
+      const attrs = ["class", "href", "title"].filter((a) => c.hasAttribute(a)).map((a) => ` ${a}="${quote(c.getAttribute(a)).replace(/"/g, "&quot;")}"`).join("");
+      return `<${tag}${attrs}>${inner}</${tag}>`;
+    }).join("");
+    const valueOf = (el) => (rich(el) ? markup(el) : el.textContent);
+
+    /** On its way to the server, by element. Only when it is there does it count as saved, and what was typed since goes after it. */
+    const saving = new Map();
+    const save = (id, value, base, by) => {
+      const going = saving.get(id);
+      if (going) { going.next = value; return; }
+      if (value === base) return;
+      saving.set(id, { base, value, by });
+      tell({ artifact: "edit", id, value, base });
+    };
+    const saved = ({ id, ok }) => {
+      const it = saving.get(id);
+      if (!it) return;
+      saving.delete(id);
+      const base = ok ? it.value : it.base; // refused: the next try has these words in it as well
+      if (editing && editing === it.by) editing.base = base;
+      if (it.next !== undefined) save(id, it.next, base, it.by);
+    };
+    const send = () => {
+      clearTimeout(timer);
+      if (!editing) return;
+      const value = valueOf(editing.el);
+      if (value !== editing.base) editing.sent = true;
+      save(editing.el.dataset.edit, value, editing.base, editing);
+    };
+    const stop = () => {
+      const { el, shown, sent } = editing;
+      editing = null;
+      if (!sent && shown !== null) el.innerHTML = shown;
+      if (latest !== null) show(latest);
+    };
+
+    document.addEventListener("focusin", ({ target }) => {
+      const el = target.closest?.("[data-edit]");
+      if (!el || editing) return;
+      if (!el.isContentEditable && el.contentEditable !== "true" && el.contentEditable !== "plaintext-only") return;
+      editing = { el, shown: null, sent: false, base: "" };
+      tell({ artifact: "at", id: el.dataset.edit });
+      if ("source" in el.dataset && el.dataset.source !== el.textContent) { editing.shown = el.innerHTML; el.textContent = el.dataset.source; }
+      editing.base = valueOf(el);
+    });
+    document.addEventListener("focusout", () => { if (editing) { send(); stop(); } });
+    document.addEventListener("input", () => { clearTimeout(timer); if (editing && rich(editing.el)) timer = setTimeout(send, 700); });
+    document.addEventListener("keydown", (e) => {
+      if (!editing) return;
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); editing.el.blur(); }
+      if (e.key === "Escape") { const { el, base, shown } = editing; if (shown === null) { if (rich(el)) el.innerHTML = base; else el.textContent = base; } else el.innerHTML = shown; editing.base = valueOf(el); el.blur(); }
+    });
+    document.addEventListener("paste", (e) => { if (!editing) return; e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain").replace(/\s+/g, " ")); });
+
+    /** Changes the page into the new one, keeping every element that is the same thing as before. */
+    const morph = (from, to) => {
+      if (editing && from === editing.el) return;
+      for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !["contenteditable", "data-changed", "style"].includes(name)) from.removeAttribute(name);
+      for (const { name, value } of [...to.attributes]) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
+      const old = [...from.childNodes];
+      const byId = new Map(old.filter((c) => c.dataset?.id).map((c) => [c.dataset.id + c.nodeName, c]));
+      const used = new Set();
+      const next = [...to.childNodes].map((c, i) => {
+        const same = c.dataset?.id ? byId.get(c.dataset.id + c.nodeName) : old[i]?.nodeName === c.nodeName && !old[i].dataset?.id ? old[i] : null;
+        if (!same || used.has(same)) return c;
+        used.add(same);
+        if (same.nodeType === Node.ELEMENT_NODE) morph(same, c);
+        else if (same.data !== c.data) same.data = c.data;
+        return same;
+      });
+      if (next.length !== old.length || next.some((c, i) => c !== old[i])) from.replaceChildren(...next);
+    };
+    const prepare = () => {
+      if (editable) for (const el of document.querySelectorAll("[data-edit]:not([contenteditable])")) el.contentEditable = rich(el) ? "true" : "plaintext-only";
+      else for (const el of document.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
+      requestAnimationFrame(crowded);
+    };
+    /** Agents can't see the page. If a slide holds more than fits, this is how they hear of it. */
+    let told = "";
+    const crowded = () => {
+      const full = [...document.querySelectorAll("[data-fit]")].filter((el) => el.scrollHeight > el.clientHeight + 2).map((el) => el.dataset.id);
+      const text = full.length ? `There is more on ${full.length === 1 ? "slide" : "slides"} ${full.slice(0, 10).join(", ")} than fits.` : "";
+      if (text !== told) tell({ artifact: "crowded", text: told = text });
+    };
+    const show = (view) => {
+      if (editing) { latest = view; }
+      else latest = null;
+      const page = new DOMParser().parseFromString(`<body>${view}</body>`, "text/html");
+      morph(document.body, page.body);
+      prepare();
+    };
+    const mark = (ids, color) => {
+      const set = new Set(ids);
+      for (const el of document.querySelectorAll("[data-id]")) {
+        if (!set.has(el.dataset.id) || el === editing?.el || el.querySelector("[data-id]")) continue;
+        delete el.dataset.changed;
+        void el.offsetWidth; // so that the animation starts again
+        el.style.setProperty("--who", color);
+        el.dataset.changed = "";
+        setTimeout(() => delete el.dataset.changed, 2600);
+      }
+    };
+    // ---- Presenting: one part at a time, filling the frame ----
+    let at = null; // the number of the slide, or null
+    const slides = () => [...document.querySelectorAll("[data-slide]")];
+    const turn = (to) => {
+      const all = slides();
+      at = Math.min(Math.max(to, 0), all.length - 1);
+      all.forEach((el, i) => { if (i === at) el.dataset.now = ""; else delete el.dataset.now; });
+    };
+    const present = (on) => {
+      if (on === (at !== null) || (on && !slides().length)) return;
+      document.documentElement.classList.toggle("presenting", on);
+      if (on) { document.activeElement?.blur(); turn(Math.max(0, slides().findIndex((el) => el.getBoundingClientRect().bottom > 60))); }
+      else { const [now] = document.querySelectorAll("[data-now]"); at = null; delete now?.dataset.now; now?.scrollIntoView(); tell({ artifact: "present", on: false }); }
+    };
+    addEventListener("keydown", (e) => {
+      if (at === null) return;
+      const step = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, " ": 1, Enter: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1, Backspace: -1, Home: -1e6, End: 1e6 }[e.key];
+      if (step) { e.preventDefault(); turn(at + step); }
+      if (e.key === "Escape") present(false);
+    });
+    addEventListener("click", (e) => { if (at !== null && !e.target.closest?.("a")) turn(at + (e.clientX < innerWidth / 4 ? -1 : 1)); });
+
+    let begun = false;
+    addEventListener("message", ({ data: m, source }) => {
+      if (source !== parent || !m) return;
+      if (m.artifact === "theme") themed(m);
+      if (m.artifact === "present") present(m.on === true);
+      if (m.artifact === "saved") saved(m);
+      if (m.artifact !== "show") return;
+      editable = m.editable === true;
+      themed(m);
+      show(m.view);
+      if (at !== null) turn(at);
+      if (m.changed) mark(m.changed, m.color);
+      if (!begun) { begun = true; measure(); }
+    });
+  }
+  addEventListener("DOMContentLoaded", () => tell({ artifact: "ready" }), { once: true });
+}

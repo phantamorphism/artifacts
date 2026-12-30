@@ -1,0 +1,18 @@
+{
+  "name": "artifacts-example",
+  "main": "index.ts",
+  "compatibility_date": "2026-08-01",
+  "send_metrics": false,
+  "assets": { "directory": "./public" },
+
+  // ---- What artifacts need, besides the secret ARTIFACTS_SECRET. The binding and class names are fixed. ----
+  "durable_objects": {
+    "bindings": [
+      { "name": "ARTIFACTS", "class_name": "Artifact" },
+      { "name": "ARTIFACT_INDEX", "class_name": "ArtifactIndex" }
+    ]
+  },
+  "migrations": [{ "tag": "artifacts-v1", "new_sqlite_classes": ["Artifact", "ArtifactIndex"] }],
+
+  "dev": { "ip": "127.0.0.1", "port": 8787 }
+}

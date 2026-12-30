@@ -1,0 +1,50 @@
+{
+  "name": "artifacts",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0",
+    "zod": "^4.6.7"
+  },
+  "description": "Documents that agents and people edit together. Runs on workerd and on Cloudflare Workers.",
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "exports": {
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "default": "./dist/worker.js"
+    },
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "default": "./dist/client.js"
+    },
+    "./embed": {
+      "types": "./dist/embed.d.ts",
+      "default": "./dist/embed.js"
+    }
+  },
+  "scripts": {
+    "start": "node scripts/start.mjs",
+    "build": "node scripts/build.mjs",
+    "pack": "npm run build && npm pack",
+    "test": "npm run build && npm run test:browser && npm run test:server",
+    "test:browser": "node --test --test-force-exit \"test/dom/*.test.mjs\"",
+    "test:server": "vitest run",
+    "typecheck": "node scripts/web.mjs && wrangler types && tsc --noEmit",
+    "example": "npm run pack && node scripts/example.mjs",
+    "test:e2e": "npm run example && node --test --test-force-exit \"test/e2e/*.test.mjs\""
+  }
+}

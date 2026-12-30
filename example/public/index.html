@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Artifacts from outside</title>
+<style>
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: auto 1fr; font: 15px system-ui; color-scheme: light dark; }
+  header { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 14px; align-items: center; }
+  button { font: inherit; padding: 6px 12px; } button[aria-pressed=true] { font-weight: 700; }
+  output { flex-basis: 100%; font-size: 13px; overflow-wrap: anywhere; } output:empty { display: none; }
+</style>
+<header>
+  I am <button id="mia">Mia</button> <button id="leo">Leo</button> <button id="kim">Kim</button>
+  <button id="agent" disabled>Let my agent add a line</button> <button id="connect" disabled>Connect Claude Code</button>
+  <output></output>
+</header>
+<main></main>
+<script type="module" src="/page.js"></script>
+</html>

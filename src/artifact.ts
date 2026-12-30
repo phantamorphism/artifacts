@@ -1,0 +1,1083 @@
+// One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
+import { DurableObject } from "cloudflare:workers";
+import { z } from "zod";
+import { atLeast, changeAccess, firstAccess, NAME, roleIn } from "./access";
+import type { Access, AccessChange, Caller, Role } from "./access";
+import { finder } from "./core/find";
+import { merge } from "./core/merge";
+import type { Answers, Conflict, Merge } from "./core/merge";
+import { diff, Edit, emptyDoc } from "./core/ops";
+import { diffLines, sum } from "./core/patch";
+import { element, nodeProblem } from "./core/schema";
+import { isWithin, line as lineText, parse, parseText, render, subtree, validText } from "./core/text";
+import { build, translate } from "./core/translate";
+import { EditError, MAIN } from "./core/types";
+import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
+import { blend } from "./core/words";
+import type { ArtifactsEnv } from "./env";
+import { IMAGE_REF, imageType, MAX_IMAGE, MAX_IMAGES } from "./images";
+import type { Listed } from "./index-object";
+import { CLOSE, hangUp, Live } from "./live";
+import type { ClientMessage } from "./live";
+import { kept, Store } from "./store";
+import type { Brief, Line, StoredImage } from "./store";
+import { TYPES } from "./types";
+import { changeData, dataInput } from "./types/app";
+import type { Data, DocType } from "./types/type";
+
+/**
+ * What one agent has read, kept here so that no harness has to track or send versions.
+ *
+ * Only a read, a grep or the agent's own edit counts. Notes and refusals show current text too, but
+ * agents write several calls in one turn, so the next call may have been written before its author
+ * saw them. For those nodes the proof is in the edit itself: see checkRead.
+ */
+interface View {
+  /** Last command this agent has been told about. */
+  cursor: number;
+  /** The log position at its last whole read. 0 means never. */
+  whole: number;
+  /** Nodes read since then: ID to version. */
+  seen: Record<string, number>;
+}
+
+export const answersInput = z.record(z.string(), z.union([z.enum(["main", "draft"]), z.object({ value: z.string() })]));
+export interface Replacement { old_string: string; new_string: string; replace_all?: boolean }
+export interface Info extends Listed { role: Role; seq: number; access: Access | null }
+/** What a viewer shows. The data of an app comes as text with a line per record, so that both can travel as line patches. */
+interface Shown { view: string; data: string | null }
+
+const SHOW_MAX = 4000;
+const HOW = "If you still want the change, read it again first, or use the whole current text as old_string.";
+const NOWHERE = "there is no artifact with this name, or you have no access to it. artifact_list shows what there is.";
+const DAY = 86_400_000;
+/** How long something deleted can be brought back. */
+export const KEEP_DAYS = 30;
+const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TITLE = 200;
+const HISTORY = 200;
+
+export class Artifact extends DurableObject<ArtifactsEnv> {
+  private store: Store;
+  private readonly live: Live;
+  /** What the viewers of each draft were last sent. Lost when the object sleeps, and then a viewer finds out by the checksum. */
+  private shown = new Map<string, Shown>();
+
+  constructor(ctx: DurableObjectState, env: ArtifactsEnv) {
+    super(ctx, env);
+    this.store = new Store(ctx.storage);
+    this.live = new Live(ctx);
+    if (this.store.get("unlisted")) ctx.waitUntil(this.report());
+  }
+
+  // ---- Access. Every method below starts with enter, or with call and change, which do. ---------------
+
+  private get access(): Access { return JSON.parse(this.store.get("access") ?? '{"everyone":null,"members":{}}'); }
+
+  /** What this caller may do here. Null when there is nothing here for them. */
+  private role(caller: Caller): Role | null {
+    const name = this.store.get("name");
+    // The Worker finds this object by the caller's space, so the second test can't fail. It would be the worst mistake to make, so it stays.
+    if (!this.store.get("type") || name === null || this.store.get("wiping") || this.store.get("space") !== caller.space || caller.until <= Date.now()) return null;
+    return roleIn(caller, name, this.access);
+  }
+
+  private enter(caller: Caller, needs: Role): Role {
+    const role = this.role(caller);
+    if (role === null) throw new EditError("no_such_artifact", NOWHERE);
+    const deleted = this.store.get("deleted");
+    if (deleted) throw new EditError("no_such_artifact", `this artifact was deleted by ${this.store.get("deleted_by")} on ${day(Number(deleted))}. ${atLeast(role, "manage") ? "artifact_restore" : "Somebody who manages it"} can bring it back until ${day(Number(deleted) + KEEP_DAYS * DAY)}.`);
+    if (!atLeast(role, needs)) throw new EditError("not_allowed", needs === "manage" ? "only somebody who manages this document may do that" : "you may read this document, but not change it");
+    return role;
+  }
+
+  private get type(): DocType {
+    const name = this.store.get("type");
+    if (!name) throw new EditError("no_such_artifact", NOWHERE);
+    return TYPES[name]!;
+  }
+
+  // ---- Tools for agents ---------------------------------------------------------------------------
+
+  async create(caller: Caller, name: string, typeName: string, title: string, content?: string, commandId: string = crypto.randomUUID(), share?: AccessChange): Promise<ToolResult> {
+    const who = caller.actor;
+    const request = { type: typeName, title, content, share };
+    const result = this.guarded(() => {
+      if (this.role(caller)) {
+        const again = this.repeated(commandId, who, request);
+        if (again) return again;
+        if (this.store.get("deleted")) this.enter(caller, "view");
+      }
+      if (this.store.get("type")) throw new EditError("exists", "this name is taken. Pick another one.");
+      if (caller.grant || (caller.doc !== undefined && caller.doc !== name) || !atLeast(caller.max, "edit") || caller.until <= Date.now()) throw new EditError("not_allowed", "your pass doesn't let you make new documents");
+      const type = Object.hasOwn(TYPES, typeName) ? TYPES[typeName]! : null;
+      if (!type) throw new EditError("bad_input", `there is no type "${typeName}" (types: ${Object.keys(TYPES).join(", ")})`);
+      if ((content?.length ?? 0) > MAX_REQUEST) throw new EditError("too_big", "this is too much for one call. Create it with a part, then add the rest.");
+      this.store.open();
+      const edit = new Edit(emptyDoc(), () => this.newId());
+      if (type.build) {
+        if (content) throw new EditError("bad_input", `a ${typeName} starts empty. Create it without content, then fill it with ${type.tool!.name}.`);
+        type.build(edit, title);
+      } else {
+        for (const op of build(parse(type.schema, content ?? type.start!(title)), () => this.newId())) edit.run(op);
+        const root = edit.node(edit.doc.root)!;
+        if (type.schema.root !== "article" && !root.props.title) edit.set(root.id, "title", title);
+      }
+      if (!type.build) type.follow?.(emptyDoc(), edit);
+      this.validate(type, edit);
+      for (const [key, value] of Object.entries({ type: typeName, name, space: caller.space, access: JSON.stringify(firstAccess(caller)) })) this.store.set(key, value);
+      if (share) this.setAccess(caller, share);
+      const line = this.store.line(MAIN);
+      const command = this.store.commit(line, { id: commandId, ...signature(who), tool: "artifact_create", request, read: {}, ops: edit.ops, summary: "Created.", ...detail("artifact_create", edit.ops) });
+      if (who.kind === "agent") {
+        this.saveView(who.id, MAIN, { cursor: command.seq, whole: command.seq, seen: {} });
+        this.live.active(who, MAIN, "artifact_create");
+      }
+      this.live.wake();
+      this.unlisted();
+      return `Created. This is what it holds now:\n${this.text(type, line.doc, line.doc.root)}`;
+    });
+    if (result.ok) await this.report();
+    return result;
+  }
+
+  read(caller: Caller, draft: string, node?: string): ToolResult {
+    return this.call(caller, draft, "artifact_read", "view", (type, line, view) => {
+      const { doc } = line;
+      const id = node === undefined ? doc.root : this.find(line, node).id;
+      if (id === doc.root) { view.whole = this.store.seq; view.seen = {}; }
+      else for (const each of subtree(doc, id)) view.seen[each] = doc.nodes.get(each)!.version;
+      const aside = [
+        line.merged && `This draft was merged and can't be changed any more.`,
+        !atLeast(this.role(caller), "edit") && "You may read this document, but not change it.",
+        id === doc.root && this.health(type, line),
+        id === doc.root && this.live.others(draft, caller.actor.id),
+      ].filter(Boolean).join("\n");
+      return { ok: true, code: "ok", text: this.text(type, doc, id), note: aside || null };
+    });
+  }
+
+  /** How it does in a browser, as far as anybody has seen: whether an app runs, whether a slide's text fits. */
+  private health(type: DocType, { name, doc }: Line): string | null {
+    const seen = this.live.problem(name);
+    if (!type.data) return seen?.text && seen.seq >= Math.max(...[...doc.nodes.values()].map((n) => n.version)) ? `In somebody's browser: ${JSON.stringify(seen.text)}` : null;
+    const code = Math.max(0, ...[...doc.nodes.values()].filter((n) => element(type.schema, n.kind)?.text === "raw").map((n) => n.version));
+    if (!seen || seen.seq < code) return "Nobody has had it open in a browser since its code last changed, so nobody knows whether it runs.";
+    return seen.text ? `In a browser, its script reported: ${JSON.stringify(seen.text)}` : "It has been open in a browser since its code last changed, and its scripts reported no errors.";
+  }
+
+  grep(caller: Caller, draft: string, pattern: string, node?: string): ToolResult {
+    return this.call(caller, draft, "artifact_grep", "view", (type, line, view) => {
+      const { doc } = line;
+      const matches = finder(pattern);
+      const found: string[] = [];
+      for (const id of subtree(doc, node === undefined ? doc.root : this.find(line, node).id)) {
+        const each = doc.nodes.get(id)!;
+        if (element(type.schema, each.kind)?.text === "raw") {
+          // Code: only the matching lines, which doesn't count as having read it.
+          each.props["#text"]!.split("\n").forEach((l, i) => { if (matches(l)) found.push(`${each.kind} ${id}, line ${i + 1}: ${l.trim()}`); });
+          continue;
+        }
+        const text = type.read ? (each.kind === "cell" ? type.read(doc, id) : "") : lineText(type.schema, each);
+        if (!text || !matches(text)) continue;
+        found.push(text);
+        view.seen[id] = each.version;
+      }
+      return found.join("\n") || "No matches.";
+    });
+  }
+
+  edit(caller: Caller, draft: string, edits: Replacement[], commandId?: string): ToolResult {
+    return this.change(caller, draft, "artifact_edit", { edits }, commandId, (type, line, view, edit) => {
+      if (type.read) throw new EditError("wrong_tool", `a ${type.name} is changed with ${type.tool!.name}, not as text`);
+      const { doc } = line;
+      const text = edits.reduce((t, each, i) => this.replace(t, each, i, edits.length, type, line, view, caller.actor), render(type.schema, doc));
+      const { ops, remarks, expected } = translate(doc, (id) => line.graves.has(id), parse(type.schema, text), () => this.newId());
+      ops.forEach((op) => edit.run(op));
+      if (render(type.schema, edit.doc) !== render(type.schema, expected)) throw new Error("translation bug: the operations don't produce the requested document");
+      const quoted = (node: Node) => edits.some((e) => e.old_string.includes(node.props["#text"] || lineText(type.schema, node)));
+      return { remarks, quoted };
+    });
+  }
+
+  move(caller: Caller, draft: string, id: string, to: { after?: string; before?: string; into?: string }, commandId?: string): ToolResult {
+    return this.change(caller, draft, "artifact_move", { id, ...to }, commandId, (_type, line, _view, edit) => {
+      const node = this.find(line, id).id;
+      const { doc } = line;
+      const targets = [to.after, to.before, to.into].filter((t) => t !== undefined);
+      if (targets.length !== 1) throw new EditError("bad_input", "say where with exactly one of after, before or into");
+      const target = this.find(line, targets[0]!).id;
+      if (isWithin(doc, target, node)) throw new EditError("bad_input", `${target} is inside ${node}, so ${node} can't go there`);
+      let place: Place;
+      if (to.into !== undefined) place = { parent: target, after: doc.nodes.get(target)!.children.filter((c) => c !== node).at(-1) ?? null };
+      else {
+        const parent = doc.nodes.get(target)!.parent;
+        if (parent === null) throw new EditError("bad_input", "nothing can go next to the outermost element. Use into.");
+        const siblings = doc.nodes.get(parent)!.children.filter((c) => c !== node);
+        place = { parent, after: to.after !== undefined ? target : siblings[siblings.indexOf(target) - 1] ?? null };
+      }
+      edit.move(node, place);
+      return {};
+    });
+  }
+
+  /** The editing tool that belongs to this artifact's type. */
+  typeTool(caller: Caller, draft: string, tool: string, input: unknown, commandId?: string): ToolResult {
+    return this.change(caller, draft, tool, input, commandId, (type, _line, _view, edit) => {
+      if (type.tool?.name !== tool) throw new EditError("wrong_tool", `this is a ${type.name}. Change it with ${type.read ? "" : "artifact_edit"}${!type.read && type.tool ? " or " : ""}${type.tool?.name ?? ""}.`);
+      return { remarks: type.tool.run(edit, input, (id) => this.store.issued.has(id)) };
+    });
+  }
+
+  /** Returns as soon as somebody else changes the document, or when the time is up. */
+  async wait(caller: Caller, draft: string, seconds: number, finished = false): Promise<ToolResult> {
+    const who = caller.actor;
+    const end = Math.min(Date.now() + seconds * 1000, caller.until);
+    const from = this.store.seq; // for an agent that has never been here, only what happens from now on is news
+    for (;;) {
+      if (this.role(caller) && !this.store.get("deleted")) this.live.active(who, draft, "artifact_wait", finished);
+      const done = this.guarded(() => {
+        if (!this.role(caller) && Date.now() < end) return ""; // somebody may be about to create it, or to give access
+        this.enter(caller, "view");
+        const line = this.store.line(draft);
+        const view = this.view(who.id, draft, from);
+        const news = this.store.log(draft, view.cursor).filter((c) => c.who !== who.id);
+        const allDone = finished && this.live.allDone(draft, who.id);
+        const over = allDone || Date.now() >= end;
+        if (!news.length && !over) return "";
+        view.cursor = this.store.seq;
+        this.saveView(who.id, draft, view);
+        const said = news.map((c) => `- ${signed(c)}: ${brief(line.doc, c.ops)}`);
+        return [news.length ? `Changes by others:\n${said.join("\n")}\nRead the parts you depend on before you act on them.` : allDone ? "Everybody else here has finished their part too." : `Nobody else changed it in ${seconds} seconds.`,
+          line.merged && "This draft has been merged.", this.live.others(draft, who.id)].filter(Boolean).join("\n");
+      });
+      if (done.text || !done.ok) return done;
+      await this.live.changed(end - Date.now());
+    }
+  }
+
+  /** The last changes, with the numbers that restore takes. */
+  history(caller: Caller, draft: string, before?: number): ToolResult {
+    return this.call(caller, draft, "artifact_history", "view", (_type, line) => {
+      const list = this.store.recent(line.name, 50, before);
+      const more = list.length > 0 && this.store.recent(line.name, 1, list[0]!.seq).length > 0;
+      return [...list.reverse().map((c) => `${c.seq}  ${new Date(c.ts).toISOString().slice(0, 16).replace("T", " ")}  ${signed(c)}${c.kind === "agent" ? "" : c.kind === "app" ? " (through the app)" : " (a person)"}: ${deed(c)}`),
+        more && `There are earlier ones. Ask with before: ${list.at(-1)!.seq}.`].filter(Boolean).join("\n") || "Nothing has changed since this draft was made.";
+    });
+  }
+
+  fork(caller: Caller, draft: string, commandId: string = crypto.randomUUID()): ToolResult {
+    const who = caller.actor;
+    const result = this.guarded(() => {
+      this.enter(caller, "edit");
+      if (!NAME.test(draft) || draft === MAIN) throw new EditError("bad_input", "use lower case letters, digits and hyphens for the draft's name");
+      if ([...this.store.drafts(), ...this.store.deletedDrafts()].some((d) => d.name === draft)) {
+        if (this.store.get(`fork:${commandId}`) === draft) return "Already done.";
+        throw new EditError("exists", `there is already a draft called "${draft}", or there was one lately`);
+      }
+      this.store.fork(draft, { ...who, id: caller.subjects[0]! });
+      this.store.set(`fork:${commandId}`, draft);
+      if (who.kind === "agent") this.saveView(who.id, draft, this.view(who.id, MAIN)); // what it has read of main, it has read of the copy
+      this.unlisted();
+      return `Made the draft "${draft}". Work on it as ${this.store.get("name")}@${draft}. Nobody sees it in the main document until it is merged.`;
+    });
+    if (result.ok) this.draftsChanged();
+    return result;
+  }
+
+  merge(caller: Caller, draft: string, commit: boolean, answers: Answers = {}, commandId: string = crypto.randomUUID()): ToolResult & { merge?: MergeReport } {
+    const who = caller.actor;
+    let report: MergeReport | undefined;
+    const result = this.guarded(() => {
+      this.enter(caller, commit ? "edit" : "view");
+      const again = this.repeated(commandId, who, { draft, answers });
+      if (again) return again;
+      const type = this.type;
+      if (draft === MAIN) throw new EditError("bad_input", "name the draft to merge, such as plan@shorter");
+      const [main, line] = [this.store.line(MAIN), this.store.line(draft)];
+      if (line.merged) throw new EditError("closed", "this draft has already been merged");
+      const base = this.store.at(MAIN, line.forked);
+      const merged = merge(type, base, main.doc, line.doc, answers);
+      const problem = merged.conflicts.length ? null : this.problem(type, merged.doc, merged.ops);
+      const people = who.kind === "agent" && caller.merge === "agents" ? this.peoplesConflicts(line, Object.keys(answers).length ? merge(type, base, main.doc, line.doc).conflicts : merged.conflicts) : [];
+      report = { ...summarise(merged), problem, recheck: this.recheck(type, line, merged.doc), people };
+      const since = this.store.log(MAIN, line.forked).flatMap((c) => c.ops);
+      const text = `${mergeText(report)}\nIn main since the draft was made: ${since.length ? brief(main.doc, since) : "no changes"}.`;
+      if (!commit) return text;
+      if (who.kind === "agent" && caller.merge === "none") throw new EditError("not_allowed", `nothing was merged: agents may not merge here. Say that the draft "${draft}" is ready, so that a person can.\n${text}`);
+      if (people.length) throw new EditError("not_allowed", `nothing was merged: a person's change is part of ${people.length === 1 ? "a conflict" : `${people.length} conflicts`} (${people.join(", ")}), so a person has to decide. They can do that in the viewer, with Merge on the draft "${draft}". Tell them what the choice is.\n${text}`);
+      if (merged.conflicts.length) throw new EditError("conflicts", `nothing was merged.\n${text}`);
+      if (problem) throw new EditError("schema", `nothing was merged, because the result would not be valid: ${problem}`);
+      if (merged.ops.length) {
+        const before = main.doc;
+        const command = this.store.commit(main, { id: commandId, ...signature(who), tool: "artifact_merge", request: { draft, answers }, read: {}, ops: merged.ops, summary: `Merged the draft "${draft}".`, ...detail("artifact_merge", merged.ops, { draft }) });
+        this.announce(main, before, command);
+      }
+      this.store.close(line);
+      this.unlisted();
+      return `Merged "${draft}" into the main document.\n${text}`;
+    });
+    if (result.ok && commit) this.draftsChanged();
+    return { ...result, ...(report && { merge: report }) };
+  }
+
+  /** The conflicts in which a person's change is involved, on either side. An agent must not settle those. */
+  private peoplesConflicts(line: Line, conflicts: Conflict[]): string[] {
+    if (!conflicts.length) return [];
+    const touched = new Set<string>();
+    const look = (draft: string, after: number) => {
+      for (const c of this.store.log(draft, after)) {
+        if (c.kind !== "agent") for (const op of c.ops) touched.add(op.id);
+        else if (c.tool === "artifact_merge") look(JSON.parse(c.detail).draft, 0); // an agent may have merged what a person wrote
+      }
+    };
+    look(MAIN, line.forked);
+    look(line.name, 0);
+    const docs = [this.store.line(MAIN).doc, line.doc, this.store.at(MAIN, line.forked)];
+    return conflicts.filter(({ node }) => docs.some((doc) => doc.nodes.has(node) && subtree(doc, node).some((id) => touched.has(id)))).map((c) => c.key);
+  }
+
+  /** Back to how it was after an earlier change. That is a change of its own, so nothing is lost and it can be undone the same way. */
+  restoreVersion(caller: Caller, draft: string, at: number, commandId?: string): ToolResult {
+    return this.change(caller, draft, "artifact_restore", { version: at }, commandId, (type, line, _view, edit) => {
+      const earliest = line.forked || 1;
+      if (!Number.isInteger(at) || at < earliest || at > this.store.seq) throw new EditError("bad_input", `there is no version ${at}. artifact_history lists them.`);
+      for (const op of diff(line.doc, this.store.at(draft, at))) edit.run(op);
+      type.follow?.(line.doc, edit, true);
+      return {};
+    });
+  }
+
+  // ---- Keeping house --------------------------------------------------------------------------------
+
+  /** Deletes the document, or one draft of it. It stays where it is for 30 days, and nobody but its managers hears of it. */
+  async remove(caller: Caller, draft: string): Promise<ToolResult> {
+    const result = this.guarded(() => {
+      if (draft === MAIN) {
+        this.enter(caller, "manage");
+        this.store.set("deleted", String(Date.now()));
+        this.store.set("deleted_by", caller.actor.name);
+      } else {
+        const role = this.enter(caller, "edit");
+        const line = this.store.line(draft);
+        if (line.merged) throw new EditError("closed", "this draft has been merged, so it is part of the document's history");
+        if (line.by !== caller.subjects[0] && !atLeast(role, "manage")) throw new EditError("not_allowed", "only the one who made this draft, or somebody who manages the document, may delete it");
+        this.store.markDraft(draft, Date.now());
+      }
+      this.unlisted();
+      return `Deleted. artifact_restore brings it back until ${day(Date.now() + KEEP_DAYS * DAY)}.`;
+    });
+    if (!result.ok) return result;
+    this.shown.delete(draft);
+    this.live.close(draft === MAIN ? null : draft, draft === MAIN ? "This document was deleted." : "This draft was deleted.");
+    this.live.wake();
+    if (draft !== MAIN) this.draftsChanged();
+    await Promise.all([this.report(), this.plan()]);
+    return result;
+  }
+
+  /** Brings back what was deleted. */
+  async bringBack(caller: Caller, draft: string): Promise<ToolResult> {
+    const result = this.guarded(() => {
+      const role = this.role(caller);
+      if (role === null) throw new EditError("no_such_artifact", NOWHERE);
+      if (draft === MAIN) {
+        if (!this.store.get("deleted")) throw new EditError("no_change", "It isn't deleted. To go back to an earlier version, give its number. artifact_history lists them.");
+        if (!atLeast(role, "manage")) throw new EditError("not_allowed", "only somebody who manages this document may do that");
+        this.store.set("deleted", null);
+        this.store.set("deleted_by", null);
+      } else {
+        this.enter(caller, "edit");
+        const gone = this.store.deletedDrafts().find((d) => d.name === draft);
+        if (!gone) throw new EditError(this.store.drafts().some((d) => d.name === draft) ? "no_change" : "no_such_artifact", `there is no deleted draft called "${draft}"`);
+        if (gone.by_id !== caller.subjects[0] && !atLeast(role, "manage")) throw new EditError("not_allowed", "only the one who made this draft, or somebody who manages the document, may bring it back");
+        this.store.markDraft(draft, null);
+      }
+      this.unlisted();
+      return "It is back.";
+    });
+    if (result.ok) { if (draft !== MAIN) this.draftsChanged(); await Promise.all([this.report(), this.plan()]); }
+    return result;
+  }
+
+  /** Removes everything: the document, its history and its images. There is no way back. Never for agents. */
+  async destroy(caller: Caller): Promise<ToolResult> {
+    const result = this.guarded(() => {
+      const role = this.role(caller);
+      if (role === null) throw new EditError("no_such_artifact", NOWHERE);
+      if (!atLeast(role, "manage") || caller.actor.kind === "agent") throw new EditError("not_allowed", "only a person who manages this document may do that");
+      return "Gone for good.";
+    });
+    if (result.ok) await this.wipe();
+    return result;
+  }
+  /** From the first line on, nobody gets in any more. If it is interrupted, the alarm takes it up again. */
+  private async wipe(): Promise<void> {
+    this.store.set("wiping", "1");
+    await this.ctx.storage.setAlarm(Date.now() + 30_000);
+    this.live.close(null, "This document was deleted.");
+    this.live.wake();
+    await this.reporting; // or an older report would put it back in the list
+    await this.env.ARTIFACT_INDEX.getByName(this.store.get("space")!).forget(this.store.get("name")!);
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+    this.store = new Store(this.ctx.storage);
+    this.shown.clear();
+  }
+
+  /** Who may open this document. Only for people who manage it, and for agents whose pass says "manage". */
+  async share(caller: Caller, change: AccessChange): Promise<ToolResult & { access?: Access }> {
+    let access: Access | undefined;
+    const result = this.guarded(() => {
+      access = this.setAccess(caller, change);
+      this.unlisted();
+      return "Shared.";
+    });
+    if (!result.ok) return result;
+    this.live.recheck((each) => this.role(each));
+    this.live.wake();
+    await this.report();
+    return { ...result, access };
+  }
+
+  private setAccess(caller: Caller, change: AccessChange): Access {
+    this.enter(caller, "manage");
+    const access = changeAccess(this.access, change);
+    if (Object.keys(access.members).length > 1000) throw new EditError("too_big", "a document can be shared with at most 1000 names. Use a group.");
+    if (!caller.system && access.everyone !== "manage" && !Object.values(access.members).includes("manage")) throw new EditError("bad_input", "somebody has to manage this document. Nothing was changed.");
+    this.store.set("access", JSON.stringify(access));
+    return access;
+  }
+
+  hangUp(sub: string): void { this.live.hangUp(sub); }
+
+  info(caller: Caller): Info | null {
+    const role = this.role(caller);
+    if (role === null || (this.store.get("deleted") && !atLeast(role, "manage"))) return null;
+    return { ...this.entry(), role, seq: this.store.seq, access: atLeast(role, "manage") ? this.access : null };
+  }
+
+  // ---- Images ---------------------------------------------------------------------------------------
+
+  async addImage(caller: Caller, bytes: Uint8Array): Promise<ToolResult> {
+    const type = imageType(bytes);
+    const print = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+    const id = [...print.subarray(0, 10)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return this.guarded(() => {
+      this.enter(caller, "edit");
+      if (!type) throw new EditError("bad_input", "only PNG, JPEG, GIF, WebP and AVIF pictures can be stored");
+      if (bytes.length > MAX_IMAGE) throw new EditError("too_big", `a picture may be ${MAX_IMAGE / 1_000_000} MB at most`);
+      if (!this.store.hasImage(id)) {
+        if (this.store.imageBytes() + bytes.length > MAX_IMAGES) throw new EditError("too_big", `this document's pictures would come to more than ${MAX_IMAGES / 1_000_000} MB`);
+        this.store.putImage(id, { type, bytes }, caller.actor.id);
+      }
+      return `Stored as image:${id}. Use that as the address, such as <img src="image:${id}" alt="...">.`;
+    });
+  }
+
+  /** An address that takes one picture without a pass, for agents that have a shell. Good for ten minutes. */
+  uploadTicket(caller: Caller): ToolResult & { ticket?: string } {
+    const ticket = random(18);
+    const result = this.guarded(() => {
+      this.enter(caller, "edit");
+      for (const [key, value] of this.store.prefixed("ticket:")) if (JSON.parse(value).until < Date.now()) this.store.set(key, null);
+      this.store.set(`ticket:${ticket}`, JSON.stringify({ caller, until: Math.min(Date.now() + 600_000, caller.until) }));
+      return "ok";
+    });
+    return result.ok ? { ...result, ticket } : result;
+  }
+  expects(ticket: string): boolean { return this.store.get(`ticket:${ticket}`) !== null; }
+  async upload(ticket: string, bytes: Uint8Array): Promise<ToolResult> {
+    const kept = this.store.get(`ticket:${ticket}`);
+    const { caller, until } = kept ? JSON.parse(kept) as { caller: Caller; until: number } : { caller: null, until: 0 };
+    if (!caller || until < Date.now()) return { ok: false, code: "not_allowed", text: "This upload address has been used or has run out. Ask for a new one.", note: null };
+    const result = await this.addImage(caller, bytes);
+    if (result.ok) this.store.set(`ticket:${ticket}`, null);
+    return result;
+  }
+
+  /** A picture, for whoever has its address. */
+  image(id: string, key: string): StoredImage | null {
+    const today = Math.floor(Date.now() / DAY);
+    if (!key || this.store.get("deleted") || ![today, today - 1].some((d) => this.store.get(`key:${d}`) === key)) return null;
+    return this.store.image(id);
+  }
+  /**
+   * The browser loads pictures by itself, from inside a frame that has no pass. So the address of a picture carries a
+   * key of its own, which only somebody who can open the document gets to see, and which works until the end of tomorrow.
+   */
+  private imageKey(): string {
+    const today = Math.floor(Date.now() / DAY);
+    const known = this.store.get(`key:${today}`);
+    if (known) return known;
+    for (const [name] of this.store.prefixed("key:")) if (Number(name.slice(4)) < today - 1) this.store.set(name, null);
+    const key = random(16);
+    this.store.set(`key:${today}`, key);
+    return key;
+  }
+
+  // ---- People, in the viewer ----------------------------------------------------------------------
+
+  /** A viewer connects. The Worker has checked the pass and says who it is. */
+  async fetch(request: Request): Promise<Response> {
+    const caller = JSON.parse(request.headers.get("x-artifact-caller")!) as Caller;
+    const draft = new URL(request.url).searchParams.get("draft") || MAIN;
+    const role = this.role(caller);
+    const open = role !== null && !this.store.get("deleted") && (draft === MAIN || this.store.drafts().some((d) => d.name === draft));
+    if (!open) {
+      // A refused handshake tells a browser nothing, so accept it and hang up with a reason.
+      const { 0: client, 1: server } = new WebSocketPair();
+      server.accept();
+      hangUp(server, CLOSE.gone, "There is no such document, or you have no access to it.");
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    const { client, server } = this.live.connect(caller, draft, role);
+    server.send(JSON.stringify(this.hello(caller, draft, role)));
+    this.live.presence();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
+    const { caller, draft } = this.live.who(socket);
+    const role = this.role(caller);
+    if (role === null || this.store.get("deleted")) { hangUp(socket, caller.until <= Date.now() ? CLOSE.expired : CLOSE.noAccess, "You no longer have access to this document."); return; }
+    let message: ClientMessage;
+    try { message = JSON.parse(String(raw)); } catch { return; }
+    if (!message || typeof message !== "object") return;
+    const send = (m: object) => socket.send(JSON.stringify(m));
+    const answer = (result: ToolResult & { merge?: MergeReport }) => send({ t: "done", command: message.command, ok: result.ok, text: result.text, note: result.note, merge: result.merge });
+    const bad = (text: string) => answer({ ok: false, code: "bad_input", text, note: null });
+    if (typeof message.command !== "string" || message.command.length > 100 || String(raw).length > 200_000) return bad("not a message I understand");
+    if (!this.live.allow(socket)) return bad("too many changes at once");
+    const { command } = message;
+    const agent = caller.actor.kind === "agent";
+    if (agent && ["edit", "picture"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
+    if (message.t === "edit" && typeof message.id === "string" && typeof message.value === "string") {
+      answer(this.typed(caller, draft, message.id, message.value, typeof message.base === "string" ? message.base : null, command));
+    } else if (message.t === "data" && message.change && typeof message.change === "object") {
+      const parsed = z.object(dataInput).safeParse(message.change);
+      if (!parsed.success) return bad("not a change I understand");
+      const change = parsed.data;
+      // The document's own script asked for this. It may only change records, and the log says it was the app.
+      answer(this.change(agent ? caller : { ...caller, actor: { ...caller.actor, kind: "app" } }, draft, "app", change, command, (type, _line, _view, edit) => {
+        if (!type.data) throw new EditError("wrong_tool", "this document has no data");
+        return { remarks: changeData(edit, change) };
+      }));
+    } else if (message.t === "problem" && typeof message.text === "string") {
+      // Agents get to read this, so it isn't taken from people who may only look.
+      if (atLeast(role, "edit")) this.live.setProblem(draft, this.store.seq, message.text);
+    } else if (message.t === "picture" && typeof message.image === "string") {
+      answer(this.addPicture(caller, draft, message.image, typeof message.id === "string" ? message.id : null, typeof message.text === "string" ? message.text.slice(0, 200) : "", command));
+    } else if (message.t === "sync") {
+      send(this.hello(caller, draft, role));
+    } else if (message.t === "history" && Number.isInteger(message.at)) {
+      send({ t: "history", ...this.entries(draft, message.at) });
+    } else if (message.t === "version" && Number.isInteger(message.at)) {
+      const old = this.version(draft, message.at!);
+      if (old) send({ t: "version", at: message.at, ...old }); else bad("there is no such version");
+    } else if (message.t === "restore" && Number.isInteger(message.at)) {
+      answer(this.restoreVersion(caller, draft, message.at!, command));
+    } else if (message.t === "fork" && typeof message.draft === "string") {
+      answer(this.fork(caller, message.draft, command));
+    } else if (message.t === "merge") {
+      const answers = answersInput.optional().safeParse(message.answers);
+      if (!answers.success) return bad("not answers I understand");
+      answer(this.merge(caller, draft, message.commit === true, answers.data ?? {}, command));
+    } else if (message.t === "delete") {
+      this.ctx.waitUntil(this.remove(caller, draft).then((result) => { if (!result.ok) answer(result); })); // when it worked, everybody here is disconnected
+    } else bad("not a message I understand");
+  }
+
+  webSocketClose(socket: WebSocket): void { this.live.presence(socket); }
+  webSocketError(socket: WebSocket): void { this.live.presence(socket); }
+
+  /** A person typed into one element. No read check: they can see the screen. Their words blend with changes made since they began. */
+  private typed(caller: Caller, draft: string, id: string, value: string, base: string | null, commandId: string): ToolResult {
+    return this.change(caller, draft, "typed", { id, value, base }, commandId, (type, line, _view, edit) => {
+      if (type.data) throw new EditError("wrong_tool", "an app changes only its records from in here");
+      if (type.edit) { type.edit(edit, id, value); return {}; }
+      const node = this.find(line, id);
+      const next = parseText(type.schema, node, value);
+      const now = node.props["#text"] ?? "";
+      let before = now;
+      if (base !== null) try { before = parseText(type.schema, node, base); } catch { /* then there is nothing to compare with */ }
+      const mixed = validText(type.schema, node, blend(before, now, next));
+      edit.set(node.id, "#text", mixed ?? next);
+      return { remarks: mixed === null ? ["Someone changed the same words while you were typing. Yours were kept, theirs are in the history."] : [] };
+    });
+  }
+
+  /** A person adds a stored picture: after the block they were last in, or at the end. */
+  private addPicture(caller: Caller, draft: string, image: string, id: string | null, alt: string, commandId: string): ToolResult {
+    return this.change(caller, draft, "picture", { image, id, alt }, commandId, (type, { doc }, _view, edit) => {
+      const takes = (node: string | null) => node !== null && element(type.schema, doc.nodes.get(node)!.kind)?.children?.includes("img");
+      let after = id !== null && doc.nodes.has(id) ? id : null;
+      while (after !== null && !takes(doc.nodes.get(after)!.parent)) after = doc.nodes.get(after)!.parent;
+      const last = [doc.root, ...doc.nodes.get(doc.root)!.children].filter(takes).at(-1);
+      if (!after && !last) throw new EditError("wrong_tool", "pictures can't be added here this way");
+      edit.insert(after ? { parent: doc.nodes.get(after)!.parent, after } : edit.last(takes(doc.root) ? doc.root : last!), "img", { src: image, alt });
+      return {};
+    });
+  }
+
+  // ---- For the HTTP interface ----------------------------------------------------------------------
+
+  /** The document as it is stored: its markup, what a browser shows, or an app's records. Null when there is none for this caller. */
+  content(caller: Caller, draft: string, at?: number): { type: string; title: string; seq: number; markup: string; html: string; css: string; data: Data | null } | null {
+    try {
+      this.enter(caller, "view");
+      const { type } = this;
+      const doc = at === undefined ? this.store.line(draft).doc : this.versionDoc(draft, at);
+      return doc && { type: type.name, title: type.title(doc), seq: at ?? this.store.seq, markup: render(type.schema, doc), html: type.view(doc), css: type.css, data: type.data?.(doc) ?? null };
+    } catch (e) {
+      if (e instanceof EditError) return null;
+      throw e;
+    }
+  }
+  /** Every change with its operations. Enough to follow a document from outside, or to rebuild it. */
+  log(caller: Caller, draft: string, after = 0): Omit<Command, "request" | "read" | "detail">[] {
+    this.enter(caller, "view");
+    return this.store.log(this.store.line(draft).name, after).map(({ detail: _, ...command }) => command);
+  }
+  sound(draft: string): boolean { return this.store.sound(draft); }
+
+  // ---- Inside a call --------------------------------------------------------------------------------
+
+  /** Runs something that may be refused, all or nothing. */
+  private guarded(run: () => string | ToolResult): ToolResult {
+    try {
+      return this.ctx.storage.transactionSync(() => {
+        const result = run();
+        return typeof result === "string" ? { ok: true, code: "ok", text: result, note: null } : result;
+      });
+    } catch (e) {
+      this.store.load(); // storage rolled back, so memory has to as well
+      if (e instanceof EditError) return { ok: false, code: e.code, text: e.message, note: null };
+      throw e;
+    }
+  }
+
+  /** Runs a tool, adds the note about others' changes, and stores what the agent now knows. */
+  private call(caller: Caller, draft: string, tool: string, needs: Role, run: (type: DocType, line: Line, view: View) => string | ToolResult): ToolResult {
+    const who = caller.actor;
+    const isAgent = who.kind === "agent";
+    let noted: { view: View; note: string | null } | null = null;
+    const result = this.guarded(() => {
+      this.enter(caller, needs);
+      const { type } = this;
+      const line = this.store.line(draft);
+      const view = this.view(who.id, draft);
+      const news = isAgent ? this.newsFor(who.id, line, view) : new Map();
+      noted = { view: structuredClone(view), note: this.writeNote(news, line, false) };
+      const done = run(type, line, view);
+      // A read that shows the changes itself only has to say who made them.
+      if (/read|grep/.test(tool)) noted.note = this.writeNote(news, line, [...news.keys()].every((id) => this.knows(line, view, id)));
+      if (isAgent) this.saveView(who.id, draft, { ...view, cursor: this.store.seq });
+      return typeof done === "string" ? { ok: true, code: "ok" as const, text: done, note: null } : done;
+    });
+    const { view, note } = (noted ?? { view: null, note: null }) as { view: View | null; note: string | null };
+    result.note = [note, result.note].filter(Boolean).join("\n") || null;
+    // A refused call rolls back, but the agent has still been told about the others' changes.
+    if (!result.ok && isAgent && view) this.saveView(who.id, draft, { ...view, cursor: this.store.seq });
+    if (isAgent && noted) this.live.active(who, draft, tool);
+    return result;
+  }
+
+  /** The only way a document changes: collect operations, check them, store them as one command. */
+  private change(caller: Caller, draft: string, tool: string, request: unknown, commandId: string = crypto.randomUUID(),
+    run: (type: DocType, line: Line, view: View, edit: Edit) => { remarks?: string[]; quoted?: (node: Node) => boolean }): ToolResult {
+    const who = caller.actor;
+    return this.call(caller, draft, tool, "edit", (type, line, view) => {
+      const again = this.repeated(commandId, who, request);
+      if (again) return again;
+      if (line.merged) throw new EditError("closed", "this draft has been merged, so it can't be changed any more");
+      if (JSON.stringify(request).length > MAX_REQUEST) throw new EditError("too_big", "this is too much for one change. Do it in smaller parts.");
+      const edit = new Edit(line.doc, () => this.newId());
+      const { remarks = [], quoted } = run(type, line, view, edit);
+      if (edit.ops.length === 0) throw new EditError("no_change", "Nothing to do: the document is already like that.");
+      const read = who.kind === "agent" ? this.checkRead(type, line, view, edit, quoted) : {};
+      const aside = type.follow?.(line.doc, edit) ?? [];
+      this.validate(type, edit);
+      const summary = [describe(type, edit.doc, edit.ops), ...aside, ...remarks].join("\n");
+      const before = line.doc;
+      const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary, ...detail(tool, edit.ops, tool === "artifact_restore" ? request as { version: number } : {}) });
+      for (const op of edit.ops) if (!edit.unchecked.has(op.id)) view.seen[op.id] = command.seq;
+      this.announce(line, before, command);
+      return summary;
+    });
+  }
+
+  /** A command ID that was used before means the client sent the call twice. The first answer still holds. */
+  private repeated(commandId: string, who: Actor, request: unknown): ToolResult | null {
+    const earlier = this.store.byId(commandId);
+    if (!earlier) return null;
+    if (earlier.who !== who.id || JSON.stringify(earlier.request) !== kept(request)) {
+      throw new EditError("command_reused", `command ${commandId} was already used for a different change`);
+    }
+    return { ok: true, code: "replayed", text: earlier.summary, note: null };
+  }
+
+  private validate(type: DocType, edit: Edit): void {
+    const problem = this.problem(type, edit.doc, edit.ops);
+    if (problem) throw new EditError("schema", problem);
+  }
+
+  private problem(type: DocType, doc: Doc, ops: Op[]): string | null {
+    const check = new Set(ops.map((op) => op.id));
+    for (const op of ops) if (op.op === "set" && op.prop === "#kind") doc.nodes.get(op.id)?.children.forEach((c) => check.add(c));
+    for (const id of check) {
+      const node = doc.nodes.get(id);
+      const problem = node && nodeProblem(type.schema, doc, node);
+      if (problem) return problem;
+    }
+    // What was there before is in order, so only what changed can be too big or name a picture that isn't here.
+    if (doc.nodes.size > MAX_NODES) return `a document can hold at most ${MAX_NODES} parts`;
+    let size = 0;
+    for (const { props } of doc.nodes.values()) for (const key in props) size += props[key]!.length;
+    if (size > MAX_TEXT) return `a document can hold at most ${MAX_TEXT / 1_000_000} MB of text`;
+    if (type.title(doc).length > MAX_TITLE) return `the title is longer than ${MAX_TITLE} characters`;
+    for (const id of check) {
+      const node = doc.nodes.get(id);
+      const text = node?.props["#text"];
+      if (text !== undefined && element(type.schema, node!.kind)?.text === "inline") try { parseText(type.schema, node!, text); } catch (e) { return (e as Error).message; }
+    }
+    for (const id of check) for (const value of Object.values(doc.nodes.get(id)?.props ?? {})) for (const [ref, image] of value.matchAll(IMAGE_REF)) {
+      if (!this.store.hasImage(image!)) return `there is no picture ${ref} in this document. Store it with artifact_image first.`;
+    }
+    try { return type.check?.(doc) ?? null; } catch (e) {
+      if (e instanceof EditError) return e.message;
+      throw e;
+    }
+  }
+
+  private replace(text: string, edit: Replacement, index: number, total: number, type: DocType, line: Line, view: View, who: Actor): string {
+    const { old_string, new_string, replace_all } = edit;
+    const where = total > 1 ? ` (edit ${index + 1} of ${total}, none were applied)` : "";
+    const count = old_string === "" ? 0 : text.split(old_string).length - 1;
+    if (count === 0) throw this.explainMiss(old_string, where, type, line, view, who);
+    if (count > 1 && !replace_all) {
+      throw new EditError("ambiguous", `old_string occurs ${count} times${where}. Include the element's id to pick one, or set replace_all.`);
+    }
+    return text.split(old_string).join(new_string);
+  }
+
+  /** old_string isn't in the document. Works out whether someone else changed it, or it was never right. */
+  private explainMiss(old: string, where: string, type: DocType, line: Line, view: View, who: Actor): EditError {
+    const { doc, graves } = line;
+    const ids = [...new Set([...old.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]!))];
+    const known = ids.filter((id) => doc.nodes.has(id) || graves.has(id));
+    const changed = known.filter((id) => !this.knows(line, view, id));
+    // Without an ID to go by, look for the text in what others have replaced.
+    if (!changed.length) for (const command of this.store.backwards(line.name, 300)) {
+      if (changed.length) break;
+      if (command.who === who.id) continue;
+      for (const op of command.ops) if (op.op === "set" && op.prop === "#text" && op.was?.includes(old)) changed.push(op.id);
+    }
+    if (changed.length) return this.stale(changed, where, type, line);
+
+    const parents = new Set(known.map((id) => doc.nodes.get(id)?.parent));
+    const between = known.length > 1 && this.store.log(line.name, view.whole).some((c) => c.who !== who.id && c.ops.some((op) => op.op !== "set" && parents.has("was" in op ? op.was.parent : op.parent)));
+    if (between) {
+      return new EditError("stale", `nothing was applied${where}: someone else added, moved or removed something between the elements you name. Read ${[...parents].filter((id) => id && doc.nodes.has(id)).join(", ")} again. To move an element, artifact_move needs only its id.`);
+    }
+    const lines = known.filter((id) => doc.nodes.has(id)).map((id) => lineText(type.schema, doc.nodes.get(id)!)).join("\n");
+    return new EditError("not_found", `old_string is not in the document${where}. It must match exactly, including id attributes and line breaks.`
+      + (lines && lines.length < SHOW_MAX ? ` The elements you name are now:\n${lines}` : ""));
+  }
+
+  /**
+   * Every existing node a command touches must be one whose current version the agent has read, or
+   * one whose whole current text is in an old_string. Nobody can quote text they haven't seen.
+   */
+  private checkRead(type: DocType, line: Line, view: View, edit: Edit, quoted?: (node: Node) => boolean): Record<string, number> {
+    const read: Record<string, number> = {};
+    for (const { id } of edit.ops) if (!edit.unchecked.has(id) && (line.doc.nodes.has(id) || line.graves.has(id))) read[id] = this.versionOf(line, id);
+    const unknown = Object.keys(read).filter((id) => {
+      const node = line.doc.nodes.get(id);
+      return !this.knows(line, view, id) && !(node && quoted?.(node));
+    });
+    if (unknown.length === 0) return read;
+    const createdOf = (id: string) => (line.doc.nodes.get(id) ?? line.graves.get(id))!.created;
+    if (unknown.every((id) => view.seen[id] === undefined && createdOf(id) > view.whole)) {
+      throw new EditError("not_read", `nothing was applied: you haven't read this yet:\n${this.show(unknown, type, line)}\n${type.read ? "Read it, then decide." : HOW}`, unknown);
+    }
+    throw this.stale(unknown, "", type, line);
+  }
+
+  private stale(ids: string[], where: string, type: DocType, line: Line): EditError {
+    return new EditError("stale", `nothing was applied${where}: someone else changed this since you read it. It is now:\n${this.show(ids, type, line)}\n${type.read ? "If you still want the change, read it again first." : HOW}`, ids);
+  }
+
+  private show(ids: string[], type: DocType, { doc, graves }: Line): string {
+    const text = ids.map((id) => {
+      const node = doc.nodes.get(id);
+      if (node) return type.read ? type.read(doc, id) : lineText(type.schema, node);
+      return `${id} was deleted (it was ${cut(lineText(type.schema, graves.get(id)!), 200)})`;
+    }).join("\n");
+    return text.length > SHOW_MAX ? `${ids.join(", ")} (too long to show here, read it again)` : text;
+  }
+
+  private knows(line: Line, view: View, id: string): boolean {
+    const version = this.versionOf(line, id);
+    return version <= view.whole || view.seen[id] === version;
+  }
+  private versionOf = ({ doc, graves }: Line, id: string) => (doc.nodes.get(id) ?? graves.get(id))?.version ?? 0;
+
+  /** A node by ID. Case is forgiven for sheets, where people and agents write b5 as well as B5. */
+  private find({ doc, graves }: Line, id: string): Node {
+    const node = doc.nodes.get(id) ?? doc.nodes.get(id.toUpperCase());
+    if (!node) throw new EditError("no_such_node", graves.has(id) ? `${id} was deleted` : `there is nothing with the id ${id}`);
+    return node;
+  }
+
+  private text = (type: DocType, doc: Doc, id: string) => (type.read ? type.read(doc, id) : render(type.schema, doc, id));
+
+  // ---- Notes ----------------------------------------------------------------------------------------
+
+  /** Others' changes since this agent's last call, limited to what it has read. One entry per node. */
+  private newsFor(agent: string, line: Line, view: View): Map<string, { who: string; ops: Op[] }> {
+    const news = new Map<string, { who: string; ops: Op[] }>();
+    const hasSeen = (id: string) => view.seen[id] !== undefined || ((line.doc.nodes.get(id) ?? line.graves.get(id))?.created ?? Infinity) <= view.whole;
+    for (const command of this.store.log(line.name, view.cursor)) {
+      if (command.who === agent) continue;
+      for (const op of command.ops) {
+        const relevant = op.op === "insert" ? op.parent !== null && (hasSeen(op.parent) || news.has(op.parent)) : hasSeen(op.id) || news.has(op.id);
+        if (relevant) news.set(op.id, { who: signed(command), ops: [...(news.get(op.id)?.ops ?? []), op] });
+      }
+    }
+    return news;
+  }
+
+  /** IDs only. In the first version notes carried the text too, and agents read again anyway. */
+  private writeNote(news: ReturnType<Artifact["newsFor"]>, line: Line, shown: boolean): string | null {
+    if (!news.size) return null;
+    const byWho = new Map<string, Op[]>();
+    for (const { who, ops } of news.values()) byWho.set(who, [...(byWho.get(who) ?? []), ...ops]);
+    return `Since your last call, others changed what you have read:\n${[...byWho].map(([who, ops]) => `- ${who}: ${brief(line.doc, ops)}`).join("\n")}\n${shown ? "The text above includes it." : "Read those again before you rely on them."}`;
+  }
+
+  private view(agent: string, draft: string, from = this.store.seq): View {
+    const row = this.ctx.storage.sql.exec<{ view: string }>("SELECT view FROM agents WHERE name = ? AND draft = ?", agent, draft).toArray()[0];
+    return row ? JSON.parse(row.view) : { cursor: from, whole: 0, seen: {} };
+  }
+  private saveView(agent: string, draft: string, view: View): void {
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO agents (name, draft, view, used) VALUES (?, ?, ?, ?)", agent, draft, JSON.stringify(view), Date.now());
+  }
+
+  // ---- Telling viewers ------------------------------------------------------------------------------
+
+  /** What a browser gets to see. Pictures are named in the document, and here they get an address. */
+  private look(type: DocType, doc: Doc): Shown {
+    const data = type.data?.(doc);
+    return { view: this.withPictures(type.view(doc)), data: data ? asLines(data) : null };
+  }
+  private withPictures(html: string): string {
+    if (!html.includes("image:")) return html;
+    const { base, key } = this.pictures();
+    return html.replace(IMAGE_REF, (_all, id) => `${base}${id}?k=${key}`);
+  }
+  /** Seen from the frame, whose own address is .../frame/<type>. */
+  private pictures() { return { base: `../files/${encodeURIComponent(this.store.get("space")!)}/${this.store.get("name")}/`, key: this.imageKey() }; }
+
+  private hello(caller: Caller, draft: string, role: Role) {
+    const { type } = this;
+    const { doc, merged } = this.store.line(draft);
+    const shown = this.look(type, doc);
+    this.shown.set(draft, shown);
+    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), draft, merged, seq: this.store.seq, role, me: caller.actor.name, left: caller.until - Date.now(),
+      ...shown, pictures: this.pictures(), drafts: this.draftList(), ...this.entries(draft) };
+  }
+  private entries(draft: string, before?: number): { history: ReturnType<typeof entry>[]; more: boolean } {
+    const list = this.store.recent(draft, HISTORY + 1, before);
+    return { history: list.slice(-HISTORY).map(entry), more: list.length > HISTORY };
+  }
+  private draftList = () => this.store.drafts().map(({ name, by, merged }) => ({ name, by, merged }));
+
+  private versionDoc(draft: string, at: number): Doc | null {
+    const line = this.store.line(draft);
+    return at >= (line.forked || 1) && at <= this.store.seq ? this.store.at(draft, at) : null;
+  }
+  private version(draft: string, at: number): (Shown & { title: string }) | null {
+    const doc = this.versionDoc(draft, at);
+    return doc && { ...this.look(this.type, doc), title: this.type.title(doc) };
+  }
+
+  private announce(line: Line, before: Doc, command: Command): void {
+    const { type } = this;
+    const { doc } = line;
+    this.live.wake();
+    if (this.live.watched(line.name)) {
+      const had = this.shown.get(line.name) ?? this.look(type, before);
+      const now = this.look(type, doc);
+      this.shown.set(line.name, now);
+      this.live.tell(line.name, { t: "change", entry: entry(command), title: type.title(doc), seq: command.seq, key: this.imageKey(),
+        view: difference(had.view, now.view), data: now.data === null ? null : difference(had.data!, now.data),
+        // New code means that a running page has to start again. New data doesn't.
+        restart: type.data !== undefined && type.view(before) !== type.view(doc) });
+    } else this.shown.delete(line.name);
+    if (line.name === MAIN) { this.unlisted(); this.ctx.waitUntil(this.report()); }
+  }
+
+  private draftsChanged(): void {
+    this.live.tell(null, () => ({ t: "drafts", drafts: this.draftList() }));
+    this.ctx.waitUntil(this.report());
+  }
+
+  // ---- The list of all documents, and what happens later ------------------------------------------------
+
+  private entry(): Listed {
+    const last = this.store.recent(MAIN, 1)[0]!;
+    const { doc } = this.store.line(MAIN);
+    const deleted = this.store.get("deleted");
+    return { name: this.store.get("name")!, type: this.type.name, title: this.type.title(doc).replace(/\s+/g, " ").trim(), drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
+      updated: last.ts, by: signed(last), deleted: deleted ? Number(deleted) : null };
+  }
+
+  /** Notes that the list is behind. In the same transaction as the change, so that it can't be forgotten. */
+  private unlisted(): void {
+    this.store.set("rev", String(Number(this.store.get("rev") ?? 0) + 1));
+    this.store.set("unlisted", "1");
+  }
+  private reporting: Promise<void> = Promise.resolve();
+  /** Brings the list up to date, one report after the other. If that fails, the alarm tries again. */
+  private report(): Promise<void> {
+    return this.reporting = this.reporting.then(async () => {
+      if (!this.store.get("unlisted") || this.store.get("wiping")) return;
+      const rev = this.store.get("rev")!;
+      try {
+        await this.env.ARTIFACT_INDEX.getByName(this.store.get("space")!).touch(this.entry(), this.access, Number(rev));
+        if (this.store.get("rev") === rev) this.store.set("unlisted", null);
+      } catch { await this.plan(); }
+    });
+  }
+
+  /** Sets the alarm to whatever comes first: trying the list again, or the end of something deleted. */
+  private async plan(): Promise<void> {
+    if (this.store.get("wiping")) return;
+    const times = [this.store.get("unlisted") ? Date.now() + 30_000 : null, ...[Number(this.store.get("deleted")) || null, ...this.store.deletedDrafts().map((d) => d.deleted)].map((t) => t && t + KEEP_DAYS * DAY)].filter((t) => t !== null);
+    if (times.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(...times)));
+    else await this.ctx.storage.deleteAlarm();
+  }
+  async alarm(): Promise<void> {
+    if (!this.store.get("type")) return;
+    const old = Date.now() - KEEP_DAYS * DAY;
+    if (this.store.get("wiping")) return this.wipe();
+    if (this.store.get("deleted") && Number(this.store.get("deleted")) <= old) return this.wipe();
+    for (const d of this.store.deletedDrafts()) if (d.deleted! <= old) this.ctx.storage.transactionSync(() => this.store.dropDraft(d.name));
+    this.ctx.storage.sql.exec("DELETE FROM agents WHERE used < ?", old);
+    await this.report();
+    await this.plan();
+  }
+
+  /** A draft that replaced something everywhere can't know about the places main has added since. */
+  private recheck(type: DocType, line: Line, merged: Doc): string[] {
+    if (type.read) return [];
+    const text = render(type.schema, merged);
+    const bulk = this.store.requests(line.name, "artifact_edit").flatMap((r) => ((r as { edits?: Replacement[] }).edits ?? []).filter((e) => e.replace_all));
+    // Whatever the case: "Clients" at the start of a sentence escapes a replacement of "clients".
+    return bulk.map((e) => [e, text.toLowerCase().split(e.old_string.toLowerCase()).length - 1] as const).filter(([e]) => !e.new_string.toLowerCase().includes(e.old_string.toLowerCase())).filter(([, left]) => left > 0)
+      .map(([e, left]) => `The draft replaced every ${JSON.stringify(cut(e.old_string, 60))} with ${JSON.stringify(cut(e.new_string, 60))}. After the merge ${left} would be left, for example in what main has added since.`);
+  }
+
+  /** Random, so an agent can't guess the next one and two drafts can't issue the same one. */
+  private newId(): string {
+    for (;;) {
+      const id = [...crypto.getRandomValues(new Uint8Array(5))].map((b) => "abcdefghjkmnpqrstuvwxyz234567892"[b % 32]).join("");
+      if (!this.store.issued.has(id)) { this.store.issued.add(id); return id; }
+    }
+  }
+}
+
+/** people: the conflicts that only a person may settle, by key. */
+export interface MergeReport extends ReturnType<typeof summarise> { problem: string | null; recheck: string[]; people: string[] }
+
+const summarise = ({ ops, blended, conflicts }: Merge) => ({ changes: count(ops), blended, conflicts });
+
+function mergeText({ changes, blended, conflicts, problem, recheck, people }: MergeReport): string {
+  const say = (v: string | null) => (v === null ? "(nothing)" : cut(v, 600));
+  return [
+    `Changes that merge cleanly: ${phrase(changes) || "none"}.`,
+    ...blended.map((b) => `Both sides changed ${b.node}, in different words. It becomes: ${cut(b.text, 600)}`),
+    ...conflicts.map((c) => `Conflict ${c.key}\n  before: ${say(c.base)}\n  main:   ${say(c.main)}\n  draft:  ${say(c.draft)}`),
+    ...recheck,
+    problem && `The result would not be valid: ${problem}`,
+    people.length ? `A person's change is part of ${people.join(", ")}. Only a person can settle that, in the viewer.` : null,
+    conflicts.length && !people.length ? `To merge, call artifact_merge again with commit and an answer for each conflict: "main", "draft", or {"value": "..."}, which replaces the whole text.` : null,
+  ].filter(Boolean).join("\n");
+}
+
+type Counts = Record<Op["op"], number>;
+function count(ops: Op[]): Counts {
+  const ids = (kind: Op["op"]) => new Set(ops.filter((o) => o.op === kind).map((o) => o.id)).size;
+  return { set: ids("set"), insert: ids("insert"), move: ids("move"), delete: ids("delete") };
+}
+const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
+
+/** What the history says about a command, worked out once and stored with it, because its operations can be large. */
+const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
+/** One command, as the viewer lists it. */
+const entry = ({ seq, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number }) });
+
+const deed = (c: Brief): string => { const { what, draft, version } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : what; };
+
+/** An agent is named together with the person it works for. */
+const signed = ({ name, for: person }: { name: string; for?: string | null }) => (person ? `${name} (for ${person})` : name);
+const signature = ({ id, name, kind, for: person }: Actor) => ({ who: id, name, kind, for: person ?? null });
+
+const asLines = (data: Data) => `{${Object.entries(data).map(([name, records]) => `${JSON.stringify(name)}:[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]`).join(",")}}`;
+/** Only the lines that changed, or everything when that is shorter. Null when nothing did. */
+function difference(had: string, now: string): { sum: number; patch: ReturnType<typeof diffLines> } | { full: string } | null {
+  if (had === now) return null;
+  const patch = diffLines(had, now);
+  return patch.reduce((n, [, , add]) => n + 12 + add.reduce((m, l) => m + l.length + 3, 0), 0) < now.length ? { sum: sum(had), patch } : { full: now };
+}
+const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
+const random = (bytes: number) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** What others did, in a line: "edited a1b2c, added d3e4f <p> "New text" (in x9y8z), changed at of k1k1k" */
+function brief(doc: Doc, ops: Op[]): string {
+  const ids = (kind: Op["op"]) => [...new Set(ops.filter((o) => o.op === kind).map((o) => o.id))];
+  const added = ids("insert").filter((id) => doc.nodes.has(id));
+  if (added.includes(doc.root)) return "created it";
+  const snippet = (kind: string, text?: string) => `<${kind}>${text ? ` ${JSON.stringify(cut(text.replace(/<[^>]+>/g, ""), 40))}` : ""}`;
+  const outer = added.filter((id) => !added.includes(doc.nodes.get(id)!.parent ?? ""));
+  const gone = ops.filter((o) => o.op === "delete" && !doc.nodes.has(o.id)) as Extract<Op, { op: "delete" }>[];
+  const list = (label: string, all: string[]) => all.length && `${label} ${all.slice(0, 12).join(", ")}${all.length > 12 ? ` and ${all.length - 12} more` : ""}`;
+  // Changes to the text are "edited". Anything else is named, so that a new layout doesn't look like new wording.
+  const props = new Map<string, Set<string>>();
+  for (const op of ops) if (op.op === "set" && doc.nodes.has(op.id) && !added.includes(op.id)) props.set(op.id, (props.get(op.id) ?? new Set()).add(op.prop));
+  const other = new Map<string, string[]>();
+  for (const [id, names] of props) if (!["#text", "#kind", "input"].some((n) => names.has(n))) { const key = [...names].join(" and "); other.set(key, [...(other.get(key) ?? []), id]); }
+  return [
+    list("edited", [...props.keys()].filter((id) => ![...other.values()].flat().includes(id))),
+    ...[...other].map(([names, all]) => list(`changed ${names} of`, all)),
+    list("added", outer.map((id) => { const n = doc.nodes.get(id)!; return `${id} ${snippet(n.kind, subtree(doc, id).map((each) => doc.nodes.get(each)!.props["#text"]).find(Boolean))} (in ${n.parent})`; })),
+    list("moved", ids("move").filter((id) => doc.nodes.has(id))),
+    list("deleted", gone.map((o) => `${o.id} ${snippet(o.was.kind, o.was.props["#text"])}`)),
+  ].filter(Boolean).join(", ") || "changes that were undone again";
+}
+
+/** What an agent hears about its own change: every ID it needs to go on. */
+function describe(type: DocType, doc: Doc, ops: Op[]): string {
+  if (type.read) return `Applied. ${phrase(count(ops))}.`;
+  const ids = (kind: Op["op"]) => [...new Set(ops.filter((o) => o.op === kind).map((o) => o.id))].filter((id) => doc.nodes.has(id));
+  const added = new Set(ids("insert"));
+  const edited = ids("set").filter((id) => !added.has(id));
+  const deleted = ops.filter((o) => o.op === "delete" && !doc.nodes.has(o.id));
+  const parts = ["Applied."];
+  if (edited.length) parts.push(`Edited ${edited.join(", ")}.`);
+  parts.push(...ids("move").map((id) => `Moved ${id}${where(doc, id)}.`));
+  if (deleted.length) parts.push(`Deleted ${deleted.map((o) => o.id).join(", ")}.`);
+  const outermost = [...added].filter((id) => !added.has(doc.nodes.get(id)!.parent ?? ""));
+  const shown = outermost.map((id) => `Added${where(doc, id)}:\n${render(type.schema, doc, id).split("\n").map((l) => cut(l, 90)).slice(0, 80).join("\n")}`);
+  return [parts.join(" "), ...shown].join("\n");
+}
+
+/** " in <section> abc12, after def34" */
+function where(doc: Doc, id: string): string {
+  const parent = doc.nodes.get(doc.nodes.get(id)!.parent ?? "");
+  if (!parent) return "";
+  const previous = parent.children[parent.children.indexOf(id) - 1];
+  return ` in <${parent.kind}> ${parent.id}, ${previous ? `after ${previous}` : "first"}`;
+}
+
+const cut = (text: string, length: number) => (text.length > length ? `${text.slice(0, length)}…` : text);

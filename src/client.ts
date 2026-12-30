@@ -1,0 +1,191 @@
+// The client, for whoever holds the secret: says who people and agents are, and works with documents. Runs anywhere
+// that has fetch and WebCrypto: Workers, Node 20 or later, Deno, Bun. No dependencies.
+//
+//   const artifacts = new Artifacts({ url: "https://example.com/artifacts", secret: process.env.ARTIFACTS_SECRET });
+//   await artifacts.create({ name: "launch-plan", type: "html", title: "Launch plan", access: { members: { "user:42": "manage" } } });
+//   const pass = await artifacts.passFor({ id: "42", name: "Mia" });          // for her browser
+//   const claude = artifacts.as({ agent: "claude", for: { id: "42", name: "Mia" } });
+//   await claude.call("artifact_read", { artifact: "launch-plan" });      // as her agent
+import { signPass } from "./pass";
+import type { Pass, Role } from "./pass";
+
+export type { Role } from "./pass";
+export type Type = "html" | "slides" | "sheet" | "diagram" | "app";
+/** Keys are "user:<id>", "agent:<id>" or "group:<id>", with your own IDs. null takes somebody off. */
+export interface AccessChange { everyone?: Role | null; members?: Record<string, Role | null> }
+
+export interface Options {
+  /** Where the artifacts are served, with the path they are mounted at. */
+  url: string;
+  /** The same ARTIFACTS_SECRET that the artifacts server has. Never send it to a browser. */
+  secret: string;
+  /** Documents in different spaces never meet: two spaces can hold the same name, and no pass reaches both. "main" if left out. */
+  space?: string;
+  /** Leave out, unless the artifacts are in this very Worker or behind a service binding: (request) => env.ARTIFACTS_SERVICE.fetch(request). */
+  fetch?: (request: Request) => Promise<Response>;
+}
+
+export interface User {
+  id: string;
+  /** Shown to others. */
+  name?: string;
+  /** Groups this user is in, for documents shared with "group:<id>". */
+  groups?: string[];
+}
+export interface Agent {
+  /** Your ID for this agent. */
+  agent: string;
+  name?: string;
+  /** Who it works for. It gets this user's access, never more. Without it, it has only what was given to "agent:<id>". */
+  for?: User;
+  /** Tells two runs of one agent apart that work at the same time. Any string of letters, digits and hyphens. */
+  session?: string;
+  /** What it may merge. "agents": anything, unless a person's change is in a conflict. That is the default. */
+  merge?: "none" | "agents" | "any";
+}
+export interface Limits {
+  /** Only this document. */
+  document?: string;
+  /** Never more than this. For agents it is "edit" unless you say otherwise, for people "manage". */
+  max?: Role;
+  /** You decide yourself: exactly these documents, with these roles. Who a document is shared with isn't looked at. */
+  grant?: Record<string, Role>;
+  /** What everybody in the space may do with documents made with this pass. Left out: only the maker has access. */
+  share?: Role;
+  /** How long the pass is good for. An hour for people and 90 days for agents, unless you say otherwise. */
+  seconds?: number;
+}
+
+export interface Document {
+  name: string; type: Type; title: string;
+  /** Names of open drafts. */
+  drafts: string[];
+  /** Milliseconds. */
+  updated: number; by: string; deleted: number | null;
+  /** What this caller may do. */
+  role: Role;
+}
+export interface DocumentInfo extends Document {
+  /** The number of the last change. */
+  seq: number;
+  /** Who it is shared with. Only for those who manage it. */
+  access: { everyone: Role | null; members: Record<string, Role> } | null;
+}
+export interface Content {
+  type: Type; title: string; seq: number;
+  /** What agents read and write. */
+  markup: string;
+  /** What a browser shows, with css. Only put it in a sandboxed frame: it may hold scripts. */
+  html: string; css: string;
+  /** The records of an app. */
+  data: Record<string, Record<string, string | number | boolean | null>[]> | null;
+}
+export interface Result { ok: boolean; code: string; text: string; note: string | null }
+
+/** Refused, or gone wrong. `code` is stable, `message` is for people and agents. */
+export class ArtifactsError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = "ArtifactsError"; }
+}
+
+const HOUR = 3600;
+
+/** Works with documents in somebody's name. */
+export class Session {
+  private kept: { pass: string; until: number } | null = null;
+  constructor(protected readonly options: Options, private readonly makePass: (seconds: number) => Promise<string>, private readonly session?: string) {}
+
+  list = async (query: { search?: string; type?: Type; deleted?: boolean; limit?: number; before?: number } = {}): Promise<Document[]> =>
+    (await this.request("GET", `documents?${new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`)).documents;
+  /** The name is permanent. Your own ID for it will do, in lower case with hyphens. */
+  create = async (document: { name: string; type: Type; title: string; content?: string; access?: AccessChange }): Promise<DocumentInfo> => (await this.request("POST", "documents", document)).document;
+  /** null when it doesn't exist, or not for this caller. */
+  get = (name: string): Promise<DocumentInfo | null> => orNull(this.request("GET", path(name)).then((r) => r.document));
+  /** "name@draft" reads a draft, `at` an earlier version. */
+  content = (name: string, at?: number): Promise<Content | null> => orNull(this.request("GET", `${path(name)}/content${at === undefined ? "" : `?at=${at}`}`));
+  share = async (name: string, access: AccessChange): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { access })).document;
+  /** It can be brought back for 30 days. With forever, it can't. */
+  delete = async (name: string, { forever = false } = {}): Promise<void> => { await this.request("DELETE", `${path(name)}${forever ? "?forever=true" : ""}`); };
+  /** Brings back something deleted, or with a version puts the document back to how it was then. */
+  restore = async (name: string, version?: number): Promise<void> => { await this.request("POST", `${path(name)}/restore`, { version }); };
+  /** Every change after a number, with its operations. */
+  changes = async (name: string, after = 0): Promise<{ seq: number; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[] }[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
+  /** Stores a picture. The answer is what to put in src, such as "image:0a1b...". */
+  addImage = async (name: string, bytes: ArrayBuffer | Uint8Array | Blob): Promise<string> => /image:[0-9a-f]+/.exec((await this.request("POST", `${path(name)}/images`, bytes)).text)![0];
+
+  /** The tools as most model APIs take them: name, description and input_schema. */
+  tools = async (): Promise<{ name: string; description: string; input_schema: Record<string, unknown> }[]> => (await this.request("GET", "tools")).tools;
+  /**
+   * Runs a tool. A refusal is an answer, not an error: give `text` and `note` to the model as they are.
+   * callId: the model's own ID for the call, so that sending it twice changes things once.
+   */
+  call = async (tool: string, input: unknown, callId?: string): Promise<Result> => {
+    const result = await this.request("POST", `tools/${encodeURIComponent(tool)}`, input, callId, true);
+    return { ok: result.ok, code: result.code, text: result.text, note: result.note ?? null };
+  };
+
+  protected async request(method: string, to: string, body?: unknown, callId?: string, answers = false): Promise<any> {
+    if (!this.kept || this.kept.until < Date.now()) this.kept = { pass: await this.makePass(300), until: Date.now() + 240_000 };
+    const raw = body instanceof ArrayBuffer || body instanceof Uint8Array || body instanceof Blob;
+    const response = await (this.options.fetch ?? fetch)(new Request(`${this.options.url.replace(/\/+$/, "")}/v1/${to}`, {
+      method, headers: { authorization: `Bearer ${this.kept.pass}`, ...(this.session && { "x-agent-session": this.session }), ...(callId && { "idempotency-key": callId }), ...(body !== undefined && !raw && { "content-type": "application/json" }) },
+      ...(body !== undefined && { body: raw ? body as BodyInit : JSON.stringify(body) }),
+    }));
+    const text = await response.text();
+    let answer: any;
+    try { answer = JSON.parse(text); } catch { throw new ArtifactsError(response.status, "not_artifacts", `${this.options.url} did not answer like an artifacts server (${response.status}): ${text.slice(0, 200)}`); }
+    // A pass that doesn't count is a mistake in the set-up, not something a model can do anything about.
+    if (!response.ok && (!answers || response.status === 401)) throw new ArtifactsError(response.status, answer.code ?? "error", answer.text ?? text.slice(0, 200));
+    return answer;
+  }
+}
+
+/** Where passes are made. Used directly, it works as the system itself, which may do everything in its space. */
+export class Artifacts extends Session {
+  constructor(options: Options) {
+    super(options, (seconds) => signPass(options.secret, { ...(options.space && { space: options.space }), sub: "system", name: "System", kind: "system" }, seconds));
+  }
+
+  /** The same server, another space. */
+  space(space: string): Artifacts { return new Artifacts({ ...this.options, space }); }
+
+  /** Works as one of your users, or as an agent. */
+  as(who: User | Agent, limits: Limits = {}): Session {
+    if ("agent" in who && who.session !== undefined && !/^[\w-]{1,64}$/.test(who.session)) throw new Error("session may hold letters, digits, hyphens and underscores, 64 at most");
+    return new Session(this.options, (seconds) => this.passFor(who, { ...limits, seconds }), "agent" in who ? who.session : undefined);
+  }
+
+  /** A pass for a user's browser, or for an agent that connects over MCP. Whoever holds it is that user or agent, until it runs out. */
+  passFor(who: User | Agent, { document, max, grant, share, seconds }: Limits = {}): Promise<string> {
+    const agent = "agent" in who;
+    const claims: Omit<Pass, "aud" | "iat" | "exp"> = {
+      ...(this.options.space && { space: this.options.space }), sub: agent ? who.agent : who.id, kind: agent ? "agent" : "person", ...(who.name && { name: who.name }),
+      ...(agent && who.for && { for: { id: who.for.id, ...(who.for.name && { name: who.for.name }) } }), ...(agent && who.merge && { merge: who.merge }),
+      ...((agent ? who.for?.groups : who.groups)?.length && { groups: agent ? who.for!.groups : who.groups }),
+      ...(document && { doc: document.split("@")[0] }), ...(max && { max }), ...(grant && { grant }), ...(share && { share }),
+    };
+    return signPass(this.options.secret, claims, seconds ?? (agent ? 90 * 24 * HOUR : HOUR));
+  }
+
+  /**
+   * An address that opens by itself: a document for a web view in a native app or for a guest, or without `document`
+   * the list of everything this user has. Whoever has the address can use it until the pass in it runs out. In a web
+   * page, use embedArtifact instead: that can get a new pass.
+   */
+  async link(who: User, { document, bar = true, theme, ...limits }: Limits & { bar?: boolean; theme?: "light" | "dark" } = {}): Promise<string> {
+    return `${this.options.url.replace(/\/+$/, "")}/view#${new URLSearchParams({ ...(document && { doc: document }), ...(!bar && { bar: "0" }), ...(theme && { theme }), pass: await this.passFor(who, { ...limits, document }) })}`;
+  }
+
+  /** What to put in the settings of Claude Code, Codex or any other client that speaks MCP. */
+  async mcp(who: Agent, limits: Limits = {}): Promise<{ url: string; headers: { Authorization: string } }> {
+    return { url: `${this.options.url.replace(/\/+$/, "")}/mcp`, headers: { Authorization: `Bearer ${await this.passFor(who, limits)}` } };
+  }
+
+  /**
+   * Ends every pass this user has had until now, and their agents' passes. What they have open closes.
+   * Passes made afterwards work, so stop making them first.
+   */
+  cutOff = async (who: { user: string } | { agent: string }): Promise<void> => { await this.request("POST", "cut-off", { sub: "user" in who ? `user:${who.user}` : `agent:${who.agent}` }); };
+}
+
+const path = (name: string) => `documents/${encodeURIComponent(name)}`;
+const orNull = <T>(answer: Promise<T>): Promise<T | null> => answer.catch((e) => { if (e instanceof ArtifactsError && e.status === 404) return null; throw e; });
