@@ -1,7 +1,7 @@
 // One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { atLeast, changeAccess, firstAccess, NAME, roleIn } from "./access";
+import { atLeast, changeAccess, firstAccess, mayCreate, NAME, roleIn } from "./access";
 import type { Access, AccessChange, Caller, Role } from "./access";
 import { finder } from "./core/find";
 import { merge } from "./core/merge";
@@ -21,9 +21,11 @@ import { CLOSE, hangUp, Live } from "./live";
 import type { ClientMessage } from "./live";
 import { kept, Store } from "./store";
 import type { Brief, Line, StoredImage } from "./store";
-import { TYPES } from "./types";
-import { changeData, dataInput } from "./types/app";
-import type { Data, DocType } from "./types/type";
+import { versionOf } from "./contract";
+import type { Command as TypeCommand, Data, DocType } from "./contract";
+import { readInput } from "./core/input";
+import { builtIn, upgraded } from "./registry";
+import type { Types } from "./registry";
 
 /**
  * What one agent has read, kept here so that no harness has to track or send versions.
@@ -55,6 +57,8 @@ const DAY = 86_400_000;
 export const KEEP_DAYS = 30;
 const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TITLE = 200;
 const HISTORY = 200;
+/** What the log calls the change that brings a document up to a new version of its type. */
+const UPGRADE = "artifact_upgrade";
 
 export class Artifact extends DurableObject<ArtifactsEnv> {
   private store: Store;
@@ -66,6 +70,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     super(ctx, env);
     this.store = new Store(ctx.storage);
     this.live = new Live(ctx);
+    if (this.store.get("type")) this.upgrade();
     if (this.store.get("unlisted")) ctx.waitUntil(this.report());
   }
 
@@ -90,11 +95,67 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     return role;
   }
 
+  // ---- The type, which is code, and the document, which may be older than the code -------------------
+
+  /** The types this server knows. artifactWith makes a class that knows others. */
+  protected get types(): Types { return builtIn; }
+
   private get type(): DocType {
     const name = this.store.get("type");
     if (!name) throw new EditError("no_such_artifact", NOWHERE);
-    return TYPES[name]!;
+    const type = this.types.get(name);
+    if (!type) throw new EditError("no_such_type", `this document has the type "${name}", which this server doesn't know at the moment. Nothing is lost: it opens again as soon as the type is back.`);
+    return type;
   }
+
+  /** Main and drafts that couldn't be brought up to the present version of the type, and why. Nothing in them has changed. */
+  private stuck = new Map<string, string>();
+  private line(draft: string): Line {
+    const why = this.stuck.get(draft);
+    if (why) throw new EditError("type_failed", why);
+    return this.store.line(draft);
+  }
+
+  /** Which version of the type a draft was in from which change on, and the last change that belongs to the step itself. In order. */
+  private versions(draft: string): [seq: number, version: number, done?: number][] { return JSON.parse(this.store.get(`versions:${draft}`) ?? "[[0,1]]"); }
+  private versionAt(draft: string, seq: number): number { return this.versions(draft).findLast(([from]) => from <= seq)?.[1] ?? 1; }
+
+  /**
+   * Brings the document and its drafts up to the present version of their type. A type changes only with the server's
+   * code, and then every object starts anew, so it is enough to look when this one starts.
+   */
+  private upgrade(): void {
+    const type = this.types.get(this.store.get("type")!);
+    if (!type) return;
+    for (const draft of [MAIN, ...this.store.drafts().map((d) => d.name)]) this.upgradeLine(type, draft);
+  }
+  private upgradeLine(type: DocType, draft: string): void {
+    const [from, to] = [this.versions(draft).at(-1)![1], versionOf(type)];
+    this.stuck.delete(draft);
+    if (from === to) return;
+    if (from > to) { this.stuck.set(draft, `this document was last opened with version ${from} of the type "${type.name}", and this server has version ${to}. It opens again with the newer one.`); return; }
+    const done = this.guarded(() => {
+      const line = this.store.line(draft);
+      const edit = upgraded(type, line.doc, from);
+      const problem = this.problem(type, edit.doc, [], edit.doc.nodes.keys());
+      if (problem) throw new EditError("schema", problem);
+      // Usually one change. A large document takes several, because each has to fit into a row.
+      const first = this.store.seq + 1;
+      for (const ops of portions(edit.ops)) this.store.commit(line, { id: crypto.randomUUID(), who: "server", name: "Server", for: null, kind: "app", tool: UPGRADE, request: { from, to }, read: {}, ops,
+        summary: `Brought up to version ${to} of the type "${type.name}".`, ...detail(UPGRADE, ops, { version: to }) });
+      this.store.set(`versions:${draft}`, JSON.stringify([...this.versions(draft), [Math.min(first, this.store.seq), to, this.store.seq]]));
+      if (draft === MAIN) this.unlisted();
+      return "";
+    });
+    if (!done.ok) this.stuck.set(draft, `this document could not be brought from version ${from} to version ${to} of the type "${type.name}": ${done.text} Nothing in it was changed.`);
+  }
+  /** A document as it once was, in the present version of its type. */
+  private at(draft: string, seq: number): Doc {
+    // Halfway through a step it was neither one thing nor the other, so that shows as it was after the step.
+    const during = this.versions(draft).find(([from, _version, done = from]) => from <= seq && seq < done);
+    return this.present(this.store.at(draft, during?.[2] ?? seq), this.versionAt(draft, seq));
+  }
+  private present(doc: Doc, version: number): Doc { return version === versionOf(this.type) ? doc : upgraded(this.type, doc, version).doc; }
 
   // ---- Tools for agents ---------------------------------------------------------------------------
 
@@ -105,26 +166,28 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (this.role(caller)) {
         const again = this.repeated(commandId, who, request);
         if (again) return again;
-        if (this.store.get("deleted")) this.enter(caller, "view");
+        if (this.store.get("deleted")) try { this.enter(caller, "view"); } catch (e) { throw e instanceof EditError ? new EditError("exists", `this name is taken: ${e.message}`) : e; }
       }
       if (this.store.get("type")) throw new EditError("exists", "this name is taken. Pick another one.");
-      if (caller.grant || (caller.doc !== undefined && caller.doc !== name) || !atLeast(caller.max, "edit") || caller.until <= Date.now()) throw new EditError("not_allowed", "your pass doesn't let you make new documents");
-      const type = Object.hasOwn(TYPES, typeName) ? TYPES[typeName]! : null;
-      if (!type) throw new EditError("bad_input", `there is no type "${typeName}" (types: ${Object.keys(TYPES).join(", ")})`);
+      if (!mayCreate(caller, name)) throw new EditError("not_allowed", "your pass doesn't let you make new documents");
+      const type = this.types.get(typeName);
+      if (!type) throw new EditError("no_such_type", `there is no type "${typeName}" in the document's own class (types: ${this.types.names.join(", ")}). If the server was given that type, its Worker has to export a class made from the Artifact that serveArtifacts returned: export class Artifact extends documents.Artifact {}`);
       if ((content?.length ?? 0) > MAX_REQUEST) throw new EditError("too_big", "this is too much for one call. Create it with a part, then add the rest.");
       this.store.open();
       const edit = new Edit(emptyDoc(), () => this.newId());
       if (type.build) {
-        if (content) throw new EditError("bad_input", `a ${typeName} starts empty. Create it without content, then fill it with ${type.tool!.name}.`);
+        if (content) throw new EditError("bad_input", `a ${typeName} starts empty. Create it without content, then fill it${this.own(type) && ` with ${this.own(type)}`}.`);
         type.build(edit, title);
       } else {
         for (const op of build(parse(type.schema, content ?? type.start!(title)), () => this.newId())) edit.run(op);
         const root = edit.node(edit.doc.root)!;
-        if (type.schema.root !== "article" && !root.props.title) edit.set(root.id, "title", title);
+        // Where the title is an attribute of the outermost element, content may leave it out.
+        if (!type.title(edit.doc) && element(type.schema, root.kind)?.attribute?.("title", title) === null) edit.set(root.id, "title", title);
       }
       if (!type.build) type.follow?.(emptyDoc(), edit);
       this.validate(type, edit);
       for (const [key, value] of Object.entries({ type: typeName, name, space: caller.space, access: JSON.stringify(firstAccess(caller)) })) this.store.set(key, value);
+      if (versionOf(type) > 1) this.store.set(`versions:${MAIN}`, JSON.stringify([[0, versionOf(type)]]));
       if (share) this.setAccess(caller, share);
       const line = this.store.line(MAIN);
       const command = this.store.commit(line, { id: commandId, ...signature(who), tool: "artifact_create", request, read: {}, ops: edit.ops, summary: "Created.", ...detail("artifact_create", edit.ops) });
@@ -177,7 +240,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
           each.props["#text"]!.split("\n").forEach((l, i) => { if (matches(l)) found.push(`${each.kind} ${id}, line ${i + 1}: ${l.trim()}`); });
           continue;
         }
-        const text = type.read ? (each.kind === "cell" ? type.read(doc, id) : "") : lineText(type.schema, each);
+        const text = !type.read ? lineText(type.schema, each) : (type.searched?.includes(each.kind) ?? !element(type.schema, each.kind)?.children) ? type.read(doc, id) : "";
         if (!text || !matches(text)) continue;
         found.push(text);
         view.seen[id] = each.version;
@@ -188,7 +251,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   edit(caller: Caller, draft: string, edits: Replacement[], commandId?: string): ToolResult {
     return this.change(caller, draft, "artifact_edit", { edits }, commandId, (type, line, view, edit) => {
-      if (type.read) throw new EditError("wrong_tool", `a ${type.name} is changed with ${type.tool!.name}, not as text`);
+      if (type.read) throw new EditError("wrong_tool", `a ${type.name} is changed with ${this.own(type)}, not as text`);
       const { doc } = line;
       const text = edits.reduce((t, each, i) => this.replace(t, each, i, edits.length, type, line, view, caller.actor), render(type.schema, doc));
       const { ops, remarks, expected } = translate(doc, (id) => line.graves.has(id), parse(type.schema, text), () => this.newId());
@@ -220,13 +283,19 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     });
   }
 
-  /** The editing tool that belongs to this artifact's type. */
+  /** One of the commands of this artifact's type, by the name of its tool. */
   typeTool(caller: Caller, draft: string, tool: string, input: unknown, commandId?: string): ToolResult {
     return this.change(caller, draft, tool, input, commandId, (type, _line, _view, edit) => {
-      if (type.tool?.name !== tool) throw new EditError("wrong_tool", `this is a ${type.name}. Change it with ${type.read ? "" : "artifact_edit"}${!type.read && type.tool ? " or " : ""}${type.tool?.name ?? ""}.`);
-      return { remarks: type.tool.run(edit, input, (id) => this.store.issued.has(id)) };
+      const found = this.types.command(tool);
+      if (!found || found.type.name !== type.name) throw new EditError("wrong_tool", `this is a ${type.name}. Change it with ${[!type.read && "artifact_edit", this.own(type)].filter(Boolean).join(" or ")}.`);
+      return this.obey(found.command, caller, edit, input);
     });
   }
+  private obey(command: TypeCommand, caller: Caller, edit: Edit, input: unknown): { remarks: string[] } {
+    return { remarks: command.run(edit, readInput(command.input, input ?? {}), { by: caller.actor, issued: (id) => this.store.issued.has(id) }) ?? [] };
+  }
+  /** The tools that only this type has, in words. */
+  private own = (type: DocType): string => this.types.commands.filter((c) => c.type.name === type.name).map((c) => c.tool).join(" or ");
 
   /** Returns as soon as somebody else changes the document, or when the time is up. */
   async wait(caller: Caller, draft: string, seconds: number, finished = false): Promise<ToolResult> {
@@ -238,7 +307,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const done = this.guarded(() => {
         if (!this.role(caller) && Date.now() < end) return ""; // somebody may be about to create it, or to give access
         this.enter(caller, "view");
-        const line = this.store.line(draft);
+        const line = this.line(draft);
         const view = this.view(who.id, draft, from);
         const news = this.store.log(draft, view.cursor).filter((c) => c.who !== who.id);
         const allDone = finished && this.live.allDone(draft, who.id);
@@ -260,7 +329,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     return this.call(caller, draft, "artifact_history", "view", (_type, line) => {
       const list = this.store.recent(line.name, 50, before);
       const more = list.length > 0 && this.store.recent(line.name, 1, list[0]!.seq).length > 0;
-      return [...list.reverse().map((c) => `${c.seq}  ${new Date(c.ts).toISOString().slice(0, 16).replace("T", " ")}  ${signed(c)}${c.kind === "agent" ? "" : c.kind === "app" ? " (through the app)" : " (a person)"}: ${deed(c)}`),
+      return [...list.reverse().map((c) => `${c.seq}  ${new Date(c.ts).toISOString().slice(0, 16).replace("T", " ")}  ${signed(c)}${c.kind === "agent" || c.tool === UPGRADE ? "" : c.kind === "app" ? " (through the app)" : " (a person)"}: ${deed(c)}`),
         more && `There are earlier ones. Ask with before: ${list.at(-1)!.seq}.`].filter(Boolean).join("\n") || "Nothing has changed since this draft was made.";
     });
   }
@@ -274,7 +343,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
         if (this.store.get(`fork:${commandId}`) === draft) return "Already done.";
         throw new EditError("exists", `there is already a draft called "${draft}", or there was one lately`);
       }
+      this.line(MAIN);
       this.store.fork(draft, { ...who, id: caller.subjects[0]! });
+      const version = this.versions(MAIN).at(-1)![1];
+      if (version > 1) this.store.set(`versions:${draft}`, JSON.stringify([[this.store.seq, version]]));
       this.store.set(`fork:${commandId}`, draft);
       if (who.kind === "agent") this.saveView(who.id, draft, this.view(who.id, MAIN)); // what it has read of main, it has read of the copy
       this.unlisted();
@@ -293,9 +365,9 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (again) return again;
       const type = this.type;
       if (draft === MAIN) throw new EditError("bad_input", "name the draft to merge, such as plan@shorter");
-      const [main, line] = [this.store.line(MAIN), this.store.line(draft)];
+      const [main, line] = [this.line(MAIN), this.line(draft)];
       if (line.merged) throw new EditError("closed", "this draft has already been merged");
-      const base = this.store.at(MAIN, line.forked);
+      const base = this.present(this.store.at(MAIN, line.forked), this.versionAt(draft, line.forked));
       const merged = merge(type, base, main.doc, line.doc, answers);
       const problem = merged.conflicts.length ? null : this.problem(type, merged.doc, merged.ops);
       const people = who.kind === "agent" && caller.merge === "agents" ? this.peoplesConflicts(line, Object.keys(answers).length ? merge(type, base, main.doc, line.doc).conflicts : merged.conflicts) : [];
@@ -326,13 +398,18 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const touched = new Set<string>();
     const look = (draft: string, after: number) => {
       for (const c of this.store.log(draft, after)) {
+        if (c.tool === UPGRADE) {
+          // The server's change is nobody's. But where it replaced something that a person had touched, what it put in holds their words.
+          if (c.ops.some((op) => op.op === "delete" && touched.has(op.id))) for (const op of c.ops) if (op.op === "insert") touched.add(op.id);
+          continue;
+        }
         if (c.kind !== "agent") for (const op of c.ops) touched.add(op.id);
         else if (c.tool === "artifact_merge") look(JSON.parse(c.detail).draft, 0); // an agent may have merged what a person wrote
       }
     };
     look(MAIN, line.forked);
     look(line.name, 0);
-    const docs = [this.store.line(MAIN).doc, line.doc, this.store.at(MAIN, line.forked)];
+    const docs = [this.line(MAIN).doc, line.doc, this.store.at(MAIN, line.forked)];
     return conflicts.filter(({ node }) => docs.some((doc) => doc.nodes.has(node) && subtree(doc, node).some((id) => touched.has(id)))).map((c) => c.key);
   }
 
@@ -341,7 +418,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     return this.change(caller, draft, "artifact_restore", { version: at }, commandId, (type, line, _view, edit) => {
       const earliest = line.forked || 1;
       if (!Number.isInteger(at) || at < earliest || at > this.store.seq) throw new EditError("bad_input", `there is no version ${at}. artifact_history lists them.`);
-      for (const op of diff(line.doc, this.store.at(draft, at))) edit.run(op);
+      for (const op of diff(line.doc, this.at(draft, at))) edit.run(op);
       type.follow?.(line.doc, edit, true);
       return {};
     });
@@ -391,6 +468,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
         if (!gone) throw new EditError(this.store.drafts().some((d) => d.name === draft) ? "no_change" : "no_such_artifact", `there is no deleted draft called "${draft}"`);
         if (gone.by_id !== caller.subjects[0] && !atLeast(role, "manage")) throw new EditError("not_allowed", "only the one who made this draft, or somebody who manages the document, may bring it back");
         this.store.markDraft(draft, null);
+        const type = this.types.get(this.store.get("type")!);
+        if (type) this.upgradeLine(type, draft); // it wasn't there when the others took their steps
       }
       this.unlisted();
       return "It is back.";
@@ -422,6 +501,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     await this.ctx.storage.deleteAll();
     this.store = new Store(this.ctx.storage);
     this.shown.clear();
+    this.stuck.clear();
   }
 
   /** Who may open this document. Only for people who manage it, and for agents whose pass says "manage". */
@@ -523,15 +603,17 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const draft = new URL(request.url).searchParams.get("draft") || MAIN;
     const role = this.role(caller);
     const open = role !== null && !this.store.get("deleted") && (draft === MAIN || this.store.drafts().some((d) => d.name === draft));
-    if (!open) {
+    let hello: string | null = null, why = "There is no such document, or you have no access to it.";
+    if (open) try { hello = JSON.stringify(this.hello(caller, draft, role)); } catch (e) { if (!(e instanceof EditError)) throw e; why = e.message[0]!.toUpperCase() + e.message.slice(1); }
+    if (role === null || hello === null) {
       // A refused handshake tells a browser nothing, so accept it and hang up with a reason.
       const { 0: client, 1: server } = new WebSocketPair();
       server.accept();
-      hangUp(server, CLOSE.gone, "There is no such document, or you have no access to it.");
+      hangUp(server, CLOSE.gone, why);
       return new Response(null, { status: 101, webSocket: client });
     }
     const { client, server } = this.live.connect(caller, draft, role);
-    server.send(JSON.stringify(this.hello(caller, draft, role)));
+    server.send(hello);
     this.live.presence();
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -553,27 +635,22 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     if (agent && ["edit", "picture"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
     if (message.t === "edit" && typeof message.id === "string" && typeof message.value === "string") {
       answer(this.typed(caller, draft, message.id, message.value, typeof message.base === "string" ? message.base : null, command));
-    } else if (message.t === "data" && message.change && typeof message.change === "object") {
-      const parsed = z.object(dataInput).safeParse(message.change);
-      if (!parsed.success) return bad("not a change I understand");
-      const change = parsed.data;
-      // The document's own script asked for this. It may only change records, and the log says it was the app.
-      answer(this.change(agent ? caller : { ...caller, actor: { ...caller.actor, kind: "app" } }, draft, "app", change, command, (type, _line, _view, edit) => {
-        if (!type.data) throw new EditError("wrong_tool", "this document has no data");
-        return { remarks: changeData(edit, change) };
-      }));
+    } else if (message.t === "command" && typeof message.name === "string") {
+      answer(this.fromView(caller, draft, message.name, message.input, command));
     } else if (message.t === "problem" && typeof message.text === "string") {
       // Agents get to read this, so it isn't taken from people who may only look.
       if (atLeast(role, "edit")) this.live.setProblem(draft, this.store.seq, message.text);
     } else if (message.t === "picture" && typeof message.image === "string") {
       answer(this.addPicture(caller, draft, message.image, typeof message.id === "string" ? message.id : null, typeof message.text === "string" ? message.text.slice(0, 200) : "", command));
     } else if (message.t === "sync") {
-      send(this.hello(caller, draft, role));
+      try { send(this.hello(caller, draft, role)); } catch (e) { if (!(e instanceof EditError)) throw e; hangUp(socket, CLOSE.gone, e.message); }
     } else if (message.t === "history" && Number.isInteger(message.at)) {
       send({ t: "history", ...this.entries(draft, message.at) });
     } else if (message.t === "version" && Number.isInteger(message.at)) {
-      const old = this.version(draft, message.at!);
-      if (old) send({ t: "version", at: message.at, ...old }); else bad("there is no such version");
+      try {
+        const old = this.version(draft, message.at!);
+        if (old) send({ t: "version", at: message.at, ...old }); else bad("there is no such version");
+      } catch (e) { if (!(e instanceof EditError)) throw e; bad(e.message); }
     } else if (message.t === "restore" && Number.isInteger(message.at)) {
       answer(this.restoreVersion(caller, draft, message.at!, command));
     } else if (message.t === "fork" && typeof message.draft === "string") {
@@ -589,6 +666,22 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   webSocketClose(socket: WebSocket): void { this.live.presence(socket); }
   webSocketError(socket: WebSocket): void { this.live.presence(socket); }
+
+  /**
+   * A command from inside the frame: somebody clicked on it, or the document's own script asked. The frame is hostile
+   * ground, so this goes only as far as the type allows for any reader's click, and never past the reader's own access.
+   */
+  private fromView(caller: Caller, draft: string, name: string, input: unknown, commandId: string): ToolResult {
+    const known = this.types.get(this.store.get("type") ?? "");
+    const scripted = known?.data !== undefined;
+    // What a script did in somebody's name is not what they did. The log keeps the two apart.
+    const by = scripted && caller.actor.kind !== "agent" ? { ...caller, actor: { ...caller.actor, kind: "app" as const } } : caller;
+    return this.change(by, draft, scripted ? "app" : `artifact_${known?.name}_${name}`, input ?? {}, commandId, (type, _line, _view, edit) => {
+      const command = Object.hasOwn(type.commands ?? {}, name) ? type.commands![name]! : null;
+      if (!command?.inView) throw new EditError("wrong_tool", "this can't be done from inside the document");
+      return this.obey(command, by, edit, input);
+    });
+  }
 
   /** A person typed into one element. No read check: they can see the screen. Their words blend with changes made since they began. */
   private typed(caller: Caller, draft: string, id: string, value: string, base: string | null, commandId: string): ToolResult {
@@ -621,22 +714,27 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   // ---- For the HTTP interface ----------------------------------------------------------------------
 
-  /** The document as it is stored: its markup, what a browser shows, or an app's records. Null when there is none for this caller. */
-  content(caller: Caller, draft: string, at?: number): { type: string; title: string; seq: number; markup: string; html: string; css: string; data: Data | null } | null {
+  /** The document as it is stored: its markup, what a browser shows, or an app's records. Null when there is none for this caller, and why when it can't be shown. */
+  content(caller: Caller, draft: string, at?: number): { type: string; title: string; seq: number; markup: string; html: string; css: string; data: Data | null } | { refused: ToolResult } | null {
     try {
       this.enter(caller, "view");
       const { type } = this;
-      const doc = at === undefined ? this.store.line(draft).doc : this.versionDoc(draft, at);
-      return doc && { type: type.name, title: type.title(doc), seq: at ?? this.store.seq, markup: render(type.schema, doc), html: type.view(doc), css: type.css, data: type.data?.(doc) ?? null };
+      const doc = at === undefined ? this.line(draft).doc : this.versionDoc(draft, at);
+      return doc && { type: type.name, title: type.title(doc), seq: at ?? this.store.seq, markup: render(type.schema, doc), html: type.view(doc), css: type.css ?? "", data: type.data?.(doc) ?? null };
+    } catch (e) {
+      if (!(e instanceof EditError)) throw e;
+      return e.code === "no_such_type" || e.code === "type_failed" ? { refused: { ok: false, code: e.code, text: e.message, note: null } } : null;
+    }
+  }
+  /** Every change with its operations. Enough to follow a document from outside, or to rebuild it. Null when there is none for this caller. */
+  log(caller: Caller, draft: string, after = 0): Omit<Command, "request" | "read" | "detail">[] | null {
+    try {
+      this.enter(caller, "view");
+      return this.store.log(this.store.line(draft).name, after).map(({ detail: _, ...command }) => command);
     } catch (e) {
       if (e instanceof EditError) return null;
       throw e;
     }
-  }
-  /** Every change with its operations. Enough to follow a document from outside, or to rebuild it. */
-  log(caller: Caller, draft: string, after = 0): Omit<Command, "request" | "read" | "detail">[] {
-    this.enter(caller, "view");
-    return this.store.log(this.store.line(draft).name, after).map(({ detail: _, ...command }) => command);
   }
   sound(draft: string): boolean { return this.store.sound(draft); }
 
@@ -664,13 +762,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const result = this.guarded(() => {
       this.enter(caller, needs);
       const { type } = this;
-      const line = this.store.line(draft);
+      const line = this.line(draft);
       const view = this.view(who.id, draft);
       const news = isAgent ? this.newsFor(who.id, line, view) : new Map();
       noted = { view: structuredClone(view), note: this.writeNote(news, line, false) };
       const done = run(type, line, view);
       // A read that shows the changes itself only has to say who made them.
-      if (/read|grep/.test(tool)) noted.note = this.writeNote(news, line, [...news.keys()].every((id) => this.knows(line, view, id)));
+      if (tool === "artifact_read" || tool === "artifact_grep") noted.note = this.writeNote(news, line, [...news.keys()].every((id) => this.knows(line, view, id)));
       if (isAgent) this.saveView(who.id, draft, { ...view, cursor: this.store.seq });
       return typeof done === "string" ? { ok: true, code: "ok" as const, text: done, note: null } : done;
     });
@@ -700,7 +798,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const summary = [describe(type, edit.doc, edit.ops), ...aside, ...remarks].join("\n");
       const before = line.doc;
       const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary, ...detail(tool, edit.ops, tool === "artifact_restore" ? request as { version: number } : {}) });
-      for (const op of edit.ops) if (!edit.unchecked.has(op.id)) view.seen[op.id] = command.seq;
+      for (const op of edit.ops) if (edit.mustRead(op.id)) view.seen[op.id] = command.seq;
       this.announce(line, before, command);
       return summary;
     });
@@ -721,8 +819,9 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     if (problem) throw new EditError("schema", problem);
   }
 
-  private problem(type: DocType, doc: Doc, ops: Op[]): string | null {
-    const check = new Set(ops.map((op) => op.id));
+  /** also: nodes to look at besides the ones that changed. */
+  private problem(type: DocType, doc: Doc, ops: Op[], also: Iterable<string> = []): string | null {
+    const check = new Set([...ops.map((op) => op.id), ...also]);
     for (const op of ops) if (op.op === "set" && op.prop === "#kind") doc.nodes.get(op.id)?.children.forEach((c) => check.add(c));
     for (const id of check) {
       const node = doc.nodes.get(id);
@@ -744,7 +843,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (!this.store.hasImage(image!)) return `there is no picture ${ref} in this document. Store it with artifact_image first.`;
     }
     try { return type.check?.(doc) ?? null; } catch (e) {
-      if (e instanceof EditError) return e.message;
+      if (e instanceof EditError && e.code !== "type_failed") return e.message;
       throw e;
     }
   }
@@ -790,7 +889,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
    */
   private checkRead(type: DocType, line: Line, view: View, edit: Edit, quoted?: (node: Node) => boolean): Record<string, number> {
     const read: Record<string, number> = {};
-    for (const { id } of edit.ops) if (!edit.unchecked.has(id) && (line.doc.nodes.has(id) || line.graves.has(id))) read[id] = this.versionOf(line, id);
+    for (const { id } of edit.ops) if (edit.mustRead(id) && (line.doc.nodes.has(id) || line.graves.has(id))) read[id] = this.versionOf(line, id);
     const unknown = Object.keys(read).filter((id) => {
       const node = line.doc.nodes.get(id);
       return !this.knows(line, view, id) && !(node && quoted?.(node));
@@ -880,7 +979,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   private hello(caller: Caller, draft: string, role: Role) {
     const { type } = this;
-    const { doc, merged } = this.store.line(draft);
+    const { doc, merged } = this.line(draft);
     const shown = this.look(type, doc);
     this.shown.set(draft, shown);
     return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), draft, merged, seq: this.store.seq, role, me: caller.actor.name, left: caller.until - Date.now(),
@@ -893,8 +992,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private draftList = () => this.store.drafts().map(({ name, by, merged }) => ({ name, by, merged }));
 
   private versionDoc(draft: string, at: number): Doc | null {
-    const line = this.store.line(draft);
-    return at >= (line.forked || 1) && at <= this.store.seq ? this.store.at(draft, at) : null;
+    const line = this.line(draft);
+    return at >= (line.forked || 1) && at <= this.store.seq ? this.at(draft, at) : null;
   }
   private version(draft: string, at: number): (Shown & { title: string }) | null {
     const doc = this.versionDoc(draft, at);
@@ -926,10 +1025,20 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   private entry(): Listed {
     const last = this.store.recent(MAIN, 1)[0]!;
-    const { doc } = this.store.line(MAIN);
     const deleted = this.store.get("deleted");
-    return { name: this.store.get("name")!, type: this.type.name, title: this.type.title(doc).replace(/\s+/g, " ").trim(), drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
+    return { name: this.store.get("name")!, type: this.store.get("type")!, title: this.title(), drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
       updated: last.ts, by: signed(last), deleted: deleted ? Number(deleted) : null };
+  }
+
+  /** Kept as well, so that a document whose type is missing or fails still has its name in the list. */
+  private title(): string {
+    const { doc } = this.store.line(MAIN);
+    let title = this.store.get("title") ?? doc.nodes.get(doc.root)?.props.title ?? this.store.get("name")!;
+    try {
+      title = this.type.title(this.line(MAIN).doc).replace(/\s+/g, " ").trim();
+      if (this.store.get("title") !== title) this.store.set("title", title);
+    } catch (e) { if (!(e instanceof EditError)) throw e; }
+    return title;
   }
 
   /** Notes that the list is behind. In the same transaction as the change, so that it can't be forgotten. */
@@ -987,6 +1096,9 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   }
 }
 
+/** The class for a server that knows these types. Export it from the Worker as Artifact. */
+export const artifactWith = (types: Types): typeof Artifact => class extends Artifact { protected override get types() { return types; } };
+
 /** people: the conflicts that only a person may settle, by key. */
 export interface MergeReport extends ReturnType<typeof summarise> { problem: string | null; recheck: string[]; people: string[] }
 
@@ -1017,7 +1129,7 @@ const detail = (tool: string, ops: Op[], more: { draft?: string; version?: numbe
 /** One command, as the viewer lists it. */
 const entry = ({ seq, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number }) });
 
-const deed = (c: Brief): string => { const { what, draft, version } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : what; };
+const deed = (c: Brief): string => { const { what, draft, version } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : c.tool === UPGRADE ? `brought it up to version ${version} of its type` : what; };
 
 /** An agent is named together with the person it works for. */
 const signed = ({ name, for: person }: { name: string; for?: string | null }) => (person ? `${name} (for ${person})` : name);
@@ -1032,6 +1144,19 @@ function difference(had: string, now: string): { sum: number; patch: ReturnType<
 }
 const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
 const random = (bytes: number) => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+/** Operations in their order, in parts that each fit into one row of the log. */
+function portions(ops: Op[]): Op[][] {
+  const parts: Op[][] = [];
+  let size = Infinity;
+  for (const op of ops) {
+    const own = JSON.stringify(op).length * 3; // a letter can take three bytes
+    if (size + own > 1_500_000) { parts.push([]); size = 0; }
+    parts.at(-1)!.push(op);
+    size += own;
+  }
+  return parts;
+}
 
 /** What others did, in a line: "edited a1b2c, added d3e4f <p> "New text" (in x9y8z), changed at of k1k1k" */
 function brief(doc: Doc, ops: Op[]): string {

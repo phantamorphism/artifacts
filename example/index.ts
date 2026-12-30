@@ -1,12 +1,15 @@
 // Artifacts used from outside: one Worker that knows three people and nothing about documents.
-// Everything it does with them goes through the package's two interfaces, serveArtifacts and the client.
+// Everything it does with them goes through the package's interfaces. It adds a document type and an agent of its own.
 import { Artifacts } from "artifacts/client";
-import { serveArtifacts } from "artifacts/worker";
+import { builtInTypes, serveArtifacts } from "artifacts/worker";
 import type { ArtifactsEnv } from "artifacts/worker";
+import { checklist } from "./checklist";
+import { helper } from "./helper";
+import type { Asked } from "./helper";
 
-export { Artifact, ArtifactIndex } from "artifacts/worker";
-
-const documents = serveArtifacts({ path: "/artifacts" });
+const documents = serveArtifacts({ path: "/artifacts", types: [...builtInTypes, checklist] });
+export class Artifact extends documents.Artifact {} // the documents know the same types
+export class ArtifactIndex extends documents.ArtifactIndex {}
 const PEOPLE: Record<string, { id: string; name: string }> = { mia: { id: "mia", name: "Mia" }, leo: { id: "leo", name: "Leo" }, kim: { id: "kim", name: "Kim" } };
 
 export default {
@@ -29,14 +32,21 @@ export default {
     // 1. A person's browser: the viewer in the page asks for this whenever it needs a new pass.
     if (url.pathname === "/pass") return new Response(await artifacts.passFor(who), { headers: { "cache-control": "no-store" } });
 
-    // 2. An agent of yours. A model would choose these calls itself, from agent.tools().
+    // 2. An agent of yours, for the panel in the viewer. It works with this person's access, whatever the page asks for.
+    // Each line of the answer is one event. When the page hangs up, because somebody pressed Stop, the agent stops too.
     if (request.method === "POST" && url.pathname === "/agent") {
-      const { artifact, words } = await request.json<{ artifact: string; words: string }>();
-      const agent = artifacts.as({ agent: "helper", name: "Helper", for: who, session: crypto.randomUUID() });
-      const read = await agent.call("artifact_read", { artifact });
-      if (!read.ok) return Response.json(read);
-      const text = words.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-      return Response.json(await agent.call("artifact_edit", { artifact, old_string: "</article>", new_string: `<p>${text}</p>\n</article>` }));
+      const asked = await request.json<Asked>();
+      const events = helper(asked, artifacts.as({ agent: "helper", name: "Helper", for: who, session: asked.conversation.replace(/[^\w-]/g, "").slice(0, 64) }));
+      const line = (value: object) => new TextEncoder().encode(`${JSON.stringify(value)}\n`);
+      return new Response(new ReadableStream({
+        async pull(stream) {
+          try {
+            const { value, done } = await events.next();
+            if (done) stream.close(); else stream.enqueue(line(value));
+          } catch (e) { stream.enqueue(line({ error: (e as Error).message, code: (e as { code?: string }).code })); stream.close(); }
+        },
+        async cancel() { await events.return(undefined); },
+      }), { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store" } });
     }
 
     // 3. Somebody else's agent, such as Claude Code or Codex, over MCP.
@@ -50,4 +60,5 @@ async function fill(artifacts: Artifacts) {
   const make = (document: Parameters<Artifacts["create"]>[0]) => artifacts.create(document).catch((e) => { if (e.code !== "exists") throw e; });
   await make({ name: "trip", type: "html", title: "Weekend trip", content: "<article><h1>Weekend trip</h1><p>We leave on Friday at four.</p></article>", access: { members: { "user:mia": "manage", "user:leo": "edit", "user:kim": "view" } } });
   await make({ name: "surprise", type: "html", title: "Surprise for Kim", content: "<article><h1>Surprise for Kim</h1><p>The cake is in the blue box.</p></article>", access: { members: { "user:mia": "manage", "user:leo": "edit" } } });
+  await make({ name: "packing", type: "checklist", title: "What to pack", content: `<checklist title="What to pack"><item>Rain jackets</item><item done="yes" by="Leo">Maps</item><item>First aid kit</item></checklist>`, access: { members: { "user:mia": "manage", "user:leo": "edit", "user:kim": "view" } } });
 }

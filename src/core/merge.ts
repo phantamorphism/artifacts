@@ -9,7 +9,7 @@ import { isWithin, line, parseText, render, subtree, validText } from "./text";
 import { EditError } from "./types";
 import type { Doc, Op, Place } from "./types";
 import { blend } from "./words";
-import type { DocType } from "../types/type";
+import type { DocType } from "../contract";
 
 export interface Conflict {
   /** Names the node, the property and both versions, so an answer can't be applied to something newer. */

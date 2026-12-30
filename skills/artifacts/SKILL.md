@@ -17,6 +17,8 @@ An artifact is a shared document on a server. People watch it in a browser and s
 | diagram | shapes joined by arrows | `artifact_diagram_edit` |
 | app | a page with its own script and shared data | `artifact_app_data` |
 
+There can be more types on a server. `artifact_guide` without a type lists them all, and the tools of a type are called `artifact_<type>_<command>`.
+
 Before you create or change a type, read its skill `artifact-<type>`. If you don't have the skill, call `artifact_guide` with the type.
 
 ## The usual course

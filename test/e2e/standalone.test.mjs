@@ -76,6 +76,12 @@ describe("the client", () => {
     const edit = tools.find((t) => t.name === "artifact_edit");
     assert.deepEqual(edit.input_schema.required, ["artifact"]);
   });
+  it("says which types there are and what can be done to each", async () => {
+    const types = await artifacts.types();
+    assert.deepEqual(types.map((t) => t.name), ["html", "slides", "sheet", "diagram", "app"]);
+    assert.deepEqual(types.flatMap((t) => t.commands.map((c) => c.tool)), ["artifact_sheet_edit", "artifact_diagram_edit", "artifact_app_data"]);
+    assert.ok(types.every((t) => t.version === 1 && t.label && t.about));
+  });
   it("a wrong secret is an error in the set-up, not an answer for the model", async () => {
     const wrong = new Artifacts({ url: server.base, secret: "x".repeat(40) });
     await assert.rejects(wrong.list(), (e) => e.status === 401 && e.code === "signature");

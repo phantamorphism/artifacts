@@ -120,17 +120,29 @@ function longestInOrder(now: string[], before: string[]): Set<string> {
 export class Edit {
   readonly ops: Op[] = [];
   readonly doc: Doc;
-  /** Nodes changed in a way that is right whatever they held, such as adding to a number. No read check for these. */
-  readonly unchecked = new Set<string>();
-  constructor(from: Doc, private readonly freshId: () => string) { this.doc = { root: from.root, nodes: new Map(from.nodes) }; }
+  /** Nodes changed in a way that is right only if their author knew what they held. All but those that were only added to. */
+  private readonly known = new Set<string>();
+  /** freshId hears where the new node goes, for whoever needs the same ID for the same place every time. */
+  constructor(from: Doc, private readonly freshId: (parent: string | null, kind: string) => string) { this.doc = { root: from.root, nodes: new Map(from.nodes) }; }
 
   node(id: string): Node | undefined { return this.doc.nodes.get(id); }
-  insert(place: Place, kind: string, props: Props, id = this.freshId()): string {
+  insert(place: Place, kind: string, props: Props, id = this.freshId(place.parent, kind)): string {
     return this.run({ op: "insert", id, ...place, kind, props });
   }
   set(id: string, prop: string, value: string | null): void {
     const was = get(this.node(id)!.props, prop);
     if (was !== value) this.run({ op: "set", id, prop, value, was });
+  }
+  /** Makes it another kind of element. It stays the same node, with its ID, its history and what is inside it. */
+  rename(id: string, kind: string): void {
+    const was = this.node(id)!.kind;
+    if (was !== kind) this.run({ op: "set", id, prop: "#kind", value: kind, was });
+  }
+  /** Adds to a number. Right whatever it is now, so nobody has to have read it, and two who do it at once both count. */
+  add(id: string, prop: string, by: number): void {
+    const was = get(this.node(id)!.props, prop);
+    const value = String(Number(was ?? 0) + by);
+    if (was !== value) this.write({ op: "set", id, prop, value, was });
   }
   move(id: string, place: Place): void {
     const was = placeOf(this.doc, id);
@@ -146,6 +158,13 @@ export class Edit {
   last(parent: string): Place { return { parent, after: this.node(parent)!.children.at(-1) ?? null }; }
 
   run(op: Op): string {
+    this.known.add(op.id);
+    return this.write(op);
+  }
+  /** Whether an agent has to have read this node for what was done to it here. */
+  mustRead(id: string): boolean { return this.known.has(id); }
+
+  private write(op: Op): string {
     applyTo(this.doc, op, 0);
     this.ops.push(op);
     return op.id;

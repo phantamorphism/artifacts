@@ -1,4 +1,4 @@
-// Makes dist/: three files that need nothing else installed.
+// Makes dist/: four files that need nothing else installed.
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -11,8 +11,13 @@ mkdirSync(at("dist"));
 const shared = { bundle: true, format: "esm", target: "es2022", legalComments: "none", logLevel: "warning" };
 await build({ ...shared, entryPoints: [at("src/worker.ts")], outfile: at("dist/worker.js"), external: ["cloudflare:*", "node:*"], conditions: ["workerd", "worker", "import"], minifySyntax: true, minifyWhitespace: true });
 await build({ ...shared, entryPoints: [at("src/client.ts")], outfile: at("dist/client.js") });
+await build({ ...shared, entryPoints: [at("src/contract.ts")], outfile: at("dist/type.js") });
 copyFileSync(at("src/web/embed.js"), at("dist/embed.js"));
-for (const name of ["worker", "embed"]) copyFileSync(at(`types/${name}.d.ts`), at(`dist/${name}.d.ts`));
-execFileSync(process.execPath, [at("node_modules/typescript/bin/tsc"), "--declaration", "--emitDeclarationOnly", "--ignoreConfig", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler", "--lib", "es2022,dom", "--types", "", "--strict", "--rootDir", at("src"), "--outDir", at("dist"), at("src/client.ts")], { stdio: "inherit" });
-writeFileSync(at("dist/client.d.ts"), readFileSync(at("dist/client.d.ts"), "utf8").replaceAll('"./pass"', '"./pass.js"')); // for projects that resolve modules as Node does
-console.log(["worker", "client", "embed"].map((name) => `dist/${name}.js  ${Math.round(statSync(at(`dist/${name}.js`)).size / 1000)} KB`).join("\n"));
+for (const name of ["worker", "embed", "agent"]) copyFileSync(at(`types/${name}.d.ts`), at(`dist/${name}.d.ts`));
+execFileSync(process.execPath, [at("node_modules/typescript/bin/tsc"), "--declaration", "--emitDeclarationOnly", "--ignoreConfig", "--target", "es2022", "--module", "esnext", "--moduleResolution", "bundler", "--lib", "es2022,dom", "--types", "", "--strict", "--rootDir", at("src"), "--outDir", at("dist"), at("src/client.ts"), at("src/contract.ts")], { stdio: "inherit" });
+writeFileSync(at("dist/type.d.ts"), 'export * from "./contract";\n');
+for (const file of ["client", "contract", "type", "prose", "core/input", "core/schema", "core/text", "core/types"]) { // for projects that resolve modules as Node does
+  const path = at(`dist/${file}.d.ts`);
+  writeFileSync(path, readFileSync(path, "utf8").replace(/(from |import\()"(\.[^"]*?)(\.js)?"/g, '$1"$2.js"'));
+}
+console.log(["worker", "client", "type", "embed"].map((name) => `dist/${name}.js  ${Math.round(statSync(at(`dist/${name}.js`)).size / 1000)} KB`).join("\n"));

@@ -1,0 +1,441 @@
+// The contract of a document type, tried with types that the package doesn't know: the one in example/, and small ones
+// made to be awkward. A new version of a type means new code, and with that a new object on the same storage. So these
+// tests make the object themselves, with the types it is to know.
+import { env } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
+import { checklist } from "../example/checklist";
+import { artifactWith } from "../src/artifact";
+import { command, defineType, EditError, escape, only } from "../src/contract";
+import type { DocType, Edit } from "../src/contract";
+import { readInput } from "../src/core/input";
+import type { Input } from "../src/core/input";
+import { Types } from "../src/registry";
+import { serveArtifacts } from "../src/serve";
+import { signPass } from "../src/pass";
+import { builtInTypes } from "../src/types";
+import { agent, callerFor, fresh, idIn, inside, person, until } from "./helpers";
+import type { Handle } from "./helpers";
+
+type R = { ok: boolean; code: string; text: string; note: string | null };
+/** Runs something on a document as a server would that knows these types. */
+const on = (doc: Handle, types: DocType[], run: (o: any) => unknown) => inside(doc.stub, (_o, state) => run(new (artifactWith(new Types(types)))(state, env as any)));
+const markup = (o: any, draft = "main", at?: number): string => o.content(person("reader"), draft, at).markup;
+const idOf = (o: any, text: string, draft = "main") => idIn(markup(o, draft).split("\n").find((l) => l.includes(text))!);
+const ann = agent("ann"), ben = agent("ben"), mia = person("mia");
+const LIST = `<checklist title="Trip"><item>Socks</item><item>Torch</item></checklist>`;
+
+/** The smallest type there can be. */
+const note = (more: Partial<DocType> = {}): DocType => ({
+  name: "note", label: "Note", about: "One line.", guide: "## Keep it short", schema: { root: "note", elements: { note: { children: ["line"], attribute: only({ title: null }) }, line: { text: "plain" } } },
+  start: (title) => `<note title="${title}"></note>`, title: (doc) => doc.nodes.get(doc.root)!.props.title ?? "", view: (doc) => `<p>${escape(doc.nodes.get(doc.root)!.children.map((c) => doc.nodes.get(c)!.props["#text"]).join(" "))}</p>`, ...more,
+});
+
+describe("a type from outside the package", () => {
+  it("is made, read, changed by its commands, and by the tools that every type has", () => on(fresh("list"), [checklist], async (o) => {
+    expect(await o.create(ann, "x", "checklist", "Trip", LIST)).toMatchObject({ ok: true });
+    const added: R = o.typeTool(ann, "main", "artifact_checklist_add", { items: ["Map", "<b>Rope</b>"] });
+    expect(added.text).toMatch(/New items: \w{5}, \w{5}\./);
+    expect(o.typeTool(ann, "main", "artifact_checklist_tick", { id: idOf(o, "Map") }).ok).toBe(true);
+    expect(o.move(ann, "main", idOf(o, "Map"), { before: idOf(o, "Socks") }).ok).toBe(true);
+    expect(o.edit(ann, "main", [{ old_string: "Torch", new_string: "Two torches" }]).ok).toBe(true);
+    const { html, title } = o.content(mia, "main");
+    expect(title).toBe("Trip");
+    expect(html).toMatch(/1 of 4 done[\s\S]*Map[\s\S]*ann[\s\S]*Socks[\s\S]*Two torches[\s\S]*&lt;b&gt;Rope/);
+    expect(html).not.toContain("<b>Rope");
+    expect(o.grep(ann, "main", "rope").text).toContain("&lt;b&gt;Rope");
+    expect(o.sound("main")).toBe(true);
+  }));
+
+  it("gets protection against stale edits, drafts, merging and history without a word about them", () => on(fresh("list"), [checklist], async (o) => {
+    await o.create(ann, "x", "checklist", "Trip", LIST);
+    const socks = idOf(o, "Socks"), torch = idOf(o, "Torch");
+    expect(o.typeTool(ben, "main", "artifact_checklist_tick", { id: socks })).toMatchObject({ ok: false, code: "not_read" });
+    o.read(ben, "main");
+    o.fork(ben, "d");
+    o.typeTool(ben, "d", "artifact_checklist_tick", { id: socks });
+    o.typeTool(ben, "d", "artifact_checklist_add", { items: ["Rope"] });
+    o.typeTool(ann, "main", "artifact_checklist_tick", { id: torch });
+    o.typeTool(ann, "main", "artifact_checklist_add", { items: ["Map"] });
+    expect(o.merge(ben, "d", true)).toMatchObject({ ok: true });
+    expect(markup(o).match(/done="yes"/g)).toHaveLength(2);
+    expect(markup(o)).toMatch(/Rope[\s\S]*Map|Map[\s\S]*Rope/);
+    o.restoreVersion(mia, "main", 1);
+    expect(markup(o)).not.toMatch(/done|Rope|Map/);
+    expect(o.sound("main")).toBe(true);
+  }));
+
+  it("checks what a command is given before the type sees it, and what the type did after", () => on(fresh("list"), [checklist], async (o) => {
+    await o.create(ann, "x", "checklist", "Trip", LIST);
+    const before = markup(o);
+    for (const input of [{}, { items: [] }, { items: [""] }, { items: [5] }, { items: Array(101).fill("x") }, null, "x", []]) expect(o.typeTool(ann, "main", "artifact_checklist_add", input), JSON.stringify(input)).toMatchObject({ ok: false, code: "bad_input" });
+    expect(o.typeTool(ann, "main", "artifact_checklist_tick", { id: "nope" })).toMatchObject({ code: "no_such_node" });
+    for (let i = 0; i < 4; i++) o.typeTool(ann, "main", "artifact_checklist_add", { items: Array(100).fill("x") });
+    expect(o.typeTool(ann, "main", "artifact_checklist_add", { items: Array(100).fill("x") })).toMatchObject({ code: "schema", text: expect.stringContaining("at most 500") });
+    expect(o.typeTool(ann, "main", "artifact_sheet_edit", {})).toMatchObject({ code: "wrong_tool", text: expect.stringContaining("artifact_checklist_add") });
+    o.restoreVersion(mia, "main", 1);
+    expect(markup(o)).toBe(before);
+  }));
+
+  it("only its schema decides what can be in a document", () => on(fresh("list"), [checklist], async (o) => {
+    for (const [i, bad] of [`<checklist><script>1</script></checklist>`, `<checklist><item onclick="x">a</item></checklist>`, `<checklist><item done="maybe">a</item></checklist>`, `<article><h1>a</h1></article>`].entries()) {
+      expect(await o.create(ann, `x${i}`, "checklist", "T", bad)).toMatchObject({ ok: false, code: "schema" });
+    }
+    expect((await o.create(ann, "x", "checklist", "T")).ok).toBe(true);
+  }));
+});
+
+describe("a new version of a type", () => {
+  const upper = { text: "plain", attribute: only({ mark: /^(high|low)$/ }) } as const;
+  const one = note();
+  /** Lines get a mark, and there is always a last line. */
+  const two = note({ version: 2, schema: { root: "note", elements: { note: { children: ["line", "end"], attribute: only({ title: null }) }, line: upper, end: { text: "plain" } } },
+    check: (doc) => (doc.nodes.get(doc.root)!.children.some((c) => doc.nodes.get(c)!.kind === "end") ? null : "it needs an <end>"),
+    start: (title) => `<note title="${title}"><end></end></note>`,
+    upgrades: { 2: (edit) => { for (const n of [...edit.doc.nodes.values()]) if (n.kind === "line") edit.set(n.id, "mark", "low"); edit.insert(edit.last(edit.doc.root), "end", { "#text": "The end" }); } } });
+  const three = { ...two, version: 3, upgrades: { ...two.upgrades, 3: (edit: any) => { for (const n of [...edit.doc.nodes.values()]) if (n.props.mark) edit.set(n.id, "mark", "high"); } } };
+
+  it("reaches a document when it is next opened, as one change in its history, and is not done twice", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`); });
+    for (let i = 0; i < 2; i++) await on(doc, [three], (o) => {
+      expect(markup(o)).toMatch(/<line id="\w+" mark="high">a<\/line>\n<end id="\w+">The end<\/end>/);
+      expect(o.log(mia, "main")).toMatchObject([{ tool: "artifact_create" }, { tool: "artifact_upgrade", name: "Server" }]);
+      expect(o.history(ann, "main").text).toContain("brought it up to version 3 of its type");
+      expect(o.sound("main")).toBe(true);
+    });
+  });
+
+  it("a draft made before it still merges cleanly, and what a step put in is one thing on both sides", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => {
+      await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line><line>b</line></note>`);
+      o.fork(ann, "d");
+      o.edit(ann, "d", [{ old_string: ">a<", new_string: ">A<" }]);
+      o.read(ann, "main");
+      o.edit(ann, "main", [{ old_string: ">b<", new_string: ">B<" }]);
+    });
+    await on(doc, [three], (o) => {
+      expect(markup(o, "d")).toContain(">A<");
+      const end = idOf(o, "The end");
+      expect(idOf(o, "The end", "d")).toBe(end);
+      expect(o.merge(ann, "d", true)).toMatchObject({ ok: true });
+      expect(markup(o)).toMatch(/high">A<[\s\S]*high">B</);
+      expect(markup(o).match(/<end /g)).toHaveLength(1);
+      expect(o.sound("main")).toBe(true);
+    });
+  });
+
+  it("an agent may still settle a conflict afterwards, because what the server did is nobody's change", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => {
+      await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`);
+      o.fork(ann, "d");
+      o.edit(ann, "d", [{ old_string: ">a<", new_string: ">x<" }]);
+      o.read(ann, "main");
+      o.edit(ann, "main", [{ old_string: ">a<", new_string: ">y<" }]);
+    });
+    await on(doc, [two], (o) => {
+      const { merge } = o.merge(ann, "d", false);
+      expect([merge.conflicts.length, merge.people]).toEqual([1, []]);
+      expect(o.merge(ann, "d", true, { [merge.conflicts[0].key]: "draft" })).toMatchObject({ ok: true });
+    });
+  });
+
+  it("earlier versions can be looked at and brought back, in the shape they would have now", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => {
+      await o.create(ann, doc.name, "note", "N", `<note title="N"><line>first</line></note>`);
+      o.edit(ann, "main", [{ old_string: "first", new_string: "second" }]);
+    });
+    await on(doc, [two], (o) => {
+      expect(markup(o, "main", 1)).toMatch(/mark="low">first<[\s\S]*The end/);
+      const end = idOf(o, "The end");
+      expect(o.restoreVersion(mia, "main", 1)).toMatchObject({ ok: true });
+      expect(markup(o)).toMatch(/mark="low">first</);
+      expect(idOf(o, "The end")).toBe(end);
+      expect(o.log(mia, "main").at(-1).ops).toHaveLength(1);
+    });
+  });
+
+  describe("when a step replaces or adds many", () => {
+    const old = note({ schema: { root: "note", elements: { note: { children: ["line"], attribute: only({ title: null }) }, line: { text: "plain", attribute: only({ done: /^yes$/ }) } } } });
+    const now = (step: (edit: Edit) => void) => note({ version: 2, upgrades: { 2: step }, schema: { root: "note", elements: { note: { children: ["task", "row"], attribute: only({ title: null }) }, row: { children: ["task"] }, task: { text: "plain", attribute: only({ done: /^yes$/ }) } } } });
+    const lines = (edit: Edit) => [...edit.doc.nodes.values()].filter((n) => n.kind === "line");
+    const start = async (o: any, name: string) => {
+      await o.create(ann, name, "note", "N", `<note title="N"><line>Rent</line><line>Call</line></note>`);
+      o.fork(ann, "d");
+      o.edit(ann, "d", [{ old_string: `>Call`, new_string: ` done="yes">Call` }]);
+      o.read(ann, "main");
+      o.edit(ann, "main", [{ old_string: `<line id="${idOf(o, "Rent")}">`, new_string: `<line>Flights</line><line id="${idOf(o, "Rent")}">` }]);
+    };
+    it("a draft's change stays with the thing it was made to", async () => {
+      for (const step of [
+        (edit: Edit) => { for (const n of lines(edit)) edit.rename(n.id, "task"); },
+        (edit: Edit) => { for (const n of lines(edit)) { edit.rename(n.id, "task"); const row = edit.insert({ parent: n.parent, after: n.id }, "row", {}, `row-${n.id}`); edit.move(n.id, { parent: row, after: null }); } },
+        (edit: Edit) => { for (const n of lines(edit)) { edit.insert({ parent: n.parent, after: n.id }, "task", { ...n.props }, `t-${n.id}`); edit.remove(n.id); } },
+      ]) {
+        const doc = fresh("many");
+        await on(doc, [old], (o) => start(o, doc.name));
+        await on(doc, [now(step)], (o) => {
+          expect(o.merge(ann, "d", true)).toMatchObject({ ok: true });
+          expect(markup(o)).toMatch(/done="yes">Call/);
+          expect(markup(o).match(/done/g)).toHaveLength(1);
+          expect(o.sound("main")).toBe(true);
+        });
+      }
+    });
+    it("a step that leaves open which is which is refused, instead of mixing things up later", async () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      const doc = fresh("many");
+      await on(doc, [old], (o) => start(o, doc.name));
+      await on(doc, [now((edit) => { for (const n of lines(edit)) { edit.insert({ parent: n.parent, after: n.id }, "task", { ...n.props }); edit.remove(n.id); } })], (o) => {
+        expect(o.read(ann, "main")).toMatchObject({ code: "type_failed", text: expect.stringContaining("more than one <task>") });
+      });
+      quiet.mockRestore();
+    });
+    it("a person's words in a conflict are still theirs after the step has replaced what holds them", async () => {
+      const doc = fresh("many");
+      await on(doc, [old], async (o) => {
+        await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`);
+        o.fork(ann, "d");
+        o.edit(ann, "d", [{ old_string: ">a<", new_string: ">agent words<" }]);
+        o.typed(mia, "main", idOf(o, ">a<"), "person words", null, "c1");
+      });
+      await on(doc, [now((edit) => { for (const n of lines(edit)) { edit.insert({ parent: n.parent, after: n.id }, "task", { ...n.props }, `t-${n.id}`); edit.remove(n.id); } })], (o) => {
+        const { merge } = o.merge(ann, "d", false);
+        expect(merge.people).toHaveLength(1);
+        expect(o.merge(ann, "d", true, { [merge.people[0]]: "draft" })).toMatchObject({ ok: false, code: "not_allowed" });
+      });
+    });
+    it("a large document takes the step in several changes, and every version of it can still be shown", async () => {
+      const doc = fresh("many");
+      await on(doc, [old], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N">${`<line>${"x".repeat(1000)}</line>`.repeat(1000)}</note>`); });
+      await on(doc, [now((edit) => { for (const n of lines(edit)) { edit.insert({ parent: n.parent, after: n.id }, "task", { ...n.props }, `t-${n.id}`); edit.remove(n.id); } })], (o) => {
+        const log = o.log(mia, "main");
+        expect(log.length).toBeGreaterThan(2);
+        const whole = markup(o);
+        expect(whole.match(/<task /g)).toHaveLength(1000);
+        for (let at = 1; at <= log.length; at++) expect(markup(o, "main", at) === whole, String(at)).toBe(true);
+        expect(o.sound("main")).toBe(true);
+      });
+    });
+  });
+
+  it("a name can be used again after a document that got stuck was removed for good", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => { await o.create(ann, doc.name, "note", "N"); });
+    await on(doc, [{ ...two, upgrades: { 2: () => { throw new Error("oops"); } } }], async (o) => {
+      expect(await o.destroy(mia)).toMatchObject({ ok: true });
+      expect(await o.create(ann, doc.name, "note", "Again")).toMatchObject({ ok: true });
+      expect(o.read(ann, "main")).toMatchObject({ ok: true });
+    });
+    quiet.mockRestore();
+  });
+
+  it("a deleted draft takes the steps when it comes back", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`); o.fork(ann, "d"); await o.remove(mia, "d"); });
+    await on(doc, [two], async (o) => {
+      expect(await o.bringBack(mia, "d")).toMatchObject({ ok: true });
+      expect(markup(o, "d")).toContain("The end");
+    });
+  });
+
+  it("a step that fails or leaves something invalid changes nothing, says why, and the document can still be deleted", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => { await o.create(ann, doc.name, "note", "Kept title", `<note title="Kept title"><line>a</line></note>`); });
+    for (const [step, why] of [[() => { throw new Error("oops"); }, "oops"], [(edit: any) => { edit.set(edit.doc.root, "title", "changed"); }, "needs an <end>"]] as const) {
+      await on(doc, [{ ...two, upgrades: { 2: step } }], async (o) => {
+        const refused = o.read(ann, "main");
+        expect(refused).toMatchObject({ ok: false, code: "type_failed" });
+        expect(refused.text).toContain(why);
+        expect(o.content(mia, "main")).toMatchObject({ refused: { code: "type_failed" } });
+        expect(o.info(mia)).toMatchObject({ title: "Kept title", seq: 1 });
+      });
+    }
+    await on(doc, [two], async (o) => { expect(markup(o)).toContain("The end"); expect(await o.remove(mia, "main")).toMatchObject({ ok: true }); });
+    quiet.mockRestore();
+  });
+
+  it("a server with an older version leaves a newer document alone", async () => {
+    const doc = fresh("note");
+    await on(doc, [two], async (o) => { await o.create(ann, doc.name, "note", "N"); });
+    await on(doc, [one], (o) => { expect(o.edit(ann, "main", [{ old_string: "N", new_string: "M" }])).toMatchObject({ ok: false, text: expect.stringContaining("version 2") }); });
+    await on(doc, [two], (o) => { expect(o.log(mia, "main")).toHaveLength(1); });
+  });
+});
+
+describe("a document whose type isn't there", () => {
+  it("says so, keeps everything, can be deleted and brought back, and opens again with the type", async () => {
+    const doc = fresh("gone");
+    await on(doc, [checklist], async (o) => { await o.create(ann, doc.name, "checklist", "Trip", LIST); });
+    await on(doc, builtInTypes, async (o) => {
+      for (const refused of [o.read(ann, "main"), o.edit(ann, "main", [{ old_string: "a", new_string: "b" }]), o.typeTool(ann, "main", "artifact_checklist_add", { items: ["x"] })]) expect(refused).toMatchObject({ ok: false, code: "no_such_type" });
+      expect(o.content(mia, "main")).toMatchObject({ refused: { code: "no_such_type" } });
+      expect(o.info(mia)).toMatchObject({ type: "checklist", title: "Trip" });
+      expect(o.log(mia, "main")).toHaveLength(1);
+      expect(await o.remove(mia, "main")).toMatchObject({ ok: true });
+      expect(await o.bringBack(mia, "main")).toMatchObject({ ok: true });
+      // A viewer hears it too, instead of waiting for ever.
+      const socket: WebSocket = (await o.fetch(new Request("http://x/?draft=main", { headers: { upgrade: "websocket", "x-artifact-caller": JSON.stringify(mia) } }))).webSocket;
+      const got: any[] = [];
+      socket.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+      socket.accept();
+      await until(() => got.length > 0);
+      expect(got[0]).toMatchObject({ t: "bye", code: 4404, reason: expect.stringContaining('"checklist"') });
+    });
+    await on(doc, [...builtInTypes, checklist], (o) => { expect(markup(o)).toContain("Socks"); });
+  });
+});
+
+describe("a type with a mistake in it", () => {
+  it("is a refused call and not a broken server: nothing is written, whichever part fails", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const boom = () => { throw new TypeError("undefined is not a document"); };
+    const run = { bang: command({ description: "x", input: { type: "object" }, run(edit) { edit.set(edit.doc.root, "title", "half done"); boom(); } }), say: command({ description: "x", input: { type: "object" }, run(edit) { edit.insert(edit.last(edit.doc.root), "line", { "#text": "x" }); } }) };
+    const doc = fresh("bug");
+    await on(doc, [note({ commands: run })], async (o) => {
+      await o.create(ann, doc.name, "note", "N");
+      expect(o.typeTool(ann, "main", "artifact_note_bang", {})).toMatchObject({ ok: false, code: "type_failed", text: expect.stringContaining("undefined is not a document") });
+      expect(o.log(mia, "main")).toHaveLength(1);
+      expect(markup(o)).not.toContain("half done");
+    });
+    for (const broken of [{ check: boom }, { follow: boom }]) await on(doc, [note({ commands: run, ...broken })], (o) => { expect(o.typeTool(ann, "main", "artifact_note_say", {})).toMatchObject({ code: "type_failed" }); expect(o.log(mia, "main")).toHaveLength(1); });
+    await on(doc, [note({ commands: run, view: boom })], (o) => { expect(o.read(ann, "main").ok).toBe(true); expect(o.content(mia, "main")).toMatchObject({ refused: { code: "type_failed" } }); });
+    await on(doc, [note({ commands: run, title: boom })], (o) => { expect(o.info(mia).title).toBe("N"); });
+    expect(quiet).toHaveBeenCalled();
+    quiet.mockRestore();
+  });
+  it("also in what its schema allows, and also while a document takes a step", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const doc = fresh("bug");
+    const schema = (attribute: () => null): DocType["schema"] => ({ root: "note", elements: { note: { children: ["line"], attribute: only({ title: null }) }, line: { text: "plain", attribute } } });
+    await on(doc, [note({ schema: schema(() => null) })], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N"><line a="1">x</line></note>`); });
+    const bad = schema(() => { throw new SyntaxError("odd"); });
+    await on(doc, [note({ schema: bad })], (o) => { expect(o.edit(ann, "main", [{ old_string: ">x<", new_string: ">y<" }])).toMatchObject({ code: "type_failed" }); });
+    await on(doc, [note({ schema: bad, version: 2, upgrades: { 2: () => {} } })], async (o) => { expect(o.info(mia)).toMatchObject({ title: "N" }); expect(await o.remove(mia, "main")).toMatchObject({ ok: true }); });
+    quiet.mockRestore();
+  });
+  it("a refusal it meant is passed on as it is, also from a copy of the package's own class", () => on(fresh("own"), [note({ commands: { no: command({ description: "x", input: { type: "object" }, run() { throw new EditError("bad_input", "not today"); } }), foreign: command({ description: "x", input: { type: "object" }, run() { throw Object.assign(new Error("nor tomorrow"), { [Symbol.for("artifacts.EditError")]: true, code: "bad_input" }); } }) } })], async (o) => {
+    await o.create(ann, "x", "note", "N");
+    expect(o.typeTool(ann, "main", "artifact_note_no", {})).toEqual({ ok: false, code: "bad_input", text: "not today", note: null });
+    expect(o.typeTool(ann, "main", "artifact_note_foreign", {})).toMatchObject({ code: "bad_input", text: "nor tomorrow" });
+  }));
+});
+
+it("a type's own tools count as work, whatever they are called: whoever adds to a checklist isn't done", () => on(fresh("list"), [checklist], async (o) => {
+  await o.create(ann, "x", "checklist", "Trip", LIST);
+  await o.wait(ann, "main", 0, true);
+  o.read(ben, "main");
+  expect(o.read(ben, "main").note).toContain("says its part is done");
+  o.typeTool(ann, "main", "artifact_checklist_add", { items: ["Map"] });
+  expect(o.read(ben, "main").note).not.toContain("done");
+}));
+
+describe("commands from inside the document", () => {
+  const open = async (o: any, caller = mia) => {
+    const sent: any[] = [];
+    // As the runtime hands messages over, without a network between.
+    const socket = { deserializeAttachment: () => ({ caller, draft: "main", role: "edit" }), send: (m: string) => sent.push(JSON.parse(m)), close: () => {} };
+    let n = 0;
+    return (message: object) => { o.webSocketMessage(socket, JSON.stringify({ command: `c${n++}-${Math.random()}`, ...message })); return sent.at(-1); };
+  };
+
+  it("run in the reader's name, and only those that the type allows there", () => on(fresh("click"), [checklist], async (o) => {
+    await o.create(ann, "x", "checklist", "Trip", LIST);
+    const ask = await open(o);
+    expect(ask({ t: "command", name: "tick", input: { id: idOf(o, "Socks") } })).toMatchObject({ t: "done", ok: true });
+    expect(o.log(mia, "main").at(-1)).toMatchObject({ name: "mia", kind: "person", tool: "artifact_checklist_tick" });
+    const before = markup(o);
+    for (const name of ["clear", "nope", "constructor", "__proto__", "toString", "", "edit"]) expect(ask({ t: "command", name, input: {} }), name).toMatchObject({ ok: false });
+    for (const input of [{ id: 5 }, { id: "nope" }, null, [], "x"]) expect(ask({ t: "command", name: "tick", input })).toMatchObject({ ok: false });
+    expect(markup(o)).toBe(before);
+  }));
+  it("are refused for somebody who may only read, and an agent there has to have read what it changes", () => on(fresh("click"), [checklist], async (o) => {
+    await o.create(ann, "x", "checklist", "Trip", LIST);
+    const id = idOf(o, "Socks");
+    expect((await open(o, callerFor({ sub: "kim", max: "view" })))({ t: "command", name: "tick", input: { id } })).toMatchObject({ ok: false, text: expect.stringContaining("not change it") });
+    expect((await open(o, ben))({ t: "command", name: "tick", input: { id } })).toMatchObject({ ok: false, text: expect.stringContaining("haven't read") });
+    expect(o.log(mia, "main")).toHaveLength(1);
+  }));
+  it("text in a written document can't pose as one", async () => {
+    const doc = fresh("pose");
+    for (const attribute of ["data-command", "data-command-input", "data-command-value", "data-edit", "data-id"]) expect(await doc.create("html", "T", `<article><h1>T</h1><p ${attribute}="tick">x</p></article>`), attribute).toMatchObject({ ok: false, code: "schema" });
+  });
+});
+
+describe("the server around it", () => {
+  const base = "https://x.example/docs";
+  const served = serveArtifacts({ path: "/docs", types: [...builtInTypes, checklist] });
+  const get = async (path: string, init: RequestInit = {}) => served.fetch(new Request(base + path, { ...init, headers: { authorization: `Bearer ${await signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "mia", kind: "person" } as any, 60)}` } }), env as any);
+
+  it("offers its commands as tools, its guide, its frame and its contract", async () => {
+    const { tools } = await (await get("/v1/tools")).json() as { tools: { name: string; input_schema: any; description: string }[] };
+    const add = tools.find((t) => t.name === "artifact_checklist_add")!;
+    expect(add.input_schema).toMatchObject({ type: "object", required: ["artifact", "items"], properties: { artifact: { type: "string" } } });
+    expect(tools.map((t) => t.name)).toContain("artifact_sheet_edit");
+    expect(tools.find((t) => t.name === "artifact_create")!.input_schema.properties.type.enum).toEqual(["html", "slides", "sheet", "diagram", "app", "checklist"]);
+    const guide = await (await get("/v1/tools/artifact_guide", { method: "POST", body: `{"type":"checklist"}` })).json() as R;
+    expect(guide.text).toContain("## A good checklist");
+    const frame = await get("/frame/checklist");
+    expect(await frame.text()).toContain("[aria-checked=true]");
+    expect(frame.headers.get("content-security-policy")).toMatch(/script-src 'sha256-/);
+    const { types } = await (await get("/v1/types")).json() as { types: any[] };
+    expect(types.at(-1)).toMatchObject({ name: "checklist", version: 1, root: "checklist", markup: { create: true, edit: true }, commands: [{ name: "add", tool: "artifact_checklist_add", inView: true }, { name: "tick" }, { name: "clear", inView: false }] });
+    expect(JSON.stringify(types)).not.toContain("=>");
+  });
+  it("tells the viewer about the types without letting their words out of the attribute", async () => {
+    const odd = serveArtifacts({ types: [note({ label: `"><script>alert(1)</script>`, about: "50% $& %BASE%" })] });
+    const page = await (await odd.fetch(new Request("https://x.example/view"), env as any)).text();
+    expect(page).not.toContain("<script>alert");
+    expect(page).toContain("50% $&amp; %BASE%");
+  });
+  it("without its own classes, says what is missing", async () => {
+    const response = await get("/v1/documents", { method: "POST", body: JSON.stringify({ name: "mismatch", type: "checklist", title: "T" }) });
+    expect(response.status).toBe(409);
+    expect((await response.json() as R).text).toContain("export class Artifact extends documents.Artifact {}");
+    expect((await get("/v1/documents", { method: "POST", body: JSON.stringify({ name: "mismatch", type: "nope", title: "T" }) })).status).toBe(400);
+  });
+});
+
+describe("what a contract has to be", () => {
+  const say = command({ description: "x", input: { type: "object" }, run() {} });
+  it.each<[string, Partial<DocType>, string]>([
+    ["a name with a hyphen", { name: "check-list" }, "lower case"], ["a name with _", { name: "check_list" }, "lower case"], ["no guide", { guide: " " }, "no guide"], ["both start and build", { build() {} }, "either start or build"], ["neither", { start: undefined }, "either start or build"],
+    ["css that ends its element", { css: "</style><script>" }, "closes the style"], ["an icon that isn't one", { icon: `"><img src=x>` }, "SVG"],
+    ["a root that isn't there", { schema: { root: "x", elements: {} } }, "root"], ["a child that isn't there", { schema: { root: "note", elements: { note: { children: ["x"] } } } }, "<x>"], ["children and text", { schema: { root: "note", elements: { note: { children: [], text: "plain" } } } }, "both"],
+    ["a version without its step", { version: 2 }, "no step to version 2"], ["a step too many", { upgrades: { 2: () => {} } }, "step to version 2"], ["half a version", { version: 1.5 }, "whole number"],
+    ["read without commands", { read: () => "" }, "no commands"], ["a command's name", { commands: { "do-it": say } }, "not a name for a command"], ["a command that takes artifact", { commands: { go: { ...say, input: { type: "object", properties: { artifact: { type: "string" } } } } } }, "artifact"],
+    ["a rule that nothing checks", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", format: "email" } as Input } } } } }, `"format"`], ["input that isn't an object", { commands: { go: { ...say, input: { type: "string" } as never } } }, `type "object"`],
+    ["a rule beside anyOf", { commands: { go: { ...say, input: { type: "object", properties: {}, anyOf: [{ type: "object" }] } } } }, "beside anyOf"], ["a rule with a value that means nothing", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "number", minimum: "3" } as never } } } } }, `"minimum"`],
+    ["a pattern that isn't one", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", pattern: "(" } } } } } }, "regular expression"],
+  ])("%s is refused when the server starts", (_what, more, why) => {
+    expect(() => defineType(note(more))).toThrow(why);
+    expect(() => serveArtifacts({ types: [note(more)] })).toThrow(why);
+  });
+  it("and there is one type to a name", () => {
+    expect(() => serveArtifacts({ types: [note(), note()] })).toThrow("Two document types");
+    expect(() => serveArtifacts({ types: [] })).toThrow("at least one");
+  });
+});
+
+describe("reading an input", () => {
+  const shape = { type: "object", required: ["a"], properties: { a: { type: "integer", minimum: 1, maximum: 3 }, b: { type: "string", enum: ["x", "y"] }, c: { type: "array", items: { type: ["string", "null"] }, maxItems: 2 }, d: { type: "object", additionalProperties: { type: "number" } } } } as const satisfies Input;
+  it("keeps what the schema names and drops the rest", () => {
+    expect(readInput(shape, { a: 2, b: "x", c: ["q", null], d: { k: 1 }, extra: 1 })).toEqual({ a: 2, b: "x", c: ["q", null], d: { k: 1 } });
+    expect(readInput({ ...shape, additionalProperties: true }, { a: 1, extra: 1 })).toEqual({ a: 1, extra: 1 });
+    expect(() => readInput({ ...shape, additionalProperties: false }, { a: 1, extra: 1 })).toThrow("extra");
+  });
+  it.each([[{}, "input.a is missing"], [{ a: 0 }, "at least 1"], [{ a: 1.5 }, "an integer"], [{ a: "1" }, "an integer"], [{ a: NaN }, "an integer"], [{ a: 1, b: "z" }, `"x", "y"`], [{ a: 1, c: ["", "", ""] }, "at most 2"], [{ a: 1, c: [1] }, "input.c[0] must be a string or null"], [{ a: 1, d: { k: "v" } }, "input.d.k must be a number"], [[], "an object"]])("refuses %j", (value, why) => {
+    expect(() => readInput(shape, value)).toThrow(why);
+  });
+  it("a name that means something to JavaScript gets no further than being a name", () => {
+    expect(() => readInput(shape, JSON.parse(`{"a":1,"d":{"__proto__":1}}`))).toThrow("__proto__");
+    const read = readInput(shape, JSON.parse(`{"a":1,"__proto__":{"x":1},"d":{"constructor":2}}`)) as any;
+    expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
+    expect(read.x).toBeUndefined();
+    expect(Object.hasOwn(read.d, "constructor")).toBe(true);
+  });
+});

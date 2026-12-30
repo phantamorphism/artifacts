@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { DocType } from "./type.js";
 
 /** What your Worker has to provide. The names are fixed. */
 export interface ArtifactsEnv {
@@ -12,11 +13,24 @@ export interface ServeOptions {
   path?: string;
   /** Origins of pages that may show a document in a frame, such as "https://app.example.com". The Worker's own origin always may. */
   frameAncestors?: string[];
+  /**
+   * Every document type there is here, such as [...builtInTypes, checklist]. The built-in ones if left out. With types
+   * of your own, export classes made from the two that serveArtifacts returns, because the documents have to know the types too.
+   */
+  types?: DocType[];
 }
-/** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */
-export function serveArtifacts(options?: ServeOptions): { fetch(request: Request, env: ArtifactsEnv): Promise<Response> };
+export interface Served {
+  /** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */
+  fetch(request: Request, env: ArtifactsEnv): Promise<Response>;
+  /** The Durable Object classes that know the same types. In your Worker: export class Artifact extends documents.Artifact {}, and the same for ArtifactIndex. */
+  Artifact: typeof Artifact;
+  ArtifactIndex: typeof ArtifactIndex;
+}
+export function serveArtifacts(options?: ServeOptions): Served;
+/** html, slides, sheet, diagram and app. Made with "artifacts/type", like yours. */
+export const builtInTypes: DocType[];
 
-/** One document. Export it from your Worker. */
+/** One document, of the built-in types. Export it from your Worker, or the one that serveArtifacts returns. */
 export class Artifact extends DurableObject<ArtifactsEnv> {}
 /** The list of one space's documents. Export it too. */
 export class ArtifactIndex extends DurableObject<ArtifactsEnv> {}

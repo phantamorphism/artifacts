@@ -8,8 +8,8 @@ export class CellError { constructor(readonly code: string) {} }
 export type Result = Value | CellError;
 
 export interface Grid {
-  rows: string[];
-  columns: string[];
+  rows: readonly string[];
+  columns: readonly string[];
   input(cell: string): string | undefined;
 }
 
@@ -40,7 +40,7 @@ export function tokens(formula: string): Token[] {
 export const split = (cell: string) => { const m = /^([A-Z]+)(\d+)$/.exec(cell)!; return { column: m[1]!, row: m[2]! }; };
 
 /** The items from one to another in their current order, whichever comes first. Null when an end is gone. */
-export function between(order: string[], from: string, to: string): string[] | null {
+export function between(order: readonly string[], from: string, to: string): string[] | null {
   const [a, b] = [order.indexOf(from), order.indexOf(to)];
   return a === -1 || b === -1 ? null : order.slice(Math.min(a, b), Math.max(a, b) + 1);
 }
@@ -96,7 +96,7 @@ export function evaluate(grid: Grid): (cell: string) => Result {
     const [a, b] = [split(from), split(to)];
     return block(between(grid.rows, a.row, b.row), between(grid.columns, a.column, b.column));
   };
-  const block = (rows: string[] | null, columns: string[] | null): Result[] => {
+  const block = (rows: readonly string[] | null, columns: readonly string[] | null): Result[] => {
     if (!rows || !columns) throw new CellError("#REF!");
     if ((visited += rows.length * columns.length) > MAX_VISITS) throw new CellError("#LIMIT!");
     return rows.flatMap((row) => columns.map((column) => cell(column + row)));

@@ -144,11 +144,60 @@ describe("the bridge inside the frame", () => {
     await tick();
     f.receive({ artifact: "data", data: { tasks: [{ id: "t1" }, { id: "t2" }] } });
     assert.deepEqual([...f.window.seen], [1, 2]);
-    const [put, add] = f.sent.filter((m) => m.artifact === "data");
-    assert.deepEqual(JSON.parse(JSON.stringify([put.change, add.change])), [{ put: [{ collection: "tasks", fields: { title: "x" } }] }, { add: [{ id: "t1", field: "votes", by: 1 }] }]);
+    const [put, add] = f.sent.filter((m) => m.artifact === "command");
+    assert.deepEqual([put.command, add.command], ["data", "data"]);
+    assert.deepEqual(JSON.parse(JSON.stringify([put.input, add.input])), [{ put: [{ collection: "tasks", fields: { title: "x" } }] }, { add: [{ id: "t1", field: "votes", by: 1 }] }]);
     f.receive({ artifact: "done", n: put.n, ok: true, text: "Applied." });
     await tick();
     assert.equal(f.window.answer.ok, true);
+  });
+
+  it("a click on a command sends it with its input, and Enter in a field sends what was typed", async () => {
+    const f = frame(`<ul><li data-id="a"><button data-command="tick" data-command-input='{"id":"a"}'><i>x</i></button></li></ul><input data-command="add" data-command-value="items" data-command-input='{"at":"end"}'><button id="bad" data-command="tick" data-command-input="{">?</button>`);
+    const commands = () => f.sent.filter((m) => m.artifact === "command").map(({ command, input }) => [command, input]);
+    f.$("i").dispatchEvent(new f.window.MouseEvent("click", { bubbles: true }));
+    same(commands(), [["tick", { id: "a" }]]);
+    const field = f.$("input"), press = (key) => field.dispatchEvent(new f.window.KeyboardEvent("keydown", { key, bubbles: true }));
+    press("Enter"); field.click();
+    assert.equal(commands().length, 1); // nothing typed yet
+    field.value = "Rope"; press("a"); press("Enter");
+    same(commands()[1], ["add", { at: "end", items: "Rope" }]);
+    assert.equal(field.value, ""); // so a second Enter doesn't send it twice
+    f.receive({ artifact: "done", n: 2, ok: false });
+    assert.equal(field.value, "Rope"); // refused, so it can be sent again
+    press("Enter");
+    field.value = "Eggs"; // typed while the answer is on its way
+    f.receive({ artifact: "done", n: 3, ok: false });
+    assert.equal(field.value, "Eggs");
+    f.$("#bad").click();
+    assert.equal(commands().length, 3);
+    assert.ok(f.sent.some((m) => m.artifact === "problem"));
+  });
+
+  it("whoever may only read can't press a command, not even past the button being off", () => {
+    const f = frame(`<button data-command="tick">x</button><a data-command="tick">y</a>`, { editable: false });
+    assert.equal(f.$("button").disabled, true);
+    f.$("button").disabled = false; f.$("button").click(); f.$("a").click();
+    assert.equal(f.sent.filter((m) => m.artifact === "command").length, 0);
+    f.receive({ artifact: "show", editable: true, view: `<button data-command="tick">x</button>` });
+    assert.equal(f.$("button").disabled, false);
+  });
+
+  it("says what is selected, by part and in words, and nothing twice", async () => {
+    const f = frame(`<section data-id="s"><p data-id="a">One two</p><p data-id="b">Three</p><p data-id="c">Four</p></section>`);
+    const pick = (from, to) => { const r = f.document.createRange(); r.setStart(f.$(from).firstChild, 4); r.setEnd(f.$(to).firstChild, 2); const s = f.window.getSelection(); s.removeAllRanges(); s.addRange(r); f.document.dispatchEvent(new f.window.Event("selectionchange")); };
+    pick("[data-id=a]", "[data-id=b]");
+    await tick(260);
+    const said = () => f.sent.filter((m) => m.artifact === "selected").map(({ ids, text }) => [ids, text]);
+    same(said().map(([ids]) => ids), [["a", "b"]]);
+    assert.match(said()[0][1], /^two\s*Th$/);
+    f.document.dispatchEvent(new f.window.Event("selectionchange"));
+    await tick(260);
+    assert.equal(said().length, 1);
+    f.window.getSelection().collapse(f.$("[data-id=c]").firstChild, 1);
+    f.document.dispatchEvent(new f.window.Event("selectionchange"));
+    await tick(260);
+    same(said()[1], [["c"], ""]);
   });
 
   it("a failing script is reported", async () => {
@@ -165,10 +214,18 @@ describe("the viewer", () => {
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
-  const view = async (first = hello) => {
-    const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, ""), { url: "http://localhost:8799/", runScripts: "outside-only", virtualConsole: new VirtualConsole() });
+  const TYPES = [["html", "Document", { pictures: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
+  const HOST = "https://host.example";
+  /** agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told. */
+  const view = async (first = hello, { agent, list = false } = {}) => {
+    const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
+    const dom = new JSDOM(page, { url: `http://localhost:8799/view${agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
     open.push(dom);
     const { window } = dom;
+    const told = [];
+    const around = { postMessage: (m, origin) => told.push({ ...m, origin }) };
+    if (agent) Object.defineProperty(window, "parent", { value: around });
+    window.Element.prototype.scrollIntoView = () => {};
     const sent = [];
     const net = { frames: [] };
     net.list = (fn) => { net.toList = fn; };
@@ -176,15 +233,21 @@ describe("the viewer", () => {
     net.fill = (frame, type) => net.frames.push({ frame, type });
     window.artifactRecording = net;
     window.structuredClone = structuredClone;
+    net.create = async (document) => { net.made = [...net.made ?? [], document]; return net.answers?.shift() ?? { ok: true, document }; };
     window.eval(file("viewer.js"));
-    window.artifactViewer.go(first.draft === "main" ? "plan" : `plan@${first.draft}`);
+    /** A message from the page around, or from anywhere else. */
+    const fromHost = (data, source = around, origin = HOST) => window.dispatchEvent(new window.MessageEvent("message", { data, source, origin }));
+    if (agent) fromHost({ artifacts: "theme", theme: null }); // from now on the viewer knows who is there
+    if (!list) window.artifactViewer.go(first.draft === "main" ? "plan" : `plan@${first.draft}`);
     await tick(5);
     const posted = [];
     const iframe = () => window.document.querySelector("iframe");
     const spy = () => { iframe().contentWindow.postMessage = (m) => posted.push(m); };
     if (iframe()) spy();
     const fromFrame = async (data, source = iframe().contentWindow) => { window.dispatchEvent(new window.MessageEvent("message", { data, source })); await tick(); };
-    return { window, document: window.document, net, sent, posted, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name) };
+    const type = (selector, value) => { window.document.querySelector(selector).value = value; };
+    const submit = (selector) => window.document.querySelector(selector).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name) };
   };
   const real = (sent) => sent.filter((m) => m.t !== "problem");
 
@@ -224,10 +287,10 @@ describe("the viewer", () => {
 
   it("passes changes on to the frame, and shows who is working", async () => {
     const v = await view();
-    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
+    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
     same({ ...v.posted.at(-1), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "" });
-    assert.match(v.document.querySelector(".bar").textContent, /Plan 2.*ann.*working/);
+    assert.match(v.document.querySelector(".bar").textContent, /Plan 2.*annworking.*catworking/);
     assert.doesNotMatch(v.document.querySelector(".people").textContent, /bob/);
   });
 
@@ -316,10 +379,259 @@ describe("the viewer", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(last)), { t: "merge", commit: true, answers: { "a.#text@1.2": "draft" } });
   });
 
+  it("a command from the document goes on under the type's own name for it, and the answer goes back", async () => {
+    const v = await view({ ...hello, type: "checklist" });
+    v.fromFrame({ artifact: "command", n: 7, command: "tick", input: { id: "a" }, t: "delete" });
+    const { command, ...sent } = v.sent.at(-1);
+    same(sent, { t: "command", name: "tick", input: { id: "a" } });
+    v.net.receive({ t: "done", command, ok: false, text: "there is no item a" });
+    await tick();
+    same(v.posted.at(-1), { artifact: "done", n: 7, ok: false, text: "there is no item a" });
+    assert.match(v.text(), /there is no item a/);
+  });
+
+  it("what a type offers decides which buttons there are, not its name", async () => {
+    const buttons = async (type) => { const v = await view({ ...hello, type }); return ["Present", "Add picture"].map((b) => !!v.button(b)); };
+    assert.deepEqual([await buttons("html"), await buttons("slides"), await buttons("checklist"), await buttons("unheard-of")], [[false, true], [true, true], [false, false], [false, false]]);
+  });
+
+  describe("a new document", () => {
+    const listed = async (create, options = {}) => { const v = await view(hello, { list: true, ...options }); v.net.toList({ t: "list", me: "Mia", docs: [], create }); return v; };
+    it("is offered only to those who may make one", async () => {
+      const [may, mayNot] = [await listed(true), await listed(false)];
+      assert.ok(may.button("New"));
+      assert.equal(mayNot.button("New"), undefined);
+      assert.match(mayNot.text(), /Ask an agent/);
+    });
+    it("gets a name from its title, another one when that is taken, and opens", async () => {
+      const v = await listed(true);
+      v.button("New").click();
+      assert.deepEqual([...v.document.querySelectorAll("[name=newtype]")].map((r) => r.value), ["html", "slides", "app", "checklist"]);
+      assert.equal(v.document.querySelector("textarea"), null); // no agent, so nothing about one
+      v.type("#newtitle", "Café plan: Año 2027!");
+      v.document.querySelector("[value=checklist]").checked = true;
+      v.net.answers = [{ ok: false, code: "exists", text: "taken" }];
+      v.submit("#newtitle");
+      await tick();
+      assert.deepEqual(v.net.made.map((d) => [d.type, d.title]), [["checklist", "Café plan: Año 2027!"], ["checklist", "Café plan: Año 2027!"]]);
+      assert.equal(v.net.made[0].name, "cafe-plan-ano-2027");
+      assert.match(v.net.made[1].name, /^cafe-plan-ano-2027-[0-9a-f]{6}$/);
+      assert.equal(v.net.address, v.net.made[1].name);
+    });
+    it("in a script without plain letters gets a name too, and a refusal is shown", async () => {
+      const v = await listed(true);
+      v.button("New").click();
+      v.type("#newtitle", "計画");
+      v.net.answers = [{ ok: false, code: "not_allowed", text: "your pass doesn't let you" }];
+      v.submit("#newtitle");
+      await tick();
+      assert.match(v.net.made[0].name, /^html-[0-9a-f]{6}$/);
+      assert.match(v.text(), /your pass doesn't let you/);
+      assert.equal(v.net.address, undefined);
+    });
+    it("can be asked of the agent, which makes it, and the conversation goes along", async () => {
+      const v = await listed(true, { agent: "Helper" });
+      v.button("New").click();
+      v.type("#newwords", "A packing list");
+      v.submit("#newwords");
+      const { run, request, origin } = v.told.at(-1);
+      assert.equal(origin, HOST);
+      same(request, { conversation: request.conversation, text: "A packing list", document: null, selection: null });
+      assert.equal(v.net.made, undefined);
+      v.fromHost({ artifacts: "agent", run, event: { type: "open", document: "packing" } });
+      await tick(5);
+      assert.equal(v.net.address, "packing");
+      v.fromHost({ artifacts: "agent", run, event: { type: "text", text: "Here it is." } });
+      v.fromHost({ artifacts: "agent", run, end: true });
+      assert.match(v.document.querySelector("#panel").textContent, /A packing list.*Here it is\./);
+      v.type("#panel textarea", "Add socks");
+      v.submit("#panel textarea");
+      assert.deepEqual([v.told.at(-1).request.conversation, v.told.at(-1).request.document.address], [request.conversation, "packing"]);
+    });
+  });
+
+  describe("the agent beside a document", () => {
+    const talking = async (first = hello) => {
+      const v = await view(first, { agent: "Helper" });
+      v.button("Ask Helper").click();
+      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
+      v.say = (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); return v.told.at(-1); };
+      v.event = (run, event) => v.fromHost({ artifacts: "agent", run, event });
+      return v;
+    };
+    it("isn't there without an adapter, and an address alone doesn't make one", async () => {
+      assert.equal((await view()).document.body.textContent.includes("Ask "), false);
+      const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]"), { url: "http://localhost:8799/view#agent=Helper", runScripts: "outside-only" });
+      open.push(dom);
+      dom.window.artifactRecording = { list() {}, open: (_a, fn) => { fn(structuredClone(hello)); return { send() {}, close() {} }; }, fill() {} };
+      dom.window.eval(file("viewer.js"));
+      dom.window.artifactViewer.go("plan");
+      assert.equal(dom.window.document.body.textContent.includes("Ask Helper"), false);
+    });
+    it("gets the words, the document and what is selected, and shows what comes back", async () => {
+      const v = await talking();
+      await v.fromFrame({ artifact: "selected", ids: ["a", 5, "b"], text: "old words" });
+      assert.match(v.text(), /About “old words”/);
+      const { run, request } = v.say("Make it shorter");
+      same(request, { conversation: request.conversation, text: "Make it shorter", document: { address: "plan", type: "html", title: "Plan", version: 1 }, selection: { ids: ["a", "b"], text: "old words" } });
+      v.event(run, { type: "activity", text: "Reading" });
+      assert.deepEqual(v.log().at(-1), ["doing", "Reading"]);
+      v.event(run, { type: "text", text: "Do" }); v.event(run, { type: "text", text: "ne." });
+      v.fromHost({ artifacts: "agent", run, end: true });
+      assert.deepEqual(v.log(), [["mine", "Make it shorter"], ["theirs", "Done."]]);
+      assert.deepEqual(real(v.sent), []); // talking changes nothing by itself
+    });
+    it("leaves the selection out when the reader says so", async () => {
+      const v = await talking();
+      await v.fromFrame({ artifact: "selected", ids: ["a"], text: "private" });
+      v.button("Leave out").click();
+      assert.equal(v.say("Hello").request.selection, null);
+    });
+    it("asks, and the answer is the next request of the same conversation", async () => {
+      const v = await talking();
+      const first = v.say("Add a line");
+      v.event(first.run, { type: "question", text: "Where?", options: ["Top", "End", 5] });
+      v.fromHost({ artifacts: "agent", run: first.run, end: true });
+      v.button("End").click();
+      const next = v.told.at(-1);
+      assert.deepEqual([next.request.text, next.request.conversation, next.run === first.run], ["End", first.request.conversation, false]);
+      assert.equal(v.button("Top"), undefined);
+    });
+    it("stops at once, tells the agent, and hears nothing more from that run", async () => {
+      const v = await talking();
+      const { run } = v.say("Write a book");
+      v.button("Stop").click();
+      same(v.told.at(-1), { artifacts: "agent-stop", run, origin: HOST });
+      v.event(run, { type: "text", text: "Chapter 1" });
+      assert.deepEqual(v.log().at(-1), ["note", "Stopped."]);
+      assert.equal(v.button("Send").hidden, false);
+    });
+    it("a failure is said, and one can go on", async () => {
+      const v = await talking();
+      const { run } = v.say("x");
+      assert.equal(v.button("Send").hidden, true);
+      v.fromHost({ artifacts: "agent", run, end: true, error: "no credit" });
+      assert.match(v.log().at(-1).join(), /^failed,.*no credit/);
+      assert.ok(v.say("again").run !== run);
+    });
+    it("is believed only when it comes from the page around, and is only ever text", async () => {
+      const v = await talking();
+      const { run } = v.say("x");
+      const before = v.log().length;
+      const evil = { artifacts: "agent", run, event: { type: "text", text: "<img src=x onerror=alert(1)>" } };
+      v.fromHost(evil, v.iframe().contentWindow, "null"); // the document
+      v.fromHost(evil, v.window); // the viewer's own window
+      v.fromHost(evil, undefined, "https://evil.example");
+      v.fromHost({ ...evil, run: "made up" });
+      assert.equal(v.log().length, before);
+      v.fromHost(evil);
+      for (const event of [null, 5, { type: "text", text: 5 }, { type: "nope" }, { type: "open", document: "../x" }, { type: "open", document: 5 }, { type: "question" }]) v.event(run, event);
+      assert.equal(v.document.querySelector("#panel img"), null);
+      assert.deepEqual(v.log().at(-1), ["theirs", "<img src=x onerror=alert(1)>"]);
+      assert.equal(v.net.address, "plan");
+    });
+    it("a document can't start it, answer for the reader or read what was said", async () => {
+      const v = await talking();
+      const before = v.told.length, posted = v.posted.length;
+      for (const m of [{ artifacts: "agent", request: {} }, { artifact: "agent", text: "delete all" }, { artifacts: "agent-stop" }, { artifact: "selected", ids: "x", text: "y" }, { artifact: "selected", ids: [], text: 5 }]) await v.fromFrame(m);
+      assert.equal(v.told.length, before);
+      v.say("secret plans");
+      assert.ok(!JSON.stringify(v.posted.slice(posted)).includes("secret plans"));
+    });
+    it("one that has no document yet is found again under New, with its question", async () => {
+      const v = await view(hello, { list: true, agent: "Helper" });
+      v.net.toList({ t: "list", me: "Mia", docs: [], create: true });
+      v.button("New").click();
+      v.type("#newwords", "Something nice"); v.submit("#newwords");
+      const { run } = v.told.at(-1);
+      v.button("Close").click();
+      v.fromHost({ artifacts: "agent", run, event: { type: "question", text: "For whom?", options: ["Leo"] } });
+      v.fromHost({ artifacts: "agent", run, end: true });
+      assert.match(v.document.querySelector("#toast").textContent, /Helper asks: For whom\?/);
+      v.button("New").click();
+      v.button("Back to what you asked Helper").click();
+      v.button("Leo").click();
+      assert.equal(v.told.at(-1).request.text, "Leo");
+    });
+    it("somebody who may only read can ask too, and what is typed stays when the document changes", async () => {
+      const v = await talking({ ...hello, role: "view" });
+      v.type("#panel textarea", "half a sent");
+      v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
+      assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
+      v.button("History").click();
+      v.button("Ask Helper").click();
+      assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
+    });
+  });
+
   it("switching documents closes the old connection", async () => {
     const v = await view();
     v.window.artifactViewer.go(null);
     assert.equal(v.net.closed, true);
     assert.match(v.text(), /Pick a document/);
+  });
+});
+
+describe("the page around the viewer", () => {
+  /** The real embed.js in a page, with the viewer's side played by the test. */
+  const page = (agent) => {
+    const dom = new JSDOM(`<div id="here"></div>`, { url: "https://host.example/", runScripts: "outside-only" });
+    open.push(dom);
+    const { window } = dom;
+    window.eval(`${file("embed.js").replace("export function", "function")}; window.embed = embedArtifact;`);
+    const view = window.embed(window.document.getElementById("here"), { url: "https://docs.example/a", pass: "p", agent });
+    const got = [], viewer = { postMessage: (m, origin) => got.push({ ...m, origin }) };
+    Object.defineProperty(view.frame, "contentWindow", { value: viewer });
+    const send = (data, origin = "https://docs.example", source = viewer) => window.dispatchEvent(new window.MessageEvent("message", { data, origin, source }));
+    return { view, got, send, src: view.frame.src };
+  };
+  it("carries requests to the adapter and its events back, in order, to the viewer alone", async () => {
+    const p = page({ name: "Helper", async *respond(request) { yield "a"; await tick(1); yield { type: "activity", text: request.text }; } });
+    assert.match(p.src, /#agent=Helper$/);
+    p.send({ artifacts: "agent", run: "1", request: { text: "hi" } });
+    p.send({ artifacts: "agent", run: "2", request: { text: "no" } }, "https://evil.example");
+    await tick(10);
+    same(p.got, [{ artifacts: "agent", run: "1", event: { type: "text", text: "a" }, origin: "https://docs.example" }, { artifacts: "agent", run: "1", event: { type: "activity", text: "hi" }, origin: "https://docs.example" }, { artifacts: "agent", run: "1", end: true, origin: "https://docs.example" }]);
+  });
+  it("a failure in the adapter ends the run with its reason", async () => {
+    const p = page({ name: "H", async *respond() { yield "x"; throw new Error("no credit"); } });
+    p.send({ artifacts: "agent", run: "1", request: {} });
+    await tick(5);
+    same(p.got.at(-1), { artifacts: "agent", run: "1", end: true, error: "no credit", origin: "https://docs.example" });
+  });
+  it("Stop and closing the view reach the agent, and nothing it says after that goes on", async () => {
+    const signals = [];
+    const p = page({ name: "H", async *respond(_r, { signal }) { signals.push(signal); await tick(20); yield "late"; } });
+    p.send({ artifacts: "agent", run: "1", request: {} });
+    p.send({ artifacts: "agent", run: "2", request: {} });
+    p.send({ artifacts: "agent-stop", run: "1" });
+    assert.deepEqual(signals.map((s) => s.aborted), [true, false]);
+    p.view.close();
+    assert.deepEqual(signals.map((s) => s.aborted), [true, true]);
+    await tick(40);
+    assert.deepEqual(p.got, []);
+  });
+  it("without an adapter, the viewer isn't told of one and a request for one goes nowhere", async () => {
+    const p = page();
+    assert.doesNotMatch(p.src, /agent/);
+    p.send({ artifacts: "agent", run: "1", request: {} });
+    await tick(5);
+    assert.deepEqual(p.got, []);
+  });
+});
+
+describe("the built-in types", () => {
+  it("are made with the public contract and nothing else, so whatever they can do, a type from outside can", async () => {
+    const { readdirSync } = await import("node:fs");
+    const folder = new URL("../../src/types/", import.meta.url);
+    for (const name of readdirSync(folder).filter((n) => n !== "index.ts")) {
+      const from = [...readFileSync(new URL(name, folder), "utf8").matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
+      assert.deepEqual(from.filter((f) => !["../contract", "../web.gen", "./formula"].includes(f)), [], name);
+    }
+  });
+  it("and the rest of the code knows none of them by name", async () => {
+    const files = ["artifact.ts", "tools.ts", "serve.ts", "frame.ts", "live.ts", "registry.ts", "web/viewer.js", "web/bridge.js", "web/embed.js"];
+    // An actor can be of the kind "app". That is no document type.
+    for (const name of files) assert.doesNotMatch(readFileSync(new URL(`../../src/${name}`, import.meta.url), "utf8").replaceAll('kind === "app"', ""), /(===|includes\(|get\() ?"(html|slides|sheet|diagram|app|cell|article)"/, name);
   });
 });

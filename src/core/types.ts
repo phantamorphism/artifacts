@@ -20,6 +20,10 @@ export interface Doc {
   nodes: Map<string, Node>;
 }
 
+/** The same, for reading. What a document type gets: it changes a document only through an Edit. */
+export interface NodeView { readonly id: string; readonly parent: string | null; readonly children: readonly string[]; readonly kind: string; readonly props: Readonly<Props>; readonly version: number; readonly created: number }
+export interface DocView { readonly root: string; readonly nodes: ReadonlyMap<string, NodeView> }
+
 export interface Place { parent: string | null; after: string | null }
 export interface Content { kind: string; props: Props }
 
@@ -61,13 +65,20 @@ export type ErrorCode =
   | "not_found" | "ambiguous" | "no_change" // the old_string
   | "broken_text" | "schema" // the resulting document
   | "stale" | "not_read" // what the agent had read
+  | "no_such_type" | "type_failed" // the contract behind the document
   | "exists" | "no_such_artifact" | "no_such_node" | "bad_input" | "command_reused" | "wrong_tool"
   | "conflicts" | "closed" // drafts
   | "not_allowed" | "too_big";
 
-/** A refused call. Nothing has been written when this is thrown. */
+const REFUSED: unique symbol = Symbol.for("artifacts.EditError") as never;
+/**
+ * A refused call. Nothing has been written when this is thrown.
+ * A type from another package brings its own copy of this class, so instanceof goes by the mark and not by the class.
+ */
 export class EditError extends Error {
+  readonly [REFUSED] = true;
   constructor(readonly code: ErrorCode, message: string, readonly nodes: string[] = []) { super(message); }
+  static [Symbol.hasInstance](e: unknown): e is EditError { return typeof e === "object" && e !== null && REFUSED in e; }
 }
 
 export interface ToolResult { ok: boolean; code: "ok" | "replayed" | ErrorCode; text: string; note: string | null }

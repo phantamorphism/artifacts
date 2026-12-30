@@ -1,7 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { signPass } from "../src/pass";
-import { TYPES } from "../src/types";
+import { builtIn } from "../src/registry";
 import { fresh, until } from "./helpers";
 
 const base = "http://localhost:8799";
@@ -10,7 +10,7 @@ const policyOf = (r: Response) => Object.fromEntries(r.headers.get("content-secu
 const pass = (claims: object = {}, seconds = 600) => signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "mia", kind: "person", ...claims } as any, seconds);
 
 describe("the frame around a document", () => {
-  it.each(Object.keys(TYPES))("%s: an origin of its own, and nothing it may load or send but this server's pictures", async (type) => {
+  it.each(builtIn.names)("%s: an origin of its own, and nothing it may load or send but this server's pictures", async (type) => {
     const response = await get(`/frame/${type}`);
     const policy = policyOf(response);
     expect(policy).toMatchObject({ "default-src": "'none'", "form-action": "'none'", "base-uri": "'none'", "img-src": `data: ${base}/files/`, "webrtc": "'block'" });
@@ -114,7 +114,7 @@ describe("MCP", () => {
 
   it("each type can be made, filled and read through tools alone", async () => {
     const a = await connect("maker");
-    for (const type of Object.keys(TYPES)) {
+    for (const type of builtIn.names) {
       const artifact = `made-${type}`;
       expect((await a.call("artifact_guide", { type })).content[0]!.text).toContain("## ");
       expect((await a.call("artifact_create", { artifact, type, title: `My ${type}` })).isError).toBe(false);
@@ -124,7 +124,7 @@ describe("MCP", () => {
     expect((await a.call("artifact_diagram_edit", { artifact: "made-sheet", add: [] })).content[0]!.text).toContain("this is a sheet");
     // A new document is in the list as soon as it exists.
     const list = (await a.call("artifact_list", {})).content[0]!.text;
-    for (const type of Object.keys(TYPES)) expect(list).toContain(`made-${type} (${type}): "My ${type}"`);
+    for (const type of builtIn.names) expect(list).toContain(`made-${type} (${type}): "My ${type}"`);
     expect((await a.call("artifact_list", { search: "my she" })).content[0]!.text.split("\n")).toHaveLength(1);
   });
 
