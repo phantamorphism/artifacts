@@ -17,6 +17,9 @@
     "wrangler": "^4.177.0",
     "zod": "^4.6.7"
   },
+  "overrides": {
+    "ws": "^8.23.4"
+  },
   "description": "Documents that agents and people edit together. Runs on workerd and on Cloudflare Workers.",
   "files": [
     "dist",
