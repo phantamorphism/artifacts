@@ -391,6 +391,6 @@ describe("who may talk to it", () => {
     scripted([turn([{ tool: "artifact_read", input: { artifact: "plan" } }, { tool: "artifact_edit", input: { artifact: "plan", old_string: "May", new_string: "June" } }]), turn([{ text: "ok" }])]);
     await (await ask({ space: "chat-undo" })).text();
     vi.restoreAllMocks();
-    expect((await artifacts.changes("plan")).at(-1)).toMatchObject({ kind: "agent", for: "Mia", name: expect.stringMatching(/^Claude /) });
+    expect((await artifacts.changes("plan")).at(-1)).toMatchObject({ kind: "agent", for: "Mia", name: "Claude" });
   });
 });

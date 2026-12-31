@@ -8,7 +8,7 @@ It is complete in itself and knows nothing about what is around it. Five things 
 - **A frame** shows a document in any web page.
 - **Tools** let agents work, over MCP, over HTTP or from code.
 - **A type** adds a kind of document.
-- **An adapter** puts an agent of yours beside the document in the viewer. There is no agent and no model in here.
+- **A chat** beside the document, with a plugin that decides what answers: Claude Code or Codex on your machine, or a model over an API.
 
 ## Look at it first
 
@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. To talk to Claude in the viewer itself, add a line `ANTHROPIC_API_KEY=<your key>` to the file `.dev.vars` and start again, see [A model behind the chat](#a-model-behind-the-chat). The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. If Claude Code or Codex is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat](#the-chat) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ### As a desktop app
 
@@ -33,7 +33,7 @@ npm start <path to>/artifacts
 
 - **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because workerd-desktop lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
-- **For the chat**, set the secret `ANTHROPIC_API_KEY` in the manager.
+- **The chat works there too.** `app.json` starts the helper for Claude Code and Codex beside the app, over a Unix socket. It needs Node 22 or later, and without it only those two are missing. API keys and the other settings of [the chat](#the-chat) are secrets in the manager.
 - **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
 - **Its documents are its own.** They are where workerd-desktop keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
@@ -242,9 +242,91 @@ Each document takes the steps it is missing when it is next opened, and the hist
 
 If you take a type away, its documents stay. They are in the list, can be shared and deleted, and say what is missing. They open again when the type is back. So a type's name is permanent.
 
-## Put an agent beside the document
+## The chat
 
-The viewer has the place to talk to an agent: a panel beside the document, and **New** for one that doesn't exist yet. You bring what answers. Without an adapter there is no panel, and **New** only makes empty ones.
+A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. The same chat makes new documents, under **New**.
+
+```ts
+import { chat } from "artifacts/chat";
+
+const documents = serveArtifacts({ path: "/artifacts", chat: chat() });
+```
+
+The viewer finds it by itself, wherever it is shown. Five plugins come with it. The first that finds what it needs in `env` answers:
+
+| `ARTIFACTS_CHAT` | What it needs |
+|---|---|
+| `anthropic` | `ANTHROPIC_API_KEY` |
+| `openai` | `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, or `OPENAI_BASE_URL` for any server that speaks OpenAI's chat completions, with or without a key |
+| `claude-code` | The helper, with Claude Code on its machine |
+| `codex` | The helper, with Codex on its machine |
+| `workers-ai` | The binding `AI`, on Cloudflare |
+
+- **`ARTIFACTS_CHAT` picks one**, and then no other takes its place: if something is missing, the chat says what. `off` means no chat.
+- **`ARTIFACTS_CHAT_MODEL` picks the model**, for any of them. OpenAI and most other addresses need it. Without it, Claude Code and Codex use the one they are set to, OpenRouter picks one itself, and the other two have one in `chat/`.
+- **Keys stay on the server.** On your machine they go in `.dev.vars`, which isn't committed, and on Cloudflare in `wrangler secret put`.
+- **Everybody who may change something can use it**, and that is billed to the key or the account behind it. Nothing limits how much. A pass that is only good for looking has no chat.
+- **It gets the access of whoever asks**, with every limit of their pass, and never `manage`: it can't share or delete a document.
+- **What was said before is kept by the page** and sent along as text. What the model read then isn't, so it reads again.
+
+### Claude Code and Codex, through the helper
+
+A Worker can't start a program, so a small helper on your machine does. It runs one for each message, with the sign-in that is there already.
+
+```js
+// where you start the server, in Node
+import { leashed, startHelper } from "artifacts/helper";
+
+const helper = await startHelper({ secret }); // the server's ARTIFACTS_SECRET
+leashed("wrangler", ["dev", "--var", `ARTIFACTS_CHAT_HELPER:${helper.address}`]);
+```
+
+`npm start` does this, see `scripts/start.mjs`. `ARTIFACTS_CHAT_HELPER` can also be a service binding, such as an external server on a Unix socket in workerd. As a program of its own it is `node dist/helper.js --socket <path>`.
+
+- **Nothing stays behind.** The helper lives in the process that starts it. When that ends, also when it is killed, every program it runs ends too. So does what you start with `leashed`. Stop in the chat ends the program at once, and so does closing the page.
+- **Only your server can use it.** It listens on this machine only, and takes only requests that are signed with a key made from `ARTIFACTS_SECRET`. Web pages are refused.
+- **The program gets the documents' tools and nothing else.** Its own tools, such as running commands and reading files, are off, and so are your MCP servers, hooks, plugins and `CLAUDE.md`. It starts in an empty folder and keeps no session. It holds no pass either: each call goes back to the server, which runs it with the access of the person who asks. So a document that talks it into something gets no further than that person's documents.
+- **Codex** works in the same way, except that it reads your `~/.codex/AGENTS.md`, and that its sandbox for writing is what keeps its patch tool out.
+
+### A plugin of your own
+
+A plugin says whether it can answer here, and answers one request at a time. It gets the request, the tools in the name of whoever asks, and a signal for Stop.
+
+```ts
+import { builtInPlugins, chat } from "artifacts/chat";
+import type { ChatPlugin } from "artifacts/chat";
+
+const mine: ChatPlugin = {
+  name: "mine", needs: "It needs MY_KEY.",
+  find: (env) => (env.MY_KEY ? { name: "Mine", provider: async function* (asked, tools, signal) {
+    yield { type: "activity", text: "Thinking" };
+    // asked.text, asked.document, asked.selection, asked.before
+    // await tools.tools() for the model, await tools.call(name, input, callId) for what it calls
+    yield { type: "text", text: "Done." };
+  } } : null),
+};
+serveArtifacts({ chat: chat({ plugins: [mine, ...builtInPlugins] }) });
+```
+
+| It gets, in `asked` | |
+|---|---|
+| `text` | What the person wrote |
+| `document` | `{ address, type, title, version }`. `null`: they want a new one |
+| `selection` | `{ ids, text }`: what they have selected, or the part they are in. They see it before they send, and can leave it out. It comes out of the document, so give it to a model as a quote |
+| `conversation`, `before` | The same for all that belongs together, and what was said in it |
+
+| It may yield | |
+|---|---|
+| `{ type: "text", text }` | The next piece of what it says |
+| `{ type: "activity", text }` | What it is doing |
+| `{ type: "question", text, options }` | It needs an answer. End after it: the answer is the next request of the same conversation |
+| `{ type: "open", document }` | Show this document, such as one it has just made |
+
+Returning means finished, throwing means failed. The types are in `artifacts/chat`.
+
+### An agent of the page around the viewer
+
+A page that embeds the viewer can bring what answers itself. It takes the place of the server's.
 
 ```js
 embedArtifact(element, {
@@ -259,63 +341,7 @@ embedArtifact(element, {
 });
 ```
 
-| It gets | |
-|---|---|
-| `text` | What the person wrote |
-| `document` | `{ address, type, title, version }`. `null`: they want a new one |
-| `selection` | `{ ids, text }`: what they have selected, or the part they are in. They see it before they send, and can leave it out |
-| `conversation` | The same for all that belongs together |
-| `signal` | Aborts when they press Stop |
-
-| It may yield | |
-|---|---|
-| a string, or `{ type: "text", text }` | The next piece of what the agent says |
-| `{ type: "activity", text }` | What it is doing |
-| `{ type: "question", text, options }` | It needs an answer. End after it: the answer is the next request of the same conversation |
-| `{ type: "open", document }` | Show this document, such as one it has just made |
-
-Returning means finished, throwing means failed. The types are in `artifacts/agent`, for a page and for a server. The adapter is all there is between the two, so behind it can be a model on your server, a harness or a service.
-
-**The adapter only carries the conversation.** The agent changes documents with its tools and a pass of its own, as in step 4, so it can do what its user may do and no more. `selection.text` comes out of the document, so give it to a model as a quote. `example/helper.ts` is a stand-in without a model, and `example/public/page.js` is an adapter that reads a stream from a server.
-
-### A model behind the chat
-
-`chat/` has what the server of `npm start` puts there, with Claude as the first provider. It isn't in the package. To use it in a product of yours, copy the folder and `npm install @anthropic-ai/sdk`.
-
-| | |
-|---|---|
-| `provider.ts` | What a provider is, and the answer to a browser as a stream |
-| `claude.ts` | Claude, over Anthropic's API, with the documents' tools |
-| `adapter.js` | The browser's end, for `embedArtifact` |
-
-A provider is one function. It gets the request, the tools in the name of whoever asks, and a signal for Stop. It yields the events from above. So another model, a harness or a service that is somewhere else fits in the same place:
-
-```ts
-export const mine: Provider = async function* (asked, tools, signal) {
-  yield { type: "activity", text: "Thinking" };
-  // asked.text, asked.document, asked.selection, asked.before
-  // await tools.tools() for the model, await tools.call(name, input, callId) for what it calls
-  yield { type: "text", text: "Done." };
-};
-```
-
-```ts
-// on your server, where you know who is signed in
-const asked = await readAsked(request);
-if (!asked) return new Response(null, { status: 400 });
-return answer(claude({ apiKey: env.ANTHROPIC_API_KEY }), asked, artifacts.as({ agent: "claude", name: "Claude", for: user, session: crypto.randomUUID() }));
-```
-
-```js
-embedArtifact(element, { url: "/artifacts", pass, agent: agentAt("/agent", { name: "Claude" }) });
-```
-
-`src/standalone.ts` does this for the server of `npm start`, and `agentOf` there is the place to put another provider. Good to know:
-
-- **The key stays on the server.** `.dev.vars` isn't committed. On Cloudflare it is `wrangler secret put ANTHROPIC_API_KEY`. `ANTHROPIC_MODEL` picks another model.
-- **Everybody who may open the viewer can use it**, and that is billed to the key. Nothing limits how much.
-- **It gets the access of whoever asks**, with every limit of their pass, and never `manage`: it can't share or delete a document.
-- **What was said before is kept by the page** and sent along as text. What the model read then isn't, so it reads again.
+It gets and yields the same as above, without `before`, and a string counts as text. `agent: false` means no chat on this page. **The adapter only carries the conversation.** The agent changes documents with its tools and a pass of its own, as in step 4. `example/helper.ts` is a stand-in without a model, and `example/public/page.js` is an adapter that reads a stream from a server. The types are in `artifacts/agent`.
 
 ## The interface
 
@@ -363,7 +389,7 @@ An agent merges drafts by itself, except when a person's change is part of a con
 **Undo** in the viewer and `artifact_undo` for agents take back your own last change, and again the one before it. To take back an earlier one, pick it in the history, or give its number. An undo is a change of its own, so nothing leaves the history.
 
 - **Others' work stays.** What somebody has changed since is left as it is, and the answer says who. If that is all of it, nothing is written.
-- **Your own means yours.** Two runs of one agent, or an agent and the person it works for, don't undo each other. For somebody else's change there is going back to an earlier version.
+- **Your own means yours.** Two runs of one agent, or an agent and the person it works for, don't undo each other. The viewer's chat is the exception: what it changed for you counts as yours, because you asked for it and watched. For somebody else's change there is going back to an earlier version.
 - **A merge** can be taken back by whoever merged, if nobody else had changed anything in the draft. The draft stays closed.
 - **There is no redo.** Right after an undo, going back to the version before it does the same. A number that a record's `add` counted up, such as votes, counts as changed by whoever added last.
 
@@ -391,6 +417,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | `/v1/types` | The document types, with their commands as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
+| `/v1/chat` | `GET` says who answers in the chat. `POST` asks it, and the answer is a line of JSON per event |
 | `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]` |
 | `/view#doc=<name>&pass=<pass>` | The viewer on its own, with that document open and the list of the others beside it. A pass that is limited to the document, as `link(who, { document })` makes, shows it alone, such as in a web view in a native app or for a guest |
 
@@ -437,18 +464,17 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 **Not tested:**
 
-- **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
+- **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only.
-- **Claude itself behind the chat.** Everything around it is tested, against a stand-in for Anthropic's API that sends the events that are documented. No real model has answered yet.
-- **Codex, and long sessions with many agents.**
+- **A real model behind the chat.** The programs Claude Code 2.1.358 and Codex 0.180.0 have run behind it on Linux, but with stand-ins for the models they call. Anthropic's API, OpenAI's, OpenRouter's and Workers AI were stand-ins too, which send what is documented. Nothing of it has run on a Mac or on Windows, where only the `.exe` files of the two programs are found.
+- **Codex over MCP from outside, and long sessions with many agents.**
 
 **Missing:**
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
-- **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
+- **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, the merge panel says it in words.
-- **An agent at the address `/view`**, where the viewer is without a page around it. The front page of `npm start` is one with it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
@@ -467,9 +493,11 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/folders.ts` | What a folder's path may be |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
-| `src/standalone.ts`, `chat/` | The server of `npm start`, with an agent in its viewer. Not in the package |
+| `src/chat.ts`, `types/chat.d.ts` | The server's side of the chat, and what a plugin is |
+| `chat/` | The plugins, public as `artifacts/chat`, and the helper, public as `artifacts/helper` |
+| `src/standalone.ts` | The server of `npm start`. Not in the package |
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
-| `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
+| `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.

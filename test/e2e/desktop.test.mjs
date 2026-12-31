@@ -1,7 +1,7 @@
 // The desktop app's own part, src/desktop.ts: the pass for its window, its secret and the examples. workerd-desktop
 // isn't here, so nothing of its gate and its windows is tested, only that app.json fits the code and wrangler.jsonc.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { accessSync, constants, readFileSync } from "node:fs";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { start } from "./server.mjs";
@@ -51,6 +51,9 @@ describe("the desktop app", () => {
     assert.deepEqual(web.compatibilityFlags, cloudflare.compatibility_flags);
     for (const { name, class_name } of cloudflare.durable_objects.bindings) assert.deepEqual(web.bindings[name], { object: class_name });
     for (const { new_sqlite_classes } of cloudflare.migrations) for (const name of new_sqlite_classes) assert.ok(web.objects[name], name);
+    // The chat's helper is a file that is there and may be run, and the binding leads to it.
+    const { service } = web.bindings.ARTIFACTS_CHAT_HELPER;
+    accessSync(new URL(app.services[service].command[0], root), constants.X_OK);
     assert.equal(app.access, undefined); // only its own windows, because /start asks nobody who they are
   });
 });

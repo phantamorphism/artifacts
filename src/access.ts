@@ -56,7 +56,8 @@ export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
     actor: {
       // No part can hold a "/", so two different callers never get the same ID.
       id: agent ? `agent/${p.for?.id ?? ""}/${p.sub}/${session}` : `${p.kind === "system" ? "system" : "user"}/${p.sub}`,
-      name: (p.name || p.sub.slice(0, 60)) + (agent && session ? ` ${session.slice(0, 3)}` : ""),
+      // Two runs of one agent are told apart, except in the chat, where each message is one.
+      name: (p.name || p.sub.slice(0, 60)) + (agent && session && p.sub !== CHAT ? ` ${session.slice(0, 3)}` : ""),
       kind: agent ? "agent" : "person",
       ...(p.for && { for: p.for.name || p.for.id.slice(0, 60) }),
     },

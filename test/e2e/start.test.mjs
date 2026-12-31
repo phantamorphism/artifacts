@@ -40,7 +40,7 @@ describe("npm start", () => {
     await until(() => button("Send") && !button("Send").hidden, "its end");
     assert.match(panel(), /failed: /); // deleting is more than Mia may do, and more than the chat ever may
     const { name, for: whom } = (await artifacts.changes("plan")).at(-1);
-    assert.deepEqual([name.replace(/ \w+$/, ""), whom], ["Claude Code", "Mia"]);
+    assert.deepEqual([name, whom], ["Claude Code", "Mia"]);
     button("Undo").click(); // Mia's own button
     await until(() => /in May/.test(text()), "it to be taken back");
     say({ wait: true });

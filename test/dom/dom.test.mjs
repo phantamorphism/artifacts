@@ -1038,7 +1038,7 @@ describe("the viewer", () => {
       const v = await chatting();
       v.button("Chat").click();
       assert.match(v.log()[0].join(), /^note,Claude Code answers here\./);
-      v.net.reply = async function* () { yield { type: "activity", text: "Reading plan" }; yield { type: "text", text: "Do" }; yield { type: "text", text: "ne." }; };
+      v.net.reply = async function* () { yield { type: "activity", text: "Reading plan" }; yield { type: "text", text: "\n\n" }; yield { type: "text", text: "Do" }; yield { type: "text", text: "ne." }; };
       await v.say("Make it shorter");
       assert.deepEqual(v.log(), [["mine", "Make it shorter"], ["theirs", "Done."]]);
       v.net.reply = async function* () { yield { type: "question", text: "Which one?", options: ["This"] }; };

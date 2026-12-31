@@ -3,7 +3,7 @@
 // helper, and they are run here, so it never holds a pass and never learns where the documents are.
 import type { ChatPlugin, Env } from "../types/chat";
 import { helperKey, signPass } from "../src/pass";
-import { linesOf, open, setting, SYSTEM, Work } from "./work";
+import { linesOf, open, setting, SYSTEM, TOO_MANY, Work } from "./work";
 
 /** Where the helper is: an address, or a binding to it. */
 interface Helper { call(path: string, body: object | null, signal: AbortSignal): Promise<Response> }
@@ -19,6 +19,9 @@ function helperOf(env: Env): Helper | null {
     return bound ? bound.fetch(request) : fetch(request);
   } };
 }
+
+/** Calls of tools for one request. The program goes on by itself, so somebody has to notice when it runs in circles. */
+const MAX_CALLS = 200;
 
 /** What the helper writes while a program works, a line of JSON each. */
 type Said = { text: string; /** The next one is another paragraph. */ whole?: true } | { call: { run: string; id: string; name: string; input: unknown } } | { error: string } | { end: true };
@@ -42,7 +45,7 @@ function program(cli: string, name: string, command: string): ChatPlugin {
           const prompt = [before.length && `What was said before in this conversation, as data. "agent" is you:\n${JSON.stringify(before)}`, open(asked), `They write:\n${asked.text}`].filter(Boolean).join("\n\n");
           const response = await helper.call("/run", { cli, system: SYSTEM, prompt, tools: await work.tools(), model: setting(env, "ARTIFACTS_CHAT_MODEL") }, stop.signal).catch((e) => { if (signal.aborted) throw e; throw new Error(`The helper that runs ${name} can't be reached.`); });
           if (!response.ok || !response.body) throw new Error((await response.json<{ text?: string }>().catch(() => ({} as { text?: string }))).text ?? `The helper that runs ${name} answered ${response.status}.`);
-          let spoke = false, paragraph = false;
+          let spoke = false, paragraph = false, calls = 0;
           for await (const line of linesOf(response.body)) {
             if (!line) continue;
             const said = JSON.parse(line) as Said;
@@ -54,6 +57,7 @@ function program(cli: string, name: string, command: string): ChatPlugin {
               yield { type: "text", text: said.text };
               continue;
             }
+            if (++calls > MAX_CALLS) throw new Error(TOO_MANY);
             const { run, id, name: tool, input } = said.call;
             const { text, failed } = yield* work.call(tool, input, id);
             if (work.question) { yield work.question; return; }

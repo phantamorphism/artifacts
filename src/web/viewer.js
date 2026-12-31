@@ -919,7 +919,11 @@ class Talk {
     if (type === "text" && typeof text === "string") {
       this.quiet = false;
       this.answer += text;
-      if (!this.said) this.said = this.line("theirs", "");
+      if (!this.said) {
+        text = text.trimStart(); // a paragraph of its own already keeps its distance
+        if (!text) return;
+        this.said = this.line("theirs", "");
+      }
       this.said.append(text);
       if (this.doing) this.log.append(this.doing);
       this.down();
