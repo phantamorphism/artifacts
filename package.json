@@ -59,6 +59,7 @@
     }
   },
   "scripts": {
+    "prepare": "node scripts/web.mjs",
     "start": "node scripts/start.mjs",
     "build": "node scripts/build.mjs",
     "pack": "npm run build && npm pack",
