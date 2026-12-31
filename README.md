@@ -160,6 +160,7 @@ export class ArtifactIndex extends documents.ArtifactIndex {}
 
 - **A command comes down to a few operations** on a tree of nodes: insert, set, add, rename, move, remove. That is why your type has history, drafts, merging, live viewers and protection against stale edits without a line about them.
 - **Agents get each command as a tool**, `artifact_checklist_tick` here, and your guide from `artifact_guide`. They can also edit the markup and move parts, as in any type. If markup isn't a good way to read it, give the type a `read`, and then only its commands change it.
+- **A question that reading doesn't answer** goes into `queries`: `{ path: query({ description, input, run(doc, { from, to }) { … } }) }`. Agents get each as a tool too, marked as one that only reads, so somebody who may only view can ask. It returns text, or `{ text, read: ids }` with the nodes that it shows whole.
 - **People** type into elements with `data-edit` and press those with `data-command`. A press runs only commands with `inView`, with that person's access.
 - **`input` is JSON Schema**, and it is checked before your code runs. A keyword that isn't checked is refused when the server starts, and so is any other mistake in a contract.
 - **Your type is trusted, its documents are not.** It runs in your server like the rest of your code. What is in a document can come from anybody who may edit it, so escape it in `view`. The frame around it would still stop a script that gets through.
@@ -444,7 +445,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
 | `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
-| `/v1/types` | The document types, with their commands as JSON Schema |
+| `/v1/types` | The document types, with their commands and queries as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
 | `/v1/chat` | `GET` says who answers in the chat. `POST` asks it, and the answer is a line of JSON per event |

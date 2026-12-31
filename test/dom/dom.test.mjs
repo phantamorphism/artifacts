@@ -386,7 +386,7 @@ describe("the viewer", () => {
     const fromFrame = async (data, source = iframe().contentWindow) => { window.dispatchEvent(new window.MessageEvent("message", { data, source })); await tick(); };
     const type = (selector, value) => { window.document.querySelector(selector).value = value; };
     const submit = (selector) => window.document.querySelector(selector).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name) };
+    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name) };
   };
   const real = (sent) => sent.filter((m) => m.t !== "problem");
 
@@ -429,8 +429,8 @@ describe("the viewer", () => {
     v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "dan", kind: "agent", draft: "main", tool: "artifact_wait", at: Date.now(), done: true }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
     same({ ...v.posted.at(-1), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "" });
-    assert.match(v.document.querySelector(".bar").textContent, /Plan 2.*annworking.*catworking/);
-    assert.doesNotMatch(v.document.querySelector(".people").textContent, /bob|dan/);
+    assert.match(v.document.querySelector(".bar").textContent, /Plan 2/);
+    assert.deepEqual([...v.document.querySelectorAll(".face")].map((f) => f.getAttribute("aria-label")), ["ann, working", "cat, working"]);
   });
 
   it("puts patches together, and asks again when it has missed one", async () => {
@@ -506,6 +506,55 @@ describe("the viewer", () => {
     const before = v.sent.length;
     for (const m of [{ artifact: "undo" }, { t: "undo" }]) await v.fromFrame(m);
     assert.equal(v.sent.length, before);
+  });
+
+  describe("the bar", () => {
+    const names = (v, where) => [...v.document.querySelectorAll(`${where} > button`)].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    const press = (el, key) => el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    it("has what is done all the time as drawings with a name, and the rest in a menu, for each state of a document", async () => {
+      const chat = { name: "Claude Code" }, draft = { draft: "d", drafts: [{ name: "d", by: "ann", merged: null }] };
+      const bar = async (more, options = { chat }) => { const v = await view({ ...hello, ...more }, options); return [names(v, ".acts"), names(v, ".menu"), !!v.button("Merge…"), v.document.querySelector(".bar select")?.value ?? null]; };
+      assert.deepEqual(await bar({}), [["Undo", "History", "Chat", "More"], ["History", "Add picture", "New draft", "Move…", "Delete…"], false, null]);
+      assert.deepEqual(await bar({ type: "slides", ...draft }), [["Present", "Undo", "History", "Chat", "More"], ["Present", "History", "Add picture", "Delete…"], true, "d"]);
+      assert.deepEqual(await bar({ type: "board", ...draft }), [["What changed", "Undo", "History", "Chat", "More"], ["What changed", "History", "Delete…"], true, "d"]);
+      assert.deepEqual(await bar({ type: "board", ...draft, drafts: [{ name: "d", by: "ann", merged: 3 }], merged: 3 }), [["History", "Chat", "More"], ["History"], false, "d"]);
+      assert.deepEqual(await bar({ role: "view" }, {}), [["History", "More"], ["History"], false, null]);
+      const only = await view({ ...hello, role: "view" });
+      assert.ok(only.button("More").classList.contains("narrow")); // with room for the drawings there is nothing in it
+    });
+    it("every drawing says what it is, to whoever sees it and whoever doesn't", async () => {
+      const v = await view(hello, { chat: { name: "Claude Code" } });
+      for (const b of v.document.querySelectorAll(".glyph")) assert.ok(b.getAttribute("aria-label") && b.dataset.about.startsWith(b.getAttribute("aria-label")), b.outerHTML);
+      for (const b of v.document.querySelectorAll(".menu button")) assert.ok(b.textContent && b.querySelector("svg[aria-hidden=true]"));
+    });
+    it("shows the others who are here, agents first, and how many more there are", async () => {
+      const v = await view();
+      const at = Date.now(), here = (...list) => { v.net.receive({ t: "presence", now: at, present: list.map((p) => ({ kind: "person", draft: "main", at, ...p })) }); return [...v.document.querySelectorAll(".face")].map((f) => [f.textContent, f.getAttribute("aria-label")]); };
+      assert.deepEqual(here({ name: "Mia" }), []); // the reader
+      assert.deepEqual(here({ name: "Mia" }, { name: "leo" }, { name: "Claude", kind: "agent", for: "Mia", tool: "artifact_read" }), [["C", "Claude for Mia, reading"], ["L", "leo, looking"]]);
+      assert.deepEqual(here(...["a", "b", "c", "d", "e"].map((name) => ({ name }))).slice(2), [["C", "c, looking"], ["+2", "Also here: d, e"]]);
+    });
+    it("the menu works with the keyboard, stays open through news, and closes when somebody goes on elsewhere", async () => {
+      const v = await view(), more = v.button("More"), menu = v.document.querySelector(".menu"), at = () => v.document.activeElement.textContent;
+      const open = () => [!menu.hidden, more.getAttribute("aria-expanded") ?? more.ariaExpanded];
+      more.click();
+      assert.deepEqual([open(), at()], [[true, "true"], "History"]);
+      press(menu, "ArrowUp"); assert.equal(at(), "Delete…");
+      press(menu, "ArrowDown"); press(menu, "ArrowDown"); assert.equal(at(), "Add picture");
+      v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }] });
+      v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
+      assert.deepEqual([open()[0], at()], [true, "Add picture"]);
+      press(menu, "Escape"); assert.deepEqual([open(), v.document.activeElement], [[false, "false"], more]);
+      more.click(); v.window.dispatchEvent(new v.window.Event("blur")); assert.equal(open()[0], false); // a press in the document's frame
+      more.click(); v.document.body.dispatchEvent(new v.window.Event("pointerdown", { bubbles: true })); assert.equal(open()[0], false);
+      more.click(); [...menu.querySelectorAll("button")].find((b) => b.textContent === "Move…").click();
+      assert.deepEqual([open()[0], v.document.activeElement.id], [false, "place"]);
+    });
+    it("leaves the keyboard on the button that was pressed", async () => {
+      const v = await view(), history = v.button("History");
+      history.focus(); history.click();
+      assert.deepEqual([v.document.activeElement, history.isConnected, history.getAttribute("aria-pressed") ?? history.ariaPressed], [history, true, "true"]);
+    });
   });
 
   it("somebody who may only read sees no way to change anything", async () => {
@@ -929,7 +978,7 @@ describe("the viewer", () => {
       dom.window.artifactRecording = { list() {}, open: (_a, fn) => { fn(structuredClone(hello)); return { send() {}, close() {} }; }, fill() {} };
       dom.window.eval(file("viewer.js"));
       dom.window.artifactViewer.go("plan");
-      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.textContent === "Chat"), false);
+      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Chat"), false);
     });
     it("gets the words, the document and what is selected, and shows what comes back", async () => {
       const v = await talking();

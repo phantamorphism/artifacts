@@ -1,6 +1,6 @@
 // The types that one server knows. Made once, when the Worker starts, and used by the routes and by the documents alike.
 import { defineType, toolName, versionOf } from "./contract";
-import type { Command, DocType, Element } from "./contract";
+import type { Command, DocType, Element, Query } from "./contract";
 import { Edit } from "./core/ops";
 import { sum } from "./core/patch";
 import { EditError } from "./core/types";
@@ -20,11 +20,13 @@ export interface TypeInfo {
   /** Whether people can add a picture. */
   pictures: boolean;
   commands: { name: string; tool: string; description: string; input: object; inView: boolean }[];
+  queries: { name: string; tool: string; description: string; input: object }[];
 }
 
 export class Types {
   private readonly all = new Map<string, DocType>();
   private readonly tools = new Map<string, { type: DocType; name: string; command: Command }>();
+  private readonly asks = new Map<string, { type: DocType; name: string; query: Query }>();
 
   constructor(list: DocType[]) {
     if (!Array.isArray(list) || !list.length) throw new Error("types must be a list with at least one document type");
@@ -33,6 +35,7 @@ export class Types {
       if (this.all.has(type.name)) throw new Error(`Two document types are called "${type.name}".`);
       this.all.set(type.name, type);
       for (const [name, command] of Object.entries(type.commands ?? {})) this.tools.set(toolName(type, name), { type, name, command });
+      for (const [name, query] of Object.entries(type.queries ?? {})) this.asks.set(toolName(type, name), { type, name, query });
     }
   }
 
@@ -41,12 +44,16 @@ export class Types {
   get(name: string): DocType | null { return this.all.get(name) ?? null; }
   /** The command behind a tool's name. */
   command(tool: string) { return this.tools.get(tool) ?? null; }
+  /** The query behind a tool's name. */
+  query(tool: string) { return this.asks.get(tool) ?? null; }
+  get queries() { return [...this.asks].map(([tool, { type, name, query }]) => ({ tool, type, name, query })); }
   get commands() { return [...this.tools].map(([tool, { type, name, command }]) => ({ tool, type, name, command })); }
 
   readonly info = (): TypeInfo[] => this.list.map((type) => ({
     name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), version: versionOf(type), root: type.schema.root,
     markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: type.viewer?.compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
     commands: Object.entries(type.commands ?? {}).map(([name, { description, input, inView }]) => ({ name, tool: toolName(type, name), description, input, inView: inView === true })),
+    queries: Object.entries(type.queries ?? {}).map(([name, { description, input }]) => ({ name, tool: toolName(type, name), description, input })),
   }));
 }
 
@@ -73,6 +80,7 @@ function contained(type: DocType): DocType {
     ...type, ...own, ...(type.viewer && { viewer: { ...type.viewer, data: guard("the data for its viewer", type.viewer.data, type.viewer) } }), schema: { ...type.schema, elements: elements(type.schema.elements), ...(type.schema.inline && { inline: elements(type.schema.inline) }) },
     ...(type.upgrades && { upgrades: guards("the upgrade to version", type.upgrades) }),
     ...(type.commands && { commands: Object.fromEntries(Object.entries(type.commands).map(([name, command]) => [name, { ...command, run: guard(`the command ${name}`, command.run, command) }])) }),
+    ...(type.queries && { queries: Object.fromEntries(Object.entries(type.queries).map(([name, query]) => [name, { ...query, run: guard(`the query ${name}`, query.run, query) }])) }),
   };
 }
 

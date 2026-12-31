@@ -208,7 +208,7 @@ describe("the chat component in the viewer", () => {
     const browser = new Browser();
     const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(mia, { share: "manage", ...limits })}`);
     const viewer = () => page.window.document, box = () => viewer().querySelector("chat-box"), inside = (q) => [...box()?.shadowRoot.querySelectorAll(q) ?? []];
-    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name);
+    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
     await until(() => viewer()?.querySelector("#list h1"), "the list");
     return { browser, page, viewer, box, inside, button, press: (label) => inside("button").find((b) => b.getAttribute("aria-label") === label).click(),
       say(text) { const field = inside(".write textarea")[0]; field.value = text; field.dispatchEvent(new page.window.Event("input")); inside(".write")[0].dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true })); },
