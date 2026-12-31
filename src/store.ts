@@ -1,8 +1,11 @@
 // One artifact's storage: the current nodes of main and of every draft, and the log of all commands.
+import { callHash, ChainCheck, linkHash } from "./core/chain";
+import type { Link } from "./core/chain";
 import { apply, contentOf, emptyDoc } from "./core/ops";
 import { sum } from "./core/patch";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Content, Doc, Node, Op } from "./core/types";
+import { headBefore, links } from "./links";
 import { ARTIFACT_STEPS, isEmpty, takeSteps } from "./schema-steps";
 
 /** A deleted node. Kept so a block that is cut in one edit and pasted in the next gets its ID back. */
@@ -22,7 +25,7 @@ export interface Line {
 }
 
 /** A command without what can be large: for lists. */
-export type Brief = Omit<Command, "request" | "read" | "ops" | "draft" | "id">;
+export type Brief = Omit<Command, "request" | "read" | "ops" | "draft" | "id" | "parents" | "hash">;
 export interface Draft { name: string; forked: number; by: string; by_id: string; merged: number | null; deleted: number | null }
 export interface StoredImage { type: string; bytes: Uint8Array }
 
@@ -139,14 +142,22 @@ export class Store {
     this.sql.exec("UPDATE drafts SET merged = ? WHERE name = ?", this.seq, line.name);
   }
 
-  commit(line: Line, command: Omit<Command, "seq" | "ts" | "draft">): Command {
+  /** The hash of a line's last change. For a draft without any of its own, that of the change where it left main. */
+  head(draft: string): string | null { return headBefore(this.sql, draft); }
+
+  /** merged: the draft whose changes come in with this one. */
+  commit(line: Line, given: Omit<Command, "seq" | "ts" | "draft" | "parents" | "hash">, merged?: Line): Command {
     const seq = ++this.seq;
     this.lastTs = Math.max(this.lastTs, Date.now());
-    const full: Command = { ...command, seq, ts: this.lastTs, draft: line.name };
+    // Half a character, such as from a text that was cut, would be stored as something else than what is hashed.
+    const [id, who, name, person, summary] = [given.id, given.who, given.name, given.for, given.summary].map((t) => t?.toWellFormed() ?? null) as [string, string, string, string | null, string];
+    const command = { ...given, id, who, name, for: person, summary, seq, ts: this.lastTs, draft: line.name };
     const [request, read, ops] = [kept(command.request), JSON.stringify(command.read), JSON.stringify(command.ops)];
+    const parents = [this.head(line.name), merged && this.head(merged.name)].filter((hash) => typeof hash === "string");
+    const full: Command = { ...command, parents, hash: linkHash({ ...command, parents, call: callHash(request, read, command.detail) }) };
     if (bytes(request, read, ops, command.summary, command.detail) > ROW_MAX) throw new EditError("too_big", "this is too much for one change. Do it in smaller parts.");
-    this.sql.exec("INSERT INTO commands (seq, draft, id, who, name, acting_for, kind, ts, tool, request, read, ops, summary, detail) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      seq, line.name, command.id, command.who, command.name, command.for, command.kind, full.ts, command.tool, request, read, ops, command.summary, command.detail);
+    this.sql.exec("INSERT INTO commands (seq, draft, id, who, name, acting_for, kind, ts, tool, request, read, ops, summary, detail, parents, hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      seq, line.name, command.id, command.who, command.name, command.for, command.kind, full.ts, command.tool, request, read, ops, command.summary, command.detail, JSON.stringify(parents), full.hash);
 
     const before = line.doc;
     const next = apply(before, command.ops, seq);
@@ -179,7 +190,7 @@ export class Store {
 
   byId(id: string): Command | null {
     const row = this.sql.exec(`SELECT *, acting_for "for" FROM commands WHERE id = ?`, id).toArray()[0];
-    return row ? { ...row, request: JSON.parse(row.request as string), read: JSON.parse(row.read as string), ops: JSON.parse(row.ops as string) } as unknown as Command : null;
+    return row ? { ...row, request: JSON.parse(row.request as string), read: JSON.parse(row.read as string), ops: JSON.parse(row.ops as string), parents: JSON.parse(row.parents as string) } as unknown as Command : null;
   }
   /** Commands one at a time, because each can hold a large script twice. Without the call as it was made: see requests. */
   *each(draft: string, after = 0, upTo = Number.MAX_SAFE_INTEGER): Generator<Omit<Command, "request" | "read">> {
@@ -194,7 +205,15 @@ export class Store {
     for (const { seq } of this.recent(draft, most).reverse()) yield* this.each(draft, seq - 1, seq);
   }
   log(draft: string, after = 0, upTo?: number) { return [...this.each(draft, after, upTo)]; }
-  requests(draft: string, tool: string): unknown[] { return this.sql.exec<{ request: string }>("SELECT request FROM commands WHERE draft = ? AND tool = ? ORDER BY seq", draft, tool).toArray().map((r) => JSON.parse(r.request)); }
+  /** The changes of one draft, or of main and every draft that isn't deleted, with their hashes and what those are made of. One at a time. */
+  *links(after = 0, draft?: string): Generator<Link> {
+    if (draft !== undefined) { yield* links(this.sql, after, draft); return; }
+    const gone = new Set(this.deletedDrafts().map((d) => d.name));
+    for (const link of links(this.sql, after)) if (!gone.has(link.draft)) yield link;
+  }
+  /** The calls of one tool, without those that were taken back. */
+  requests(draft: string, tool: string): unknown[] { return this.sql.exec<{ request: string }>(`SELECT request FROM commands WHERE draft = ? AND tool = ? AND NOT EXISTS
+    (SELECT 1 FROM commands later WHERE later.draft = commands.draft AND json_extract(later.detail, '$.undone') = commands.seq) ORDER BY seq`, draft, tool).toArray().map((r) => JSON.parse(r.request)); }
   /** The last changes, or the last ones before a given one. In order. */
   recent(draft: string, count: number, before = Number.MAX_SAFE_INTEGER): Brief[] {
     return this.sql.exec(`SELECT ${COLUMNS} FROM commands WHERE draft = ? AND seq < ? ORDER BY seq DESC LIMIT ?`, draft, before, count).toArray().reverse() as unknown as Brief[];
@@ -217,6 +236,14 @@ export class Store {
     return { type: row.type, bytes };
   }
 
+  /** What somebody changed on a line, the last first, and which of those changes they have taken back. Without what was changed. */
+  by(who: string, draft: string): { seq: number; tool: string; undone: number | null }[] {
+    return this.sql.exec("SELECT seq, tool, json_extract(detail, '$.undone') undone FROM commands WHERE draft = ? AND who = ? ORDER BY seq DESC", draft, who).toArray() as never;
+  }
+  /** Whether anybody else has changed a draft. Bringing it up to a new version of its type doesn't count. */
+  others(draft: string, who: string): boolean { return this.sql.exec("SELECT 1 FROM commands WHERE draft = ? AND who != ? AND tool != 'artifact_upgrade' LIMIT 1", draft, who).toArray().length > 0; }
+  change(draft: string, seq: number): Brief | null { return this.recent(draft, 1, seq + 1).find((c) => c.seq === seq) ?? null; }
+
   /** A document as it was after a command, from the nearest snapshot and the log. */
   at(draft: string, seq: number): Doc {
     const near = this.sql.exec<{ seq: number; doc: string }>("SELECT seq, doc FROM snapshots WHERE draft = ? AND seq <= ? ORDER BY seq DESC LIMIT 1", draft, seq).toArray()[0];
@@ -225,8 +252,11 @@ export class Store {
     return this.replay(draft, start.doc, start.seq, seq);
   }
 
-  /** Rebuilds a line from the log alone and compares it with what is stored. */
+  /** Rebuilds a line from the log alone and compares it with what is stored, and every hash with what it stands for. */
   sound(draft: string): boolean {
+    const chain = new ChainCheck();
+    for (const link of this.links()) chain.add(link);
+    if (chain.problem) throw new Error(chain.problem);
     const line = this.line(draft);
     const base = line.forked ? this.replay(MAIN, emptyDoc(), 0, line.forked) : emptyDoc();
     const plain = (doc: Doc) => JSON.stringify([doc.root, [...doc.nodes.values()].sort((a, b) => (a.id < b.id ? -1 : 1))

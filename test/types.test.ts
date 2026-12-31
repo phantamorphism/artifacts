@@ -7,6 +7,7 @@ import { checklist } from "../example/checklist";
 import { artifactWith } from "../src/artifact";
 import { command, defineType, EditError, escape, only } from "../src/contract";
 import type { Doc, DocType, Edit } from "../src/contract";
+import { ChainCheck } from "../src/core/chain";
 import { readInput } from "../src/core/input";
 import type { Input } from "../src/core/input";
 import { applyLines, sum } from "../src/core/patch";
@@ -232,6 +233,22 @@ describe("a new version of a type", () => {
       expect(o.read(ann, "main")).toMatchObject({ ok: true });
     });
     quiet.mockRestore();
+  });
+
+  it("somebody can take back what they did before the step, and it comes back in its present shape", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => {
+      await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line><line>b</line></note>`);
+      const line = markup(o).split("\n").find((l: string) => l.includes(">b<"))!;
+      expect(o.edit(ann, "main", [{ old_string: line, new_string: "" }])).toMatchObject({ ok: true });
+    });
+    await on(doc, [two], (o) => {
+      expect(markup(o)).not.toContain(">b<");
+      expect(o.undo(ann, "main")).toMatchObject({ ok: true });
+      expect(markup(o)).toMatch(/<line [^>]*mark="low"[^>]*>b</);
+      expect(markup(o).match(/The end/g)).toHaveLength(1);
+      expect(o.sound("main")).toBe(true);
+    });
   });
 
   it("a deleted draft takes the steps when it comes back", async () => {
@@ -593,6 +610,33 @@ describe("a type's own viewer", () => {
       v.ask({ t: "compare", on: true }, awake);
       await new Promise((r) => setTimeout(r, 50));
       expect(JSON.stringify(v.got)).not.toContain("secret");
+    }));
+
+    it("stays right when somebody takes a change back, on either side, and so do the undo and the chain of hashes", () => on(fresh("both"), [both()], async (o) => {
+      const undo = (who: typeof ann, draft: string) => expect(o.undo(who, draft)).toMatchObject({ ok: true });
+      await start(o);
+      const v = await look(o);
+      v.ask({ t: "compare", on: true });
+      change(o, "one", "1", "d"); add(o, "four", "d");
+      o.read(ben, "main"); expect(o.edit(ben, "main", [{ old_string: ">three<", new_string: ">3<" }])).toMatchObject({ ok: true });
+      expect(await v.sees(4)).toEqual({ before: ["one", "two", "3"], data: ["1", "two", "3", "four"] });
+      undo(ann, "d");
+      expect(await v.sees(5)).toEqual({ before: ["one", "two", "3"], data: ["1", "two", "3"] });
+      undo(ben, "main");
+      expect(await v.sees(6)).toEqual({ before: ["one", "two", "three"], data: ["1", "two", "three"] });
+      undo(ann, "d");
+      expect(await v.sees(7)).toEqual({ before: ["one", "two", "three"], data: ["one", "two", "three"] });
+      expect(v.all("compared").at(-1).changes).toEqual({ set: 0, insert: 0, move: 0, delete: 0 });
+      expect(o.undo(ann, "d")).toMatchObject({ ok: false, code: "no_change" });
+      change(o, "two", "2", "d");
+      const { data } = (await v.sees(8))!;
+      expect(o.merge(ann, "d", true)).toMatchObject({ ok: true });
+      expect(text(o.version("main", o.store.seq).data)).toEqual(data);
+      undo(ann, "main"); // the merge
+      expect(text(o.version("main", o.store.seq).data)).toEqual(["one", "two", "three"]);
+      const chain = new ChainCheck();
+      for (const link of o.log(callerFor({ sub: "system", kind: "system" }), "main", 0, true)) chain.add(link);
+      expect([chain.problem, chain.changes, o.sound("main"), o.sound("d")]).toEqual([null, o.store.seq, true, true]);
     }));
 
     it("a viewer's data that fails for the result is said to whoever compares, and stops nobody's change", async () => {

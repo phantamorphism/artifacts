@@ -203,7 +203,7 @@ it("tables made by the proof of concept are brought up to date, with their histo
   const stub = env.ARTIFACTS.getByName("test/from-before");
   await runInDurableObject(stub, async (_o, state) => {
     const { sql } = state.storage;
-    sql.exec(ARTIFACT_STEPS[0]!);
+    sql.exec(ARTIFACT_STEPS[0] as string);
     for (const [k, v] of [["type", "html"], ["name", "from-before"]]) sql.exec("INSERT INTO meta VALUES (?, ?)", k, v);
     const ops = [{ op: "insert", id: "aaaaa", parent: null, after: null, kind: "article", props: {} }, { op: "insert", id: "bbbbb", parent: "aaaaa", after: null, kind: "h1", props: { "#text": "Old" } }];
     sql.exec("INSERT INTO commands VALUES (1, 'main', 'c1', 'ann', 'agent', 5, 'artifact_create', '{}', '{}', ?, 'Created.')", JSON.stringify(ops));

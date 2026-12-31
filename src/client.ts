@@ -6,6 +6,8 @@
 //   const pass = await artifacts.passFor({ id: "42", name: "Mia" });          // for her browser
 //   const claude = artifacts.as({ agent: "claude", for: { id: "42", name: "Mia" } });
 //   await claude.call("artifact_read", { artifact: "launch-plan" });      // as her agent
+import { ChainCheck } from "./core/chain";
+import type { Link } from "./core/chain";
 import { signPass } from "./pass";
 import type { Pass, Role } from "./pass";
 
@@ -70,6 +72,8 @@ export interface Limits {
 
 export interface Document {
   name: string; type: Type; title: string;
+  /** Where it stands in the list, such as "Clients/Acme". "" is the top level. */
+  folder: string;
   /** Names of open drafts. */
   drafts: string[];
   /** Milliseconds. */
@@ -80,6 +84,8 @@ export interface Document {
 export interface DocumentInfo extends Document {
   /** The number of the last change. */
   seq: number;
+  /** The hash of the last change to the main document. It stands for the whole history up to there: keep it somewhere else, and `verify` can tell later whether that history is still the same. */
+  head: string;
   /** Who it is shared with. Only for those who manage it. */
   access: { everyone: Role | null; members: Record<string, Role> } | null;
 }
@@ -91,6 +97,15 @@ export interface Content {
   html: string; css: string;
   /** The records of an app. */
   data: Record<string, Record<string, string | number | boolean | null>[]> | null;
+}
+/** One change. The hash is made of everything in it, see src/core/chain.ts. */
+export interface Change {
+  seq: number; draft: string; id: string; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[];
+  /** The change before it, by hash. A merge has two: the one before it, and the last one of the draft. */
+  parents: string[];
+  hash: string;
+  /** Stands for what is stored with a change and isn't shown: the call as it was made, and what its author had read. */
+  call: string;
 }
 export interface Result { ok: boolean; code: string; text: string; note: string | null }
 
@@ -106,21 +121,52 @@ export class Session {
   private kept: { pass: string; until: number } | null = null;
   constructor(protected readonly options: Options, private readonly makePass: (seconds: number) => Promise<string>, private readonly session?: string) {}
 
-  list = async (query: { search?: string; type?: Type; deleted?: boolean; limit?: number; before?: number } = {}): Promise<Document[]> =>
+  /** folder: only what is in it, "" for the top level. With nested, what is in the folders inside it too. */
+  list = async (query: { search?: string; type?: Type; folder?: string; nested?: boolean; deleted?: boolean; limit?: number; before?: number } = {}): Promise<Document[]> =>
     (await this.request("GET", `documents?${new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`)).documents;
   /** The name is permanent. Your own ID for it will do, in lower case with hyphens. */
-  create = async (document: { name: string; type: Type; title: string; content?: string; access?: AccessChange }): Promise<DocumentInfo> => (await this.request("POST", "documents", document)).document;
+  create = async (document: { name: string; type: Type; title: string; content?: string; access?: AccessChange; folder?: string }): Promise<DocumentInfo> => (await this.request("POST", "documents", document)).document;
   /** null when it doesn't exist, or not for this caller. */
   get = (name: string): Promise<DocumentInfo | null> => orNull(this.request("GET", path(name)).then((r) => r.document));
   /** "name@draft" reads a draft, `at` an earlier version. */
   content = (name: string, at?: number): Promise<Content | null> => orNull(this.request("GET", `${path(name)}/content${at === undefined ? "" : `?at=${at}`}`));
   share = async (name: string, access: AccessChange): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { access })).document;
+  /** Puts a document into a folder, "" for the top level. The folder need not exist. The name stays, so nothing that points to the document breaks. */
+  place = async (name: string, folder: string): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { folder })).document;
+  /** The folders that hold a document this caller may see, and how many each. One that holds only folders isn't listed by itself. */
+  folders = async (): Promise<{ path: string; documents: number }[]> => (await this.request("GET", "folders")).folders;
+  /** Moves or renames a folder with all that is in it. Documents that this caller may only read stay, and `why` says what kept them. */
+  moveFolder = async (from: string, to: string): Promise<{ moved: number; stayed: number; why: string | null }> => {
+    const all = { moved: 0, stayed: 0, why: null as string | null };
+    for (let after: string | null = ""; after !== null;) {
+      const part: { moved: number; stayed: number; why: string | null; next: string | null } = await this.request("POST", "folders/move", { from, to, after });
+      all.moved += part.moved; all.stayed += part.stayed; all.why ??= part.why;
+      after = part.next;
+    }
+    return all;
+  };
   /** It can be brought back for 30 days. With forever, it can't. */
   delete = async (name: string, { forever = false } = {}): Promise<void> => { await this.request("DELETE", `${path(name)}${forever ? "?forever=true" : ""}`); };
   /** Brings back something deleted, or with a version puts the document back to how it was then. */
   restore = async (name: string, version?: number): Promise<void> => { await this.request("POST", `${path(name)}/restore`, { version }); };
-  /** Every change after a number, with its operations. */
-  changes = async (name: string, after = 0): Promise<{ seq: number; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[] }[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
+  /** Every change after a number, with its operations, its hash and those of the changes it follows. */
+  changes = async (name: string, after = 0): Promise<Change[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
+  /**
+   * Works out every hash again, here, from what the server sends of the document and its drafts. By itself that finds
+   * damage, and changes made past the server. Whoever controls the storage could have made all the hashes anew, and
+   * only a `head` that was kept somewhere else shows that.
+   */
+  verify = async (name: string, head?: string): Promise<{ ok: boolean; /** What is wrong. */ problem: string | null; head: string | null; changes: number }> => {
+    const chain = new ChainCheck();
+    for (let after = 0; ;) {
+      const { changes } = await this.request("GET", `${path(name)}/log?drafts=true&after=${after}`) as { changes: Link[] };
+      changes.forEach((change) => chain.add(change));
+      if (!changes.length || chain.problem) break;
+      after = changes.at(-1)!.seq;
+    }
+    const problem = chain.problem ?? (head !== undefined && !chain.has(head) ? "the history doesn't hold the change that was kept" : null);
+    return { ok: problem === null, problem, head: chain.head("main"), changes: chain.changes };
+  };
   /** Stores a picture. The answer is what to put in src, such as "image:0a1b...". */
   addImage = async (name: string, bytes: ArrayBuffer | Uint8Array | Blob): Promise<string> => /image:[0-9a-f]+/.exec((await this.request("POST", `${path(name)}/images`, bytes)).text)![0];
 

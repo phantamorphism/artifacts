@@ -2,13 +2,15 @@
 // (the viewer's own files, the empty frame, a type's viewer) or carries a key of its own (pictures, uploads).
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { accessChange, callerOf, cutOffNames, NAME, objectName } from "./access";
+import { accessChange, atLeast, callerOf, cutOffNames, NAME, objectName } from "./access";
 import type { Caller } from "./access";
 import { escapeAttr } from "./core/text";
+import { EditError } from "./core/types";
 import type { ErrorCode, ToolResult } from "./core/types";
 import type { ArtifactsEnv } from "./env";
 import { Artifact, artifactWith } from "./artifact";
 import type { DocType } from "./contract";
+import { folderPath, isUnder } from "./folders";
 import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
@@ -154,7 +156,9 @@ async function mcp(request: Request, env: ArtifactsEnv, base: string, toolbox: T
 
 const STATUS: Partial<Record<ToolResult["code"], number>> = { ok: 200, replayed: 200, no_change: 200, not_allowed: 403, no_such_artifact: 404, no_such_type: 409, type_failed: 500, no_such_node: 404, exists: 409, stale: 409, not_read: 409, conflicts: 409, closed: 409, command_reused: 409, too_big: 413 };
 const answer = (result: ToolResult & object) => Response.json(result, { status: STATUS[result.code] ?? 400 });
-const creation = z.object({ name: z.string().regex(NAME, "lower case letters, digits and hyphens"), type: z.string(), title: z.string().min(1).max(200), content: z.string().optional(), access: accessChange.optional() });
+const creation = z.object({ name: z.string().regex(NAME, "lower case letters, digits and hyphens"), type: z.string(), title: z.string().min(1).max(200), content: z.string().optional(), access: accessChange.optional(), folder: z.string().max(1000).optional() });
+const fault = (error: z.ZodError) => problem(400, "bad_input", error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+const MOVE_AT_ONCE = 100;
 
 async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[], types: Types, toolbox: Toolbox): Promise<Response> {
   const caller = await callerFrom(env, bearer(request), sessionOf(request));
@@ -177,21 +181,28 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     cutOffs.clear();
     return Response.json({ ok: true });
   }
+  if (root === "folders") {
+    const index = env.ARTIFACT_INDEX.getByName(caller.space);
+    if (!name && method === "GET") return Response.json({ folders: await index.folders(caller) });
+    if (name === "move" && !part && method === "POST") return moveFolder(env, caller, await body(request));
+  }
   if (root !== "documents") return problem(404, "not_found", "There is no such address.");
 
   if (!name) {
     if (method === "GET") {
       const q = url.searchParams;
       const number = (key: string) => (q.has(key) ? Number(q.get(key)) || undefined : undefined);
-      return Response.json({ documents: await env.ARTIFACT_INDEX.getByName(caller.space).list(caller, { search: q.get("search") ?? undefined, type: q.get("type") ?? undefined, deleted: q.get("deleted") === "true", limit: number("limit"), before: number("before") }) });
+      const folder = cleaned(q.get("folder") ?? undefined);
+      if (folder instanceof Response) return folder;
+      return Response.json({ documents: await env.ARTIFACT_INDEX.getByName(caller.space).list(caller, { search: q.get("search") ?? undefined, type: q.get("type") ?? undefined, deleted: q.get("deleted") === "true", limit: number("limit"), before: number("before"), folder, nested: q.get("nested") === "true" }) });
     }
     if (method !== "POST") return problem(405, "bad_input", "Use GET or POST.");
     const input = creation.safeParse(await body(request));
-    if (!input.success) return problem(400, "bad_input", input.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
-    const { name: wanted, type, title, content, access } = input.data;
+    if (!input.success) return fault(input.error);
+    const { name: wanted, type, title, content, access, folder } = input.data;
     if (!types.get(type)) return problem(400, "bad_input", `there is no type "${type}" (types: ${types.names.join(", ")})`);
     const stub = env.ARTIFACTS.getByName(objectName(caller.space, wanted));
-    const made = await stub.create(caller, wanted, type, title, content, commandId, access);
+    const made = await stub.create(caller, wanted, type, title, content, commandId, access, folder);
     if (!made.ok) return answer(made);
     return Response.json({ document: await stub.info(caller) }, { status: 201 });
   }
@@ -204,10 +215,10 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     if (method === "GET") return info();
     if (method === "DELETE") return answer(await (url.searchParams.get("forever") === "true" ? stub.destroy(caller) : stub.remove(caller, to.draft)));
     if (method === "PATCH") {
-      const input = z.object({ access: accessChange }).strict().safeParse(await body(request));
-      if (!input.success) return problem(400, "bad_input", input.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
-      const shared = await stub.share(caller, input.data.access);
-      return shared.ok ? info() : answer(shared);
+      const input = z.union([z.object({ access: accessChange }).strict(), z.object({ folder: z.string().max(1000) }).strict()], "give access or folder, one of them").safeParse(await body(request));
+      if (!input.success) return fault(input.error);
+      const done = "access" in input.data ? await stub.share(caller, input.data.access) : await stub.place(caller, input.data.folder);
+      return done.ok || done.code === "no_change" ? info() : answer(done);
     }
   }
   if (part === "content" && method === "GET") {
@@ -215,7 +226,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     return !content ? nothing() : "refused" in content ? answer(content.refused) : Response.json(content);
   }
   if (part === "log" && method === "GET") {
-    const changes = await stub.log(caller, to.draft, Number(url.searchParams.get("after")) || 0);
+    const changes = await stub.log(caller, to.draft, Number(url.searchParams.get("after")) || 0, url.searchParams.get("drafts") === "true");
     return changes ? Response.json({ changes }) : nothing();
   }
   if (part === "restore" && method === "POST") {
@@ -224,6 +235,32 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
   }
   if (part === "images" && method === "POST") return answer(await stub.addImage(caller, await bytes(request)));
   return problem(404, "not_found", "There is no such address.");
+}
+
+/** A folder's path as it is stored, or why it can't be one. */
+function cleaned<T extends string | undefined>(folder: T): T | Response {
+  try { return (folder === undefined ? undefined : folderPath(folder)) as T; } catch (e) { if (e instanceof EditError) return problem(400, e.code, e.message); throw e; }
+}
+
+/**
+ * Moving or renaming a folder is moving each document in it that this caller may change. Some at a time: the answer says
+ * where to go on, and whoever is interrupted can start over, because what has moved isn't there any more.
+ */
+async function moveFolder(env: ArtifactsEnv, caller: Caller, input: unknown): Promise<Response> {
+  const read = z.object({ from: z.string().min(1).max(1000), to: z.string().max(1000), after: z.string().max(100).default("") }).strict().safeParse(input);
+  if (!read.success) return fault(read.error);
+  const from = cleaned(read.data.from), to = cleaned(read.data.to);
+  if (from instanceof Response) return from;
+  if (to instanceof Response) return to;
+  if (!from) return problem(400, "bad_input", "say which folder to move");
+  if (isUnder(to, from)) return problem(400, "bad_input", to === from ? "It is there already." : "A folder can't go into itself.");
+  const { documents, next } = await env.ARTIFACT_INDEX.getByName(caller.space).under(caller, from, read.data.after, MOVE_AT_ONCE);
+  if (!documents.length && !read.data.after) return problem(404, "not_found", "There is no such folder, or nothing in it that you have access to.");
+  const mine = documents.filter((d) => atLeast(d.role, "edit"));
+  const done = await Promise.all(mine.map((d) => documentOf(env, caller, d.name).place(caller, [to, d.folder.slice(from.length + 1)].filter(Boolean).join("/"))));
+  const why = done.find((r) => !r.ok && r.code !== "no_change")?.text ?? (mine.length < documents.length ? "you may only read them" : null);
+  const moved = done.filter((r) => r.ok).length;
+  return Response.json({ moved, stayed: documents.length - moved, why, next });
 }
 
 async function upload(request: Request, env: ArtifactsEnv, [space, name, ticket]: string[]): Promise<Response> {

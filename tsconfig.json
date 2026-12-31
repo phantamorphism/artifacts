@@ -9,7 +9,7 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "paths": { "artifacts/type": ["./src/contract.ts"] }
+    "paths": { "artifacts/type": ["./src/contract.ts"], "artifacts/client": ["./src/client.ts"], "artifacts/agent": ["./types/agent.d.ts"] }
   },
-  "include": ["src", "test", "worker-configuration.d.ts"]
+  "include": ["src", "chat", "test", "worker-configuration.d.ts"]
 }

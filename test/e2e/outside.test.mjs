@@ -63,6 +63,26 @@ describe("three people", () => {
     assert.ok(mia.browser.pages.every((p) => !p.window.location.href.includes("pass=")));
   });
 
+  it("one puts a document into a folder, and the other finds it there", async () => {
+    const press = (person, name) => person.viewer().querySelector(`#list ${name}`).click();
+    await mia.open("What to pack");
+    mia.button("Move…").click();
+    const field = mia.viewer().querySelector("#place");
+    field.value = "Trips/Spring";
+    field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await until(() => /Trips/.test(leo.viewer().querySelector("#list").textContent), "Leo to see the folder");
+    assert.ok(!leo.titles().includes("What to pack"));
+    press(leo, "[aria-expanded=false]");
+    press(leo, "[aria-expanded=false]");
+    await until(() => leo.titles().includes("What to pack"), "what is in it");
+    await until(() => /Trips \/ Spring/.test(mia.viewer().querySelector(".bar").textContent), "the path above the document");
+    assert.equal((await kim.api("documents/packing", "PATCH", { folder: "Mine" })).status, 403); // she may only look
+    assert.deepEqual([leo, mia].map((p) => [p.browser.blocked, p.browser.errors]), [[[], []], [[], []]]);
+    assert.equal((await mia.api("folders/move", "POST", { from: "Trips/Spring", to: "" })).body.moved, 1);
+    await until(() => leo.titles().includes("What to pack") && !/Trips/.test(leo.viewer().querySelector("#list").textContent), "it to be back at the top");
+    await mia.open("Weekend trip");
+  });
+
   it("what one person types, the other sees, and the history names them", async () => {
     await leo.open("Weekend trip");
     const p = [...mia.doc().window.document.querySelectorAll("[data-edit]")].find((el) => el.textContent.startsWith("We leave"));
@@ -283,6 +303,9 @@ describe("three people", () => {
       const { markup } = (await mia.api("documents/stall@sorted/content")).body;
       await agent("artifact_edit", { artifact: "stall@sorted", old_string: markup.split("\n").find((l) => l.includes("Lemon tart")), new_string: "" });
       await until(() => look(mia).includes("note old gone: Lemon tart"), "the note that the draft takes away");
+      mia.button("Undo").click(); // her own last change in the draft, from inside the comparison
+      await until(() => !look(mia).some((n) => n.includes("Coffee first")), "her move to be taken back");
+      assert.deepEqual(look(mia), ["note new: Paper <b>bags", "note old gone: Lemon tart"]);
       assert.equal(board(mia), running);
       const places = () => [...board(mia).querySelectorAll(".note:not(.old)")].map((el) => [el.textContent, el.style.left, el.style.top]).sort();
       const shown = places();

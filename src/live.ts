@@ -6,7 +6,7 @@ import type { Answers } from "./core/merge";
 
 /** What the viewer may send. Everything arrives from a browser, so nothing in it is trusted. */
 export interface ClientMessage {
-  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture" | "compare";
+  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "undo" | "delete" | "picture" | "compare";
   image?: string;
   /** Made up by the client, so that a message sent twice counts once. */
   command: string;
@@ -36,7 +36,6 @@ export class Live {
   private agents = new Map<string, Present>();
   private waiting = new Set<() => void>();
   private problems = new Map<string, { seq: number; text: string }>();
-  private budget = new WeakMap<WebSocket, { left: number; at: number }>();
 
   constructor(private readonly ctx: DurableObjectState) {}
 
@@ -143,12 +142,18 @@ export class Live {
   /** An empty text means that a browser has just loaded it. */
   setProblem(draft: string, seq: number, text: string): void { this.problems.set(draft, { seq, text: text.slice(0, 300) }); }
 
-  /** At most 20 messages a second from one browser, with room for a short burst. */
+  private readonly budget = new Budget();
+  allow = (socket: WebSocket): boolean => this.budget.allow(socket);
+}
+
+/** At most 20 messages a second from one browser, with room for a short burst. */
+export class Budget {
+  private known = new WeakMap<WebSocket, { left: number; at: number }>();
   allow(socket: WebSocket): boolean {
     const now = Date.now();
-    const { left, at } = this.budget.get(socket) ?? { left: 40, at: now };
+    const { left, at } = this.known.get(socket) ?? { left: 40, at: now };
     const room = Math.min(40, left + ((now - at) / 1000) * 20);
-    this.budget.set(socket, { left: Math.max(0, room - 1), at: now });
+    this.known.set(socket, { left: Math.max(0, room - 1), at: now });
     return room >= 1;
   }
 }

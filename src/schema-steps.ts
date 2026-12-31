@@ -5,8 +5,12 @@
 //
 // To change a table: add a step at the end. Never edit one that has been released, because there are documents that
 // have already taken it. A step runs once, in a transaction with everything else that opening the document does.
+// It is SQL, or a function where SQL isn't enough.
+import { chainAll } from "./links";
 
-export const ARTIFACT_STEPS: string[] = [
+export type Step = string | ((sql: SqlStorage) => void);
+
+export const ARTIFACT_STEPS: Step[] = [
   // 1. The proof of concept.
   `CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
    CREATE TABLE IF NOT EXISTS drafts (name TEXT PRIMARY KEY, forked INTEGER NOT NULL, by TEXT NOT NULL, merged INTEGER);
@@ -28,14 +32,22 @@ export const ARTIFACT_STEPS: string[] = [
    DROP TABLE IF EXISTS calls;
    CREATE TABLE images (id TEXT PRIMARY KEY, type TEXT NOT NULL, bytes INTEGER NOT NULL, by TEXT NOT NULL, ts INTEGER NOT NULL);
    CREATE TABLE image_parts (id TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (id, n)) WITHOUT ROWID`,
+  // 3. Every change has the hash of the one before it. Changes that were there already get theirs now.
+  (sql) => {
+    sql.exec("ALTER TABLE commands ADD COLUMN parents TEXT NOT NULL DEFAULT '[]'; ALTER TABLE commands ADD COLUMN hash TEXT NOT NULL DEFAULT ''");
+    chainAll(sql);
+  },
 ];
 
-export const INDEX_STEPS: string[] = [
+export const INDEX_STEPS: Step[] = [
   `CREATE TABLE docs (name TEXT PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL, drafts TEXT NOT NULL, updated INTEGER NOT NULL, by TEXT NOT NULL,
      access TEXT NOT NULL, deleted INTEGER, rev INTEGER NOT NULL);
    CREATE INDEX docs_by_time ON docs (updated);
    CREATE TABLE cut_off (sub TEXT PRIMARY KEY, before INTEGER NOT NULL);
    CREATE TABLE hang_ups (sub TEXT PRIMARY KEY, done_to TEXT NOT NULL)`,
+  // 2. Folders. A document keeps its own among its meta values, so its tables stay as they are.
+  `ALTER TABLE docs ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+   CREATE INDEX docs_by_folder ON docs (folder, updated)`,
 ];
 
 const exists = (sql: SqlStorage, table: string) => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length > 0;
@@ -43,13 +55,13 @@ const exists = (sql: SqlStorage, table: string) => sql.exec("SELECT 1 FROM sqlit
 /** Whether this object has ever held anything. Asking for a document that isn't there must not leave one behind. */
 export const isEmpty = (sql: SqlStorage) => !exists(sql, "meta") && !exists(sql, "steps");
 
-export function takeSteps(storage: DurableObjectStorage, steps: string[]): void {
+export function takeSteps(storage: DurableObjectStorage, steps: Step[]): void {
   const { sql } = storage;
   const taken = exists(sql, "steps") ? sql.exec<{ n: number }>("SELECT n FROM steps").one().n : exists(sql, "meta") ? 1 : 0;
   if (taken === steps.length && exists(sql, "steps")) return;
   if (taken > steps.length) throw new Error(`This was written by a newer version of the artifacts package (step ${taken}, this one knows ${steps.length}).`);
   storage.transactionSync(() => {
-    for (const step of steps.slice(taken)) sql.exec(step);
+    for (const step of steps.slice(taken)) if (typeof step === "string") sql.exec(step); else step(sql);
     sql.exec("CREATE TABLE IF NOT EXISTS steps (n INTEGER NOT NULL); DELETE FROM steps; INSERT INTO steps VALUES (?)", steps.length);
   });
 }
