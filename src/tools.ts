@@ -182,6 +182,12 @@ An edit is refused if someone else changed the elements it touches since you rea
       run: on((stub, draft, caller, { version }, id) => (version === undefined ? stub.bringBack(caller, draft) : stub.restoreVersion(caller, draft, version, id))),
     },
     {
+      name: "artifact_undo",
+      description: "Take back your own last change to an artifact, or an earlier one of yours by its number. What others have changed since stays as it is, and the reply says so. Call it again to go further back. It never touches anybody else's changes: for that there is artifact_restore.",
+      input: { artifact, change: z.number().int().optional().describe("The number of one of your changes, from artifact_history") },
+      run: on((stub, draft, caller, { change }, id) => stub.undo(caller, draft, change, id)),
+    },
+    {
       name: "artifact_delete",
       description: "Delete an artifact, or with name@draft only that draft. Do this only when somebody asked for it. It can be brought back for 30 days with artifact_restore.",
       input: { artifact },

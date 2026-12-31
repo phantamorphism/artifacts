@@ -14,6 +14,7 @@ import { build, translate } from "./core/translate";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
 import { blend } from "./core/words";
+import type { Link } from "./core/chain";
 import type { ArtifactsEnv } from "./env";
 import { folderPath } from "./folders";
 import { IMAGE_REF, imageType, MAX_IMAGE, MAX_IMAGES } from "./images";
@@ -46,7 +47,8 @@ interface View {
 
 export const answersInput = z.record(z.string(), z.union([z.enum(["main", "draft"]), z.object({ value: z.string() })]));
 export interface Replacement { old_string: string; new_string: string; replace_all?: boolean }
-export interface Info extends Listed { role: Role; seq: number; access: Access | null }
+/** head: the hash of main's last change. */
+export interface Info extends Listed { role: Role; seq: number; head: string; access: Access | null }
 /** What a viewer shows. The data of an app comes as text with a line per record, so that both can travel as line patches. */
 interface Shown { view: string; data: string | null }
 
@@ -58,6 +60,11 @@ const DAY = 86_400_000;
 export const KEEP_DAYS = 30;
 const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TITLE = 200;
 const HISTORY = 200;
+/** How much of the log goes into one answer when all of it is asked for. */
+const LOG_PART = 5_000_000;
+/** How many changes of theirs that are no longer there somebody can step over with one undo. */
+const UNDO_REACH = 20;
+const EARLIER = "An earlier change of yours can still be taken back: pick it in the history.";
 /** What the log calls the change that brings a document up to a new version of its type. */
 const UPGRADE = "artifact_upgrade";
 
@@ -381,9 +388,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (people.length) throw new EditError("not_allowed", `nothing was merged: a person's change is part of ${people.length === 1 ? "a conflict" : `${people.length} conflicts`} (${people.join(", ")}), so a person has to decide. They can do that in the viewer, with Merge on the draft "${draft}". Tell them what the choice is.\n${text}`);
       if (merged.conflicts.length) throw new EditError("conflicts", `nothing was merged.\n${text}`);
       if (problem) throw new EditError("schema", `nothing was merged, because the result would not be valid: ${problem}`);
-      if (merged.ops.length) {
+      // Also when nothing in main changes, such as when every answer was "main": the draft's own changes are part of the history from here on.
+      if (merged.ops.length || this.store.recent(draft, 1).length) {
         const before = main.doc;
-        const command = this.store.commit(main, { id: commandId, ...signature(who), tool: "artifact_merge", request: { draft, answers }, read: {}, ops: merged.ops, summary: `Merged the draft "${draft}".`, ...detail("artifact_merge", merged.ops, { draft }) });
+        const command = this.store.commit(main, { id: commandId, ...signature(who), tool: "artifact_merge", request: { draft, answers }, read: {}, ops: merged.ops, summary: `Merged the draft "${draft}".`, ...detail("artifact_merge", merged.ops, { draft }) }, line);
         this.announce(main, before, command);
       }
       this.store.close(line);
@@ -424,6 +432,67 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       type.follow?.(line.doc, edit, true);
       return {};
     });
+  }
+
+  /**
+   * Takes back the caller's own last change, or an earlier one of theirs. Nothing leaves the history: this is a change
+   * too. It merges the document as it was before that change into the present one, so whatever others have done since stays.
+   */
+  undo(caller: Caller, draft: string, change?: number, commandId?: string): ToolResult {
+    const me = caller.actor.id;
+    return this.change(caller, draft, "artifact_undo", { change }, commandId, (type, line, _view, edit) => {
+      const { seq, merged } = change === undefined ? this.lastOf(type, line, me) : this.ownChange(type, line, me, change);
+      const others = merged.conflicts.length ? this.changedSince(line, seq, merged.conflicts.map((c) => c.node), me) : "";
+      const parts = caller.actor.kind === "agent" ? ` (${[...new Set(merged.conflicts.map((c) => c.node))].join(", ")})` : ""; // to a person an ID says nothing
+      if (!merged.ops.length) throw merged.conflicts.length ? new EditError("conflicts", `nothing was taken back: ${others} changed the same thing since${parts}.${change === undefined ? ` ${EARLIER}` : ""}`)
+        : new EditError("no_change", "Nothing to take back: that change is no longer there.");
+      const problem = this.problem(type, merged.doc, merged.ops);
+      if (problem) throw new EditError("schema", `nothing was taken back, because the document would not be valid without it: ${problem}`);
+      for (const op of merged.ops) edit.run(op);
+      return { settled: true, detail: { undone: seq }, remarks: [merged.conflicts.length ? `Taken back, except for what ${others} changed since${parts}.` : `Taken back: change ${seq}.`] };
+    });
+  }
+  /** Steps over what is no longer there, such as after somebody went back to an earlier version. Never over something that stands in the way. */
+  private lastOf(type: DocType, line: Line, me: string): { seq: number; merged: Merge } {
+    const undone = new Set<number>();
+    let left = UNDO_REACH;
+    for (const { seq, tool, undone: other } of this.store.by(me, line.name)) {
+      if (other !== null) { undone.add(other); continue; }
+      if (undone.has(seq)) continue;
+      if (tool === "artifact_create" || left-- === 0) break;
+      const merged = this.without(type, line, me, seq);
+      if (merged.ops.length || merged.conflicts.length) return { seq, merged };
+    }
+    throw new EditError("no_change", left < 0 ? `Nothing to take back: your last ${UNDO_REACH} changes are no longer there. ${EARLIER}` : "You have nothing left to take back here.");
+  }
+  private ownChange(type: DocType, line: Line, me: string, seq: number): { seq: number; merged: Merge } {
+    const change = Number.isInteger(seq) ? this.store.change(line.name, seq) : null;
+    if (!change) throw new EditError("bad_input", `there is no change ${seq} here. artifact_history lists them.`);
+    if (change.who !== me) throw new EditError("not_allowed", `change ${seq} is ${signed(change)}'s. Undo takes back only your own.`);
+    if (entry(change).undone !== undefined) throw new EditError("bad_input", `change ${seq} took something back itself, and that can't be undone. artifact_restore goes back to the version before it.`);
+    if (this.store.by(me, line.name).some((c) => c.undone === seq)) throw new EditError("no_change", `Change ${seq} has already been taken back.`);
+    return { seq, merged: this.without(type, line, me, seq) };
+  }
+  /** The present document without one change. */
+  private without(type: DocType, line: Line, me: string, seq: number): Merge {
+    const { tool, detail } = this.store.change(line.name, seq)!;
+    if (tool === "artifact_create") throw new EditError("bad_input", "making a document can't be taken back. artifact_delete deletes it.");
+    if (tool === "artifact_merge") {
+      // What was merged counts as the merger's own only if nobody else had a part in it.
+      const { draft } = JSON.parse(detail) as { draft: string };
+      if (this.store.others(draft, me)) throw new EditError("not_allowed", `change ${seq} merged the draft "${draft}", which has changes by others in it, and undo takes back only your own. To go back to before the merge, restore version ${seq - 1}. ${EARLIER}`);
+    }
+    return merge(type, this.at(line.name, seq), line.doc, this.at(line.name, seq - 1));
+  }
+  /** Who changed any of these parts after a change, or something inside them. */
+  private changedSince(line: Line, seq: number, nodes: string[], me: string): string {
+    const docs = [line.doc, this.store.at(line.name, seq), this.store.at(line.name, seq - 1)];
+    const parts = new Set(nodes.flatMap((id) => [id, ...docs.flatMap((doc) => (doc.nodes.has(id) ? subtree(doc, id) : []))]));
+    const mine = this.store.by(me, line.name), settled = new Set(mine.flatMap((c) => (c.undone === null ? [] : [c.seq, c.undone])));
+    const names = new Set<string>();
+    for (const c of this.store.each(line.name, seq)) if (!settled.has(c.seq) && c.ops.some((op) => parts.has(op.id) || ("parent" in op && parts.has(op.parent ?? "")))) names.add(c.who === me ? "you" : signed(c));
+    const all = [...names];
+    return `${all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0] ?? "somebody"} ${all.length > 1 || all[0] === "you" ? "have" : "has"}`;
   }
 
   // ---- Keeping house --------------------------------------------------------------------------------
@@ -552,7 +621,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   info(caller: Caller): Info | null {
     const role = this.role(caller);
     if (role === null || (this.store.get("deleted") && !atLeast(role, "manage"))) return null;
-    return { ...this.entry(), role, seq: this.store.seq, access: atLeast(role, "manage") ? this.access : null };
+    return { ...this.entry(), role, seq: this.store.seq, head: this.store.head(MAIN)!, access: atLeast(role, "manage") ? this.access : null };
   }
 
   // ---- Images ---------------------------------------------------------------------------------------
@@ -672,6 +741,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       } catch (e) { if (!(e instanceof EditError)) throw e; bad(e.message); }
     } else if (message.t === "restore" && Number.isInteger(message.at)) {
       answer(this.restoreVersion(caller, draft, message.at!, command));
+    } else if (message.t === "undo" && (message.at === undefined || Number.isInteger(message.at))) {
+      answer(this.undo(caller, draft, message.at, command));
     } else if (message.t === "fork" && typeof message.draft === "string") {
       answer(this.fork(caller, message.draft, command));
     } else if (message.t === "merge") {
@@ -745,11 +816,22 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       return e.code === "no_such_type" || e.code === "type_failed" ? { refused: { ok: false, code: e.code, text: e.message, note: null } } : null;
     }
   }
-  /** Every change with its operations. Enough to follow a document from outside, or to rebuild it. Null when there is none for this caller. */
-  log(caller: Caller, draft: string, after = 0): Omit<Command, "request" | "read" | "detail">[] | null {
+  /**
+   * Every change with its operations and hashes. Enough to follow a document from outside, to rebuild it, or to check
+   * that nobody has rewritten it. Null when there is none for this caller. all: with those of every draft, as many as
+   * fit in one answer. Ask again after the last one, until there are none.
+   */
+  log(caller: Caller, draft: string, after = 0, all = false): Link[] | null {
     try {
       this.enter(caller, "view");
-      return this.store.log(this.store.line(draft).name, after).map(({ detail: _, ...command }) => command);
+      const { name } = this.store.line(draft);
+      const changes: Link[] = [];
+      let size = 0;
+      for (const link of this.store.links(after, all ? undefined : name)) {
+        changes.push(link);
+        if (all && (size += JSON.stringify(link.ops).length) > LOG_PART) break;
+      }
+      return changes;
     } catch (e) {
       if (e instanceof EditError) return null;
       throw e;
@@ -801,7 +883,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   /** The only way a document changes: collect operations, check them, store them as one command. */
   private change(caller: Caller, draft: string, tool: string, request: unknown, commandId: string = crypto.randomUUID(),
-    run: (type: DocType, line: Line, view: View, edit: Edit) => { remarks?: string[]; quoted?: (node: Node) => boolean }): ToolResult {
+    run: (type: DocType, line: Line, view: View, edit: Edit) => { remarks?: string[]; quoted?: (node: Node) => boolean;
+      /** Others' work is safe already, so an agent doesn't have to have read what this touches. */ settled?: boolean; detail?: { undone: number } }): ToolResult {
     const who = caller.actor;
     return this.call(caller, draft, tool, "edit", (type, line, view) => {
       const again = this.repeated(commandId, who, request);
@@ -809,15 +892,16 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (line.merged) throw new EditError("closed", "this draft has been merged, so it can't be changed any more");
       if (JSON.stringify(request).length > MAX_REQUEST) throw new EditError("too_big", "this is too much for one change. Do it in smaller parts.");
       const edit = new Edit(line.doc, () => this.newId());
-      const { remarks = [], quoted } = run(type, line, view, edit);
+      const { remarks = [], quoted, settled = false, detail: more } = run(type, line, view, edit);
       if (edit.ops.length === 0) throw new EditError("no_change", "Nothing to do: the document is already like that.");
-      const read = who.kind === "agent" ? this.checkRead(type, line, view, edit, quoted) : {};
+      const read = who.kind === "agent" && !settled ? this.checkRead(type, line, view, edit, quoted) : {};
       const aside = type.follow?.(line.doc, edit) ?? [];
       this.validate(type, edit);
+      const known = edit.ops.filter((op) => edit.mustRead(op.id) && (!settled || this.knows(line, view, op.id)));
       const summary = [describe(type, edit.doc, edit.ops), ...aside, ...remarks].join("\n");
       const before = line.doc;
-      const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary, ...detail(tool, edit.ops, tool === "artifact_restore" ? request as { version: number } : {}) });
-      for (const op of edit.ops) if (edit.mustRead(op.id)) view.seen[op.id] = command.seq;
+      const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary, ...detail(tool, edit.ops, more ?? (tool === "artifact_restore" ? request as { version: number } : {})) });
+      for (const op of known) view.seen[op.id] = command.seq;
       this.announce(line, before, command);
       return summary;
     });
@@ -1147,11 +1231,11 @@ function count(ops: Op[]): Counts {
 const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
 
 /** What the history says about a command, worked out once and stored with it, because its operations can be large. */
-const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
+const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
 /** One command, as the viewer lists it. */
-const entry = ({ seq, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number }) });
+const entry = ({ seq, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number }) });
 
-const deed = (c: Brief): string => { const { what, draft, version } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : c.tool === UPGRADE ? `brought it up to version ${version} of its type` : what; };
+const deed = (c: Brief): string => { const { what, draft, version, undone } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : undone !== undefined ? `took back change ${undone}: ${what}` : c.tool === UPGRADE ? `brought it up to version ${version} of its type` : what; };
 
 /** An agent is named together with the person it works for. */
 const signed = ({ name, for: person }: { name: string; for?: string | null }) => (person ? `${name} (for ${person})` : name);
@@ -1189,6 +1273,7 @@ function portions(ops: Op[]): Op[][] {
 
 /** What others did, in a line: "edited a1b2c, added d3e4f <p> "New text" (in x9y8z), changed at of k1k1k" */
 function brief(doc: Doc, ops: Op[]): string {
+  if (!ops.length) return "merged a draft without a change to this";
   const ids = (kind: Op["op"]) => [...new Set(ops.filter((o) => o.op === kind).map((o) => o.id))];
   const added = ids("insert").filter((id) => doc.nodes.has(id));
   if (added.includes(doc.root)) return "created it";

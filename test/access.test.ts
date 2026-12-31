@@ -53,7 +53,7 @@ describe("every way in is closed to somebody without access", () => {
     const { stub } = doc;
     const id = await doc.stub.content(mia, "main").then((c) => idIn((c as any).markup));
     const tries: Record<string, () => Promise<unknown>> = {
-      read: () => stub.read(leo, "main"), grep: () => stub.grep(leo, "main", "raise"), edit: () => edit(leo, "raise", "cut"), move: () => stub.move(leo, "main", id, { into: id }),
+      undo: () => stub.undo(leo, "main"), read: () => stub.read(leo, "main"), grep: () => stub.grep(leo, "main", "raise"), edit: () => edit(leo, "raise", "cut"), move: () => stub.move(leo, "main", id, { into: id }),
       typeTool: () => stub.typeTool(leo, "main", "artifact_app_data", {}), wait: () => stub.wait(leo, "main", 1), history: () => stub.history(leo, "main"), fork: () => stub.fork(leo, "x"),
       preview: () => stub.merge(leo, "d", false), merge: () => stub.merge(leo, "d", true), version: () => stub.restoreVersion(leo, "main", 1), remove: () => stub.remove(leo, "main"), removeDraft: () => stub.remove(leo, "d"),
       bringBack: () => stub.bringBack(leo, "main"), destroy: () => stub.destroy(leo), share: () => share(leo, { everyone: "view" }), place: () => stub.place(leo, "x"), image: () => stub.addImage(leo, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), ticket: () => stub.uploadTicket(leo),
@@ -62,7 +62,7 @@ describe("every way in is closed to somebody without access", () => {
     for (const [name, run] of Object.entries(tries)) expect(await run(), name).toMatchObject({ ok: false, code: "no_such_artifact" });
     expect(await stub.info(leo)).toBeNull();
     expect(await stub.content(leo, "main")).toBeNull();
-    expect(await stub.log(leo, "main")).toBeNull();
+    for (const all of [false, true]) expect(await stub.log(leo, "main", 0, all)).toBeNull();
     expect(await stub.log(system, "main")).toEqual(before);
     expect(((await stub.read(mia, "d")) as R).ok).toBe(true);
   });

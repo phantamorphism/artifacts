@@ -465,9 +465,32 @@ describe("the viewer", () => {
     assert.equal(v.button("Back to now"), undefined);
   });
 
+  it("undo asks the server, and says what stayed", async () => {
+    const v = await view({ ...hello, history: [entry(1, "ann"), entry(2, "Mia"), entry(3, "Mia"), { ...entry(4, "Mia"), tool: "artifact_undo", undone: 3 }] });
+    const toast = () => v.document.getElementById("toast").textContent;
+    const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(); return JSON.parse(JSON.stringify(m)); };
+    assert.deepEqual(await undo(true, "Applied. Edited a.\nTaken back: change 2."), { t: "undo" });
+    assert.equal(toast(), "Taken back.");
+    await undo(true, "Applied.\nTaken back, except for what ben has changed since.");
+    assert.equal(toast(), "Taken back, except for what ben has changed since.");
+    await undo(false, "You have nothing left to take back here.");
+    assert.match(toast(), /nothing left/);
+    // One of my own changes can be picked in the history. Not somebody else's, nor one that is gone, nor an undo.
+    v.button("History").click();
+    assert.match(v.text(), /Took back an earlier change/);
+    const rows = () => [...v.document.querySelectorAll(".history button")].reverse();
+    for (const [i, mine] of [[0, false], [2, false], [1, true]]) { rows()[i].click(); assert.equal(!!v.button("Undo this change"), mine, String(i)); assert.equal(v.button("Undo"), undefined); }
+    assert.deepEqual(await undo(true, "Taken back: change 2.", "Undo this change"), { t: "undo", at: 2 });
+    assert.equal(v.button("Back to now"), undefined);
+    // A document can't ask for it.
+    const before = v.sent.length;
+    for (const m of [{ artifact: "undo" }, { t: "undo" }]) await v.fromFrame(m);
+    assert.equal(v.sent.length, before);
+  });
+
   it("somebody who may only read sees no way to change anything", async () => {
     const v = await view({ ...hello, role: "view" });
-    for (const name of ["New draft", "Delete…", "Add picture", "Merge…"]) assert.equal(v.button(name), undefined, name);
+    for (const name of ["Undo", "New draft", "Delete…", "Add picture", "Merge…"]) assert.equal(v.button(name), undefined, name);
     assert.ok(v.button("History"));
     v.net.receive({ t: "role", role: "edit" });
     assert.ok(v.button("New draft"));
