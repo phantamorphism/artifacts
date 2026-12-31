@@ -337,6 +337,7 @@ describe("three people", () => {
     field.closest("form").dispatchEvent(new (leo.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
     await until(() => /hammer[\s\S]*nails/.test(leo.text()), "the list");
     await until(() => /with 2 things on it/.test(leo.panel()), "the agent to finish");
+    await until(() => !leo.viewer().querySelector("ui-composer").busy, "the end of its answer"); // until then nothing more is sent
     assert.match(leo.panel(), /Tools: hammer, nails/); // the conversation came along
     leo.tell("saw");
     await until(() => /saw/.test(leo.text()), "the third thing");
