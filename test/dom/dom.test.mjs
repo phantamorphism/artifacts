@@ -231,6 +231,16 @@ describe("the bridge inside the frame", () => {
       assert.deepEqual(problems(f), []);
     });
 
+    it("while two versions are compared it gets the one before as well, as a copy of its own, and otherwise nothing of it", () => {
+      const f = listed(["a"]);
+      f.receive(show(["a", "b"], { before: { names: ["a"] }, editable: false }));
+      f.window.log[1].before.names.push("mine");
+      f.receive({ artifact: "theme", theme: "dark" }); // drawn again by itself, from what it was last given
+      f.receive(show(["a"]));
+      same(f.window.log.map((now) => ["before" in now, now.before?.names ?? null, now.data.names, now.editable, now.theme]), [[false, null, ["a"], true, "light"], [true, ["a", "mine"], ["a", "b"], false, "light"], [true, ["a"], ["a", "b"], false, "dark"], [false, null, ["a"], true, "light"]]);
+      assert.equal(f.window.ended, 0);
+    });
+
     it("what it draws lights up by its ID, and what is marked in it counts as selected, until it says so itself", async () => {
       const f = listed(["one", "two"]);
       f.receive(show(["one", "2"], { changed: ["n1"], by: "Leo", color: "#f00" }));
@@ -330,7 +340,7 @@ describe("the viewer", () => {
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
-  const TYPES = [["html", "Document", { pictures: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
+  const TYPES = [["html", "Document", { pictures: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
   const HOST = "https://host.example";
   /** agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told. */
   const view = async (first = hello, { agent, list = false } = {}) => {
@@ -380,7 +390,7 @@ describe("the viewer", () => {
   it("listens only to the frame it opened, and only to messages of the right shape", async () => {
     const v = await view();
     await v.fromFrame({ artifact: "edit", id: "a", value: "evil" }, v.window);
-    for (const m of [null, "edit", { artifact: "edit", id: 5, value: "x" }, { artifact: "merge", commit: true }, { t: "merge", commit: true }, { artifact: "fork", draft: "x" }]) await v.fromFrame(m);
+    for (const m of [null, "edit", { artifact: "edit", id: 5, value: "x" }, { artifact: "merge", commit: true }, { t: "merge", commit: true }, { artifact: "fork", draft: "x" }, { artifact: "compare", on: true }, { t: "compare", on: true }]) await v.fromFrame(m);
     assert.deepEqual(real(v.sent), []);
     await v.fromFrame({ artifact: "edit", id: "a", value: "fine", base: "b", t: "merge", commit: true });
     assert.deepEqual(real(v.sent).map(({ command, ...m }) => m), [{ t: "edit", id: "a", value: "fine", base: "b" }]);
@@ -554,6 +564,89 @@ describe("the viewer", () => {
     assert.ok(!v.sent.some((m) => m.t === "command"));
   });
 
+  describe("What changed", () => {
+    const draft = { ...hello, type: "board", viewer: "a1", draft: "d", data: lines(["a", "b"]), drafts: [{ name: "d", by: "ann", merged: null }] };
+    const compares = (v) => v.sent.filter((m) => m.t === "compare").map((m) => m.on);
+    const effect = { t: "compared", conflicts: 0, problem: null, changes: { set: 1, insert: 0, move: 0, delete: 0 } };
+    const from = async (had, now) => { const { diffLines, sum } = await patches(); return { sum: sum(had), patch: diffLines(had, now) }; };
+    const shown = (v) => { const { data, before, editable, changed } = v.posted.at(-1); return [before?.t ?? null, data.t, editable, changed ?? null]; };
+
+    it("is offered in a draft, where the type's viewer can show it, and nowhere else", async () => {
+      const offered = async (more) => !!(await view({ ...draft, ...more })).button("What changed");
+      assert.deepEqual([await offered({}), await offered({ role: "view" }), await offered({ draft: "main" }), await offered({ type: "checklist" }), await offered({ type: "unheard-of" }), await offered({ merged: 3 })], [true, true, false, false, false, false]);
+    });
+
+    it("hands both versions to the viewer, follows them, and goes back to the draft alone", async () => {
+      const v = await view(draft), frame = v.iframe(), own = draft.data;
+      await v.fromFrame({ artifact: "ready" });
+      v.button("What changed").click();
+      assert.deepEqual(compares(v), [true]);
+      same(shown(v), [null, ["a", "b"], true, null]); // until the answer is there
+      v.net.receive({ ...effect, first: true, before: await from(own, lines(["a", "b", "m"])), data: await from(own, lines(["A", "b", "m"])), conflicts: 2 });
+      same(shown(v), [["a", "b", "m"], ["A", "b", "m"], false, null]);
+      assert.match(v.text(), /What merging this draft would change.*2 things were changed on both sides/);
+      assert.equal(v.button("What changed").getAttribute("aria-pressed"), "true");
+      // The draft changes: first what everybody hears, then what it comes to. Only that is drawn.
+      const { length } = v.posted, next = lines(["a", "c"]);
+      v.net.receive({ t: "change", entry: entry(2, "bob"), title: "Plan", seq: 2, key: "k", view: null, data: await from(own, next), restart: false });
+      assert.equal(v.posted.length, length);
+      v.net.receive({ ...effect, first: false, before: null, data: await from(lines(["A", "b", "m"]), lines(["A", "c", "m"])), entry: { who: "bob", ids: ["x"] } });
+      same(shown(v), [["a", "b", "m"], ["A", "c", "m"], false, ["x"]]);
+      v.net.receive({ t: "compared", why: "the type failed" });
+      same(shown(v), [null, ["a", "c"], true, null]);
+      assert.match(v.text(), /can't be compared.*the type failed/);
+      v.net.receive({ ...effect, first: true, before: null, data: null, changes: { set: 0, insert: 0, move: 0, delete: 0 } });
+      same(shown(v), [["a", "c"], ["a", "c"], false, null]);
+      assert.match(v.text(), /would change nothing/);
+      v.button("What changed").click();
+      assert.deepEqual(compares(v), [true, false]);
+      same(shown(v), [null, ["a", "c"], true, null]);
+      v.net.receive({ ...effect, first: false, before: null, data: null }); // was on its way
+      same(shown(v), [null, ["a", "c"], true, null]);
+      assert.equal(v.iframe(), frame);
+    });
+
+    it("comes back by itself after a lost connection or a missed change, and ends with the merge", async () => {
+      const v = await view(draft);
+      v.button("What changed").click();
+      v.net.receive({ ...effect, first: true, before: null, data: await from(draft.data, lines(["A", "b"])) });
+      v.net.receive({ ...draft, seq: 5, data: lines(["a", "z"]) });
+      assert.deepEqual(compares(v), [true, true]);
+      same(shown(v), [["a", "b"], ["A", "b"], false, null]); // stays until the server has answered
+      v.net.receive({ ...effect, first: true, before: null, data: await from(lines(["a", "z"]), lines(["A", "z"])) });
+      same(shown(v), [["a", "z"], ["A", "z"], false, null]);
+      v.net.receive({ ...effect, first: false, before: null, data: await from("something else", lines(["x"])) });
+      assert.equal(v.sent.at(-1).t, "sync");
+      same(shown(v), [["a", "z"], ["A", "z"], false, null]);
+      v.net.receive({ t: "drafts", drafts: [{ name: "d", by: "ann", merged: 7 }] });
+      same(shown(v), [null, ["a", "z"], false, null]);
+      assert.equal(v.button("What changed"), undefined);
+      assert.match(v.text(), /has been merged/);
+    });
+
+    it("in an earlier version it shows what has changed since, live, and asks the server for nothing", async () => {
+      const v = await view({ ...draft, draft: "main", drafts: [], seq: 2, history: [entry(1, "ann"), entry(2, "bob")] });
+      v.window.artifactViewer.open.show(1);
+      v.net.receive({ t: "version", at: 1, view: "", data: lines(["then"]), title: "Plan" });
+      v.spy();
+      await v.fromFrame({ artifact: "ready" });
+      same(shown(v), [null, ["then"], false, null]);
+      v.button("What changed").click();
+      same(shown(v), [["then"], ["a", "b"], false, null]);
+      assert.match(v.text(), /What has changed since ann's change/);
+      v.net.receive({ t: "change", entry: entry(3, "bob"), title: "Plan", seq: 3, key: "k", view: null, data: await from(draft.data, lines(["a", "c"])), restart: false });
+      same(shown(v), [["then"], ["a", "c"], false, ["a"]]);
+      v.button("What changed").click();
+      same(shown(v), [null, ["then"], false, null]);
+      v.button("What changed").click();
+      v.button("Back to now").click();
+      v.spy();
+      await v.fromFrame({ artifact: "ready" });
+      same(shown(v), [null, ["a", "c"], true, null]);
+      assert.deepEqual(compares(v), []);
+    });
+  });
+
   it("a command from the document goes on under the type's own name for it, and the answer goes back", async () => {
     const v = await view({ ...hello, type: "checklist" });
     v.fromFrame({ artifact: "command", n: 7, command: "tick", input: { id: "a" }, t: "delete" });
@@ -714,7 +807,7 @@ describe("the viewer", () => {
     it("gets a name from its title, another one when that is taken, and opens", async () => {
       const v = await listed(true);
       v.button("New").click();
-      assert.deepEqual([...v.document.querySelectorAll("[name=newtype]")].map((r) => r.value), ["html", "slides", "app", "checklist"]);
+      assert.deepEqual([...v.document.querySelectorAll("[name=newtype]")].map((r) => r.value), ["html", "slides", "app", "checklist", "board"]);
       assert.equal(v.document.querySelector("textarea"), null); // no agent, so nothing about one
       v.type("#newtitle", "Café plan: Año 2027!");
       v.document.querySelector("[value=checklist]").checked = true;

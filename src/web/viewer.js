@@ -10,7 +10,7 @@ const h = (tag, props = {}, ...children) => {
   el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
   return el;
 };
-/** The types this server has: name, label, about, icon, presents, pictures. The viewer knows none by itself. */
+/** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
 const PAGE = "M6 4h9l4 4v12H6zM15 4v4h4";
@@ -386,7 +386,7 @@ class OpenDocument {
   constructor(address) {
     this.address = address;
     [this.name, this.draft = "main"] = address.split("@");
-    this.info = null; this.present = []; this.at = null; this.old = null; this.asked = new Map(); this.loads = 0;
+    this.info = null; this.present = []; this.at = null; this.old = null; this.comparing = false; this.both = null; this.effect = null; this.asked = new Map(); this.loads = 0;
     this.bar = h("header", { className: "bar" });
     this.notice = h("div", { className: "notice", hidden: true });
     this.holder = h("div", { className: "holder" });
@@ -412,6 +412,8 @@ class OpenDocument {
   }
   /** The document brings scripts of its own. Then it only gets data, and may do less. */
   get scripted() { return this.info.data !== null && !this.info.viewer; }
+  /** Whether there are two versions to show at once: a draft and main, or an earlier version and now. Only where the type's viewer can. */
+  get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old); }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
@@ -423,6 +425,8 @@ class OpenDocument {
       document.title = m.title || m.name;
       if (!before && !single) { shelf.reveal(m.folder ?? ""); drawList(); }
       this.tellEmbedder();
+      // The server knows nothing of what this one had asked for. Until it answers, what is on show stays.
+      if (this.at === null) this.compare(this.comparing && this.canCompare);
       // After a lost connection what is running goes on, unless its code has changed: an app's, or that of the type's own viewer.
       if (this.at === null) { if (before && this.frame && (this.scripted ? before.view === m.view : before.viewer === m.viewer)) this.refresh(); else this.load(); }
       // What was sent before the connection was lost, and never answered. The server recognises what it has already done.
@@ -438,12 +442,26 @@ class OpenDocument {
       info.history.push(m.entry);
       document.title = m.title;
       if (renamed) this.tellEmbedder();
-      if (this.at === null) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, colorOf(m.entry.who)); }
+      // While it is compared with main, what the change comes to is in the next message.
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, colorOf(m.entry.who)); }
       this.drawBar(); this.drawPanel();
+    } else if (m.t === "compared") {
+      if (!this.info || !this.comparing || this.at !== null) return;
+      const had = m.first ? { before: this.info.data, data: this.info.data } : this.both;
+      if (m.why) this.both = null;
+      else {
+        const before = had ? patched(had.before, m.before) : undefined, data = had ? patched(had.data, m.data) : undefined;
+        if (before === undefined || data === undefined) { this.socket.send({ t: "sync", command: newId() }); return; }
+        this.both = { before, data };
+      }
+      this.effect = m;
+      this.refresh(m.entry?.ids, m.entry?.who, m.entry && colorOf(m.entry.who));
+      this.drawBar();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
       this.old = m;
       this.load();
+      this.drawBar();
     } else if (m.t === "history") {
       this.info.history.unshift(...m.history);
       this.info.more = m.more;
@@ -466,7 +484,7 @@ class OpenDocument {
       if (!this.info) return;
       this.info.drafts = m.drafts;
       const own = m.drafts.find((d) => d.name === this.draft);
-      if (own && own.merged !== this.info.merged) { this.info.merged = own.merged; this.refresh(); }
+      if (own && own.merged !== this.info.merged) { this.info.merged = own.merged; if (!this.canCompare && this.at === null) this.compare(false); this.refresh(); }
       this.drawBar(); this.drawPanel();
     } else if (m.t === "done") {
       this.asked.get(m.command)?.resolve(m);
@@ -495,13 +513,17 @@ class OpenDocument {
     if (net.fill) net.fill(frame, this.info.type); else frame.src = net.frame(this.info.type);
     this.holder.replaceChildren(frame);
   }
-  /** What is on show: now, or an earlier version. */
-  get shown() { return this.at === null ? this.info : { ...this.info, ...this.old }; }
+  /** What is on show: now, or an earlier version. With before, two at once: that and what came of it. */
+  get shown() {
+    if (this.at === null) return { ...this.info, ...this.both };
+    return this.comparing && this.old ? { ...this.info, before: this.old.data } : { ...this.info, ...this.old };
+  }
   /** Hands the frame the whole document. It works out what is different. An app only gets its data, because its page is already running. */
   refresh(changed, by, color) {
     if (!this.frame || !this.info) return;
-    const { data, view, pictures } = this.shown;
-    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit, theme, changed, color, ...(this.info.viewer && { data: JSON.parse(data), pictures, user: me, by }) });
+    const { data, before, view, pictures } = this.shown;
+    // Two versions at once are only to look at: what is on show then is neither the draft nor main.
+    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit && before === undefined, theme, changed, color, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me, by }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
   }
   post(message) { this.frame?.contentWindow?.postMessage(message, "*"); }
@@ -537,8 +559,15 @@ class OpenDocument {
     }
   }
 
+  /** Shows what a draft would change in main, or what has changed since an earlier version, or no longer. Of a version everything is here already. */
+  compare(on) {
+    if (this.at === null && (on || this.comparing)) this.socket.send({ t: "compare", on, command: newId() });
+    this.comparing = on;
+    if (!on) this.both = this.effect = null;
+  }
   /** An earlier version, by the number of its last change, or null for now. */
   show(at) {
+    if (at === null || this.at === null) this.compare(false);
     this.at = at; this.old = null;
     if (at === null) this.load(); else this.socket.send({ t: "version", at, command: newId() });
     this.drawBar(); this.drawPanel();
@@ -592,6 +621,7 @@ class OpenDocument {
         typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
         this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
         this.canEdit && h("button", { textContent: "Undo", title: "Take back your own last change", onclick: () => this.undo() }),
+        this.canCompare && h("button", { textContent: "What changed", ariaPressed: this.comparing, onclick: () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); } }),
         i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
         i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
         i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
@@ -600,8 +630,9 @@ class OpenDocument {
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
-    if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(`An earlier version: after ${e.who}'s change on ${when(e.ts)}.`);
+    if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(this.comparing ? `What has changed since ${e.who}'s change on ${when(e.ts)}.` : `An earlier version: after ${e.who}'s change on ${when(e.ts)}.`);
       mine = e.who === me && !e.for && e.tool !== "artifact_create" && e.undone === undefined && !i.history.some((x) => x.undone === e.seq); }
+    else if (this.effect) say.push(...this.sayEffect());
     else if (isDraft && i) say.push(i.merged ? "This draft has been merged. It can't be changed any more." : "This is a draft. Nothing here is in the main document until you merge it.");
     this.notice.hidden = !say.length;
     const back = async () => {
@@ -611,6 +642,15 @@ class OpenDocument {
       toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok);
     };
     this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [mine && h("button", { textContent: "Undo this change", onclick: async () => { const { at } = this; this.show(null); await this.undo(at); } }), h("button", { textContent: "Restore this version", onclick: back })].filter(Boolean) : [])]));
+  }
+
+  /** What the comparison with main can't show by itself. */
+  sayEffect() {
+    const { why, conflicts, problem, changes } = this.effect;
+    if (why) return [`This draft can't be compared with the main document at the moment: ${why}`];
+    return [Object.values(changes).some(Boolean) || conflicts ? "What merging this draft would change in the main document as it is now." : "Merging this draft would change nothing in the main document.",
+      conflicts && `${conflicts === 1 ? "One thing was" : `${conflicts} things were`} changed on both sides and ${conflicts === 1 ? "is" : "are"} shown as in main, until somebody decides in Merge.`,
+      problem && `It can't be merged as it is: ${problem}`].filter(Boolean);
   }
 
   /** The conversation about this document. It goes on while the panel is closed, and starts anew when the page does. */

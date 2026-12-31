@@ -38,6 +38,28 @@ artifact.viewer((element, first) => {
     return el;
   };
 
+  /** What a draft changes, or what has changed since an earlier version: now.before is how it was. */
+  const compare = () => {
+    notes.querySelectorAll(".old").forEach((el) => el.remove());
+    const before = new Map(now.before?.notes.map((n) => [n.id, n]));
+    /** Where a note was that has moved or is gone. Behind the others, and only to look at. */
+    const old = ({ text, x, y }, gone) => {
+      const el = Object.assign(document.createElement("div"), { className: gone ? "note old gone" : "note old", textContent: text, title: gone ? "Taken away" : "It was here" });
+      put(el, x, y);
+      notes.prepend(el);
+    };
+    for (const n of now.data.notes) {
+      const el = shown.get(n.id), was = before.get(n.id);
+      const moved = !!was && (was.x !== n.x || was.y !== n.y), reworded = !!was && was.text !== n.text;
+      el.classList.toggle("new", !!now.before && !was);
+      el.classList.toggle("changed", moved || reworded);
+      if (reworded) el.prepend(Object.assign(document.createElement("del"), { textContent: was.text }));
+      if (moved) old(was, false);
+      before.delete(n.id);
+    }
+    for (const was of before.values()) old(was, true);
+  };
+
   const draw = () => {
     notes.classList.toggle("movable", now.editable);
     field.hidden = !now.editable;
@@ -48,6 +70,7 @@ artifact.viewer((element, first) => {
       el.textContent = text; // as text, because anybody may have written it
       if (held?.id !== id) put(el, x, y);
     }
+    compare();
   };
 
   const target = ({ el, note, from }, e) => [

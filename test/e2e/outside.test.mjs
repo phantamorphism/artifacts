@@ -284,6 +284,39 @@ describe("three people", () => {
       await until(async () => /x="58"/.test((await mia.api("documents/stall@sorted/content")).body.markup), "the draft to change");
       assert.match((await mia.api("documents/stall/content")).body.markup, /x="48"/);
     });
+
+    it("What changed draws the draft against main, live from both sides, and the merge then does just that", async () => {
+      const look = (who) => [...board(who).querySelectorAll(".note")].filter((el) => el.className !== "note").map((el) => `${el.className}: ${el.textContent}`).sort();
+      const agent = async (tool, input) => { const r = await leo.api(`tools/${tool}`, "POST", input); assert.equal(r.body.ok, true, r.body.text); };
+      const running = board(mia);
+      assert.deepEqual(look(mia), []);
+      mia.button("What changed").click();
+      await until(() => look(mia).length, "the comparison");
+      assert.deepEqual(look(mia), ["note changed: Coffee first", "note old: Coffee first"]);
+      assert.equal(running.querySelector("input").hidden, true);
+      await agent("artifact_board_add", { artifact: "stall@sorted", text: "Paper <b>bags" });
+      await until(() => look(mia).includes("note new: Paper <b>bags"), "the draft's new note");
+      await agent("artifact_board_add", { artifact: "stall", text: "Only in main" });
+      await until(() => note(mia, "Only in main"), "main's new note");
+      assert.equal(note(mia, "Only in main").className, "note"); // not something that the draft takes away
+      await agent("artifact_read", { artifact: "stall@sorted" });
+      const { markup } = (await mia.api("documents/stall@sorted/content")).body;
+      await agent("artifact_edit", { artifact: "stall@sorted", old_string: markup.split("\n").find((l) => l.includes("Lemon tart")), new_string: "" });
+      await until(() => look(mia).includes("note old gone: Lemon tart"), "the note that the draft takes away");
+      mia.button("Undo").click(); // her own last change in the draft, from inside the comparison
+      await until(() => !look(mia).some((n) => n.includes("Coffee first")), "her move to be taken back");
+      assert.deepEqual(look(mia), ["note new: Paper <b>bags", "note old gone: Lemon tart"]);
+      assert.equal(board(mia), running);
+      const places = () => [...board(mia).querySelectorAll(".note:not(.old)")].map((el) => [el.textContent, el.style.left, el.style.top]).sort();
+      const shown = places();
+      assert.equal((await mia.api("tools/artifact_merge", "POST", { artifact: "stall@sorted", commit: true })).status, 200);
+      await until(() => /has been merged/.test(mia.viewer().body.textContent) && !look(mia).length, "the merge");
+      const pick = mia.viewer().querySelector(".tools select");
+      pick.value = "main"; pick.onchange();
+      await until(() => board(mia) && note(mia, "Only in main") && note(mia, "Paper <b>bags"), "main");
+      assert.deepEqual(places(), shown);
+      assert.deepEqual([mia.browser.blocked, mia.browser.errors], [[], []]);
+    });
   });
 
   it("New makes an empty document of any type, which nobody else sees", async () => {

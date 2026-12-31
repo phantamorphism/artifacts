@@ -95,6 +95,12 @@ export interface Viewer {
    * changed go over the wire, and every small part has a line of its own. So a list of parts is better than one long text.
    */
   data(doc: DocView): unknown;
+  /**
+   * It can show two versions at once, and what is different between them. Then people can ask for that: in a draft, to
+   * see what merging it would do, and in an earlier version, to see what has changed since. The script gets the version
+   * before as now.before, made by the same data. Left out, nobody is offered it.
+   */
+  compares?: boolean;
 }
 
 export interface DocType {
@@ -195,6 +201,7 @@ function contractProblem(type: DocType): string | null {
   if (type.viewer !== undefined) {
     if (typeof type.viewer?.script !== "string" || !type.viewer.script.trim()) return "its viewer has no script, which is the text of one, not a function or an address";
     if (typeof type.viewer.data !== "function") return "its viewer has no data, which says what the script gets";
+    if (type.viewer.compares !== undefined && typeof type.viewer.compares !== "boolean") return "its viewer has a compares that is neither true nor false";
     if (type.data) return "it has both data and a viewer. With data the documents bring scripts, and then the type's own can't be kept apart from them";
     if (type.presents) return "it has both presents and a viewer. What is presented are the parts of the view, and the viewer takes its place";
   }
