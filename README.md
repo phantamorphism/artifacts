@@ -23,6 +23,23 @@ npm start
 
 It prints a link to the viewer and the command that connects Claude Code. To talk to Claude in the viewer itself, add a line `ANTHROPIC_API_KEY=<your key>` to the file `.dev.vars` and start again, see [A model behind the chat](#a-model-behind-the-chat). The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
+### As a desktop app
+
+It also runs in [workerd-desktop](https://github.com/phantamorphism/workerd-desktop), in a window of its own. `app.json` says how. After `npm ci` here, choose **Add app** in its manager and give it this folder. Or start it by itself, from a clone of workerd-desktop:
+
+```sh
+npm start <path to>/artifacts
+```
+
+- **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because workerd-desktop lets in only the app's own windows.
+- **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
+- **For the chat**, set the secret `ANTHROPIC_API_KEY` in the manager.
+- **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
+- **Its documents are its own.** They are where workerd-desktop keeps an app's data, not in `.wrangler/state`.
+- **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
+
+After an update, run `npm ci` again before you start it.
+
 ## Integrate it
 
 `npm run pack` makes `artifacts-0.3.0.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-0.3.0.tgz`. It has no dependencies.
@@ -451,6 +468,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `src/standalone.ts`, `chat/` | The server of `npm start`, with an agent in its viewer. Not in the package |
+| `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
 
