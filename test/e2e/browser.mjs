@@ -42,7 +42,9 @@ export class Browser {
     };
     const Socket = window.WebSocket, browser = this;
     window.WebSocket = class extends Socket { constructor(to, protocols) { if (!browser.allows(page, "connect-src", String(to))) { browser.blocked.push(`socket ${to}`); throw new Error("blocked"); } super(String(to), protocols); page.socket = this; } };
-    window.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { setTimeout(() => this.fn()); } };
+    window.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { setTimeout(() => this.fn()); } disconnect() {} };
+    window.CSSStyleSheet.prototype.replaceSync ??= () => {}; // nothing is drawn here
+    window.TextEncoder ??= TextEncoder;
     window.HTMLBodyElement.prototype.getBoundingClientRect = () => ({ height: 432, width: 600, top: 0, bottom: 432, left: 0, right: 600 });
     window.structuredClone = (v) => window.JSON.parse(JSON.stringify(v));
     window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: false });
@@ -62,7 +64,16 @@ export class Browser {
       const sandbox = el.getAttribute("sandbox");
       this.open(to, { page, ...(sandbox !== null && { sandbox }), adopted: (child) => page.frames.set(el, child) }).then((child) => { if (child) el.dispatchEvent(new window.Event("load")); });
     };
-    new window.MutationObserver(() => window.document.querySelectorAll("iframe").forEach(adopt)).observe(window.document, { childList: true, subtree: true });
+    // And a script that a page puts in later, such as the chat component's: one file, without imports.
+    const later = async (el) => {
+      if (page.scripts.has(el)) return;
+      page.scripts.add(el);
+      if (!this.allows(page, "script-src", el.src)) { this.blocked.push(`script ${el.src}`); return; }
+      const text = await (await this.fetch(el.src)).text();
+      if (!page.closed) window.eval(`(() => {${text.replace(/export\s*\{[^}]*\};?\s*$/, "")}\n})()`);
+    };
+    page.scripts = new Set();
+    new window.MutationObserver(() => { window.document.querySelectorAll("iframe").forEach(adopt); window.document.querySelectorAll("script[src]").forEach(later); }).observe(window.document, { childList: true, subtree: true });
     parent?.adopted(page);
 
     // Scripts, in the order a browser runs them: inline ones, then deferred ones and modules.

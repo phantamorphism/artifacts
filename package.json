@@ -11,6 +11,7 @@
     "@cloudflare/vitest-plugin": "^1.13.2",
     "@phantamorphism/palette": "github:phantamorphism/palette#42fea88ecd293b8381c9067ef5d4be60b3f0cd96",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "chat-component": "github:phantamorphism/chat-component#54bae3fc56b2ba472e21cfe744ca3854621eae0d",
     "esbuild": "^0.28.2",
     "jsdom": "^31.3.0",
     "typescript": "^7.1.2",

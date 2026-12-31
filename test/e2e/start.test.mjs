@@ -1,57 +1,89 @@
-// npm start, with a program that plays Claude Code: the chat works without a key, and nothing of it stays behind.
+// npm start, with the real Claude Code and a stand-in for the model behind it: the chat works without a key of its own, and
+// nothing of it stays behind. Where Claude Code isn't installed, Claude's API answers instead, from the same stand-in.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Artifacts } from "../../dist/client.js";
 import { secret } from "../../scripts/dev.mjs";
+import { turn } from "../model.mjs";
 import { Browser, until } from "./browser.mjs";
-import { buttonsOf, nameOf, tellIn } from "../page.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), port = 8795, base = `http://localhost:${port}`;
 const state = mkdtempSync(join(tmpdir(), "artifacts-start-"));
-let started, out = "";
-/** Every process that belongs to this server: its port or its state is in the arguments, or it plays Claude Code. */
-const left = () => execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).split("\n").filter((l) => (l.includes(state) || /helper\/programs\/claude/.test(l)) && !l.includes("ps -axww"));
+const installed = (() => { try { execFileSync("claude", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
+let started, out = "", model;
+/** Every process that belongs to this server: its state is in the arguments, or it runs an agent for the chat. */
+const agents = () => execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).split("\n").filter((l) => /claude-agent-acp/.test(l) && l.includes(join(root, "node_modules")));
+const left = () => [...execFileSync("ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8" }).split("\n").filter((l) => l.includes(state) && !l.includes("ps -axww")), ...agents()];
+
+/** Says what to do in the words of the person: a list of calls, one after the other, or nothing for as long as it's asked to wait. */
+async function standIn() {
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    if (!request.url.startsWith("/v1/messages") || request.url.includes("count_tokens")) return response.writeHead(404, { "content-type": "application/json" }).end('{"type":"error","error":{"type":"not_found_error","message":"no"}}');
+    const { messages, tools = [], stream } = JSON.parse(body), text = (c) => (typeof c === "string" ? c : c.map((b) => b.text ?? "").join("\n"));
+    const at = messages.findLastIndex((m) => m.role === "user" && /PLAN\{/.test(text(m.content))), plan = at < 0 ? null : JSON.parse(/PLAN(\{.*\})/.exec(text(messages[at].content))[1]);
+    if (!stream) return response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "msg_1", type: "message", role: "assistant", model: "stand-in", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } }));
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    if (plan?.wait && tools.length) return response.write(": waiting\n\n");
+    const results = at < 0 ? [] : messages.slice(at).flatMap((m) => (Array.isArray(m.content) ? m.content.filter((b) => b.type === "tool_result") : []));
+    const next = plan?.calls?.[results.length], tool = next && tools.find((t) => t.name.endsWith(next[0]));
+    response.end(turn([tool ? { tool: tool.name, input: next[1] } : { text: `Finished, failed: ${results.filter((r) => r.is_error).length}` }]));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  return { address: `http://127.0.0.1:${server.address().port}`, stop: () => { server.closeAllConnections(); server.close(); } };
+}
 
 before(async () => {
-  started = spawn(process.execPath, ["scripts/start.mjs", "--port", String(port), "--persist-to", state, "--inspector-port", "0"], { cwd: root, env: { ...process.env, PATH: [fileURLToPath(new URL("../helper/programs", import.meta.url)), process.env.PATH].join(delimiter) } });
+  model = await standIn();
+  const key = "sk-ant-api03-only-for-tests", api = installed ? [] : ["--var", `ANTHROPIC_API_KEY:${key}`, "--var", `ANTHROPIC_BASE_URL:${model.address}`];
+  started = spawn(process.execPath, ["scripts/start.mjs", "--port", String(port), "--persist-to", state, "--inspector-port", "0", ...api], { cwd: root, env: { ...process.env, ANTHROPIC_BASE_URL: model.address, ANTHROPIC_API_KEY: key, ANTHROPIC_AUTH_TOKEN: "" } });
   for (const stream of [started.stdout, started.stderr]) stream.on("data", (text) => { out += text; });
-  for (let i = 0; i < 240 && !/answers in the chat|started\.exitCode/.test(out) && started.exitCode === null; i++) await new Promise((r) => setTimeout(r, 250));
+  for (let i = 0; i < 240 && !/answers in the chat/.test(out) && started.exitCode === null; i++) await new Promise((r) => setTimeout(r, 250));
 });
-after(() => { started.kill("SIGKILL"); rmSync(state, { recursive: true, force: true }); });
+after(() => { started.kill("SIGKILL"); model.stop(); rmSync(state, { recursive: true, force: true }); });
+
+/** What the element in the page does, without the element: jsdom can't draw it. */
+async function chatOf(pass) {
+  const socket = new WebSocket(`${base.replace("http", "ws")}/chat/live/main`, ["chat", `pass.${pass}`]), page = { messages: [], ask(plan) { socket.send(JSON.stringify({ t: "send", id: crypto.randomUUID(), text: `PLAN${JSON.stringify(plan)}`, files: [], context: null })); }, stop: () => socket.send('{"t":"stop"}'), close: () => socket.close() };
+  socket.onmessage = ({ data }) => { const m = JSON.parse(data); if (m.t === "open") page.messages = m.messages; if (m.t === "message") { const at = page.messages.findIndex((x) => x.id === m.message.id); if (at < 0) page.messages.push(m.message); else page.messages[at] = m.message; } };
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("refused")); });
+  page.last = () => page.messages.at(-1);
+  return page;
+}
 
 describe("npm start", () => {
-  it("says who answers, and that one changes the open document live, without a key", async () => {
-    assert.match(out, /Claude Code answers in the chat\./);
-    const artifacts = new Artifacts({ url: base, secret });
+  it("says who answers, and that one changes the open document live", async (t) => {
+    assert.match(out, installed ? /Claude Code answers in the chat\./ : /Claude answers in the chat\./);
+    const artifacts = new Artifacts({ url: base, secret }), pass = await artifacts.passFor({ id: "mia", name: "Mia" });
     await artifacts.create({ name: "plan", type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>We start in May.</p></article>", access: { members: { "user:mia": "edit" } } });
-    const browser = new Browser(), page = await browser.open(`${base}/view#doc=plan&pass=${await artifacts.passFor({ id: "mia", name: "Mia" })}`);
-    const button = (name) => buttonsOf(page.window.document).find((b) => nameOf(b) === name);
+    const browser = new Browser(), page = await browser.open(`${base}/view#doc=plan&pass=${pass}`), chat = await chatOf(pass);
     const text = () => browser.pages.findLast((p) => p.parent && Browser.shown(p))?.window.document.body.textContent ?? "";
-    const panel = () => page.window.document.querySelector("#panel").textContent;
-    const say = (plan) => tellIn(page.window.document.querySelector("#panel textarea"), JSON.stringify(plan));
     await until(() => /in May/.test(text()), "the document");
-    await until(() => button("Chat"), "the button").then((b) => b.click());
-    say({ calls: [["artifact_read", { artifact: "plan" }], ["artifact_edit", { artifact: "plan", old_string: "in May", new_string: "in June" }], ["artifact_delete", { artifact: "plan" }]] });
+    chat.ask({ calls: [["artifact_read", { artifact: "plan" }], ["artifact_edit", { artifact: "plan", old_string: "in May", new_string: "in June" }], ["artifact_delete", { artifact: "plan" }]] });
     await until(() => /in June/.test(text()), "the change");
-    await until(() => button("Send") && !button("Send").hidden, "its end");
-    assert.match(panel(), /failed: /); // deleting is more than Mia may do, and more than the chat ever may
+    await until(() => chat.last().state === "done", "its end");
+    assert.match(JSON.stringify(chat.last().parts), /failed: 1/); // deleting is more than Mia may do, and more than the chat ever may
     const { name, for: whom } = (await artifacts.changes("plan")).at(-1);
-    assert.deepEqual([name, whom], ["Claude Code", "Mia"]);
-    button("Undo").click(); // Mia's own button
+    assert.deepEqual([name, whom], [installed ? "Claude Code" : "Claude", "Mia"]);
+    [...page.window.document.querySelectorAll("button")].find((b) => b.textContent === "Undo").click(); // Mia's own button
     await until(() => /in May/.test(text()), "it to be taken back");
-    say({ wait: true });
-    await until(() => left().some((l) => /programs\/claude/.test(l)) && /waiting/.test(panel()), "the program");
-    button("Stop").click();
-    await until(() => !left().some((l) => /programs\/claude/.test(l)), "the program to end");
     assert.deepEqual([browser.blocked, browser.errors], [[], []]);
-    say({ wait: true });
-    await until(() => left().some((l) => /programs\/claude/.test(l)), "another one");
-    browser.close();
+    if (installed) {
+      chat.ask({ wait: true });
+      await until(() => agents().length > 0, "the program");
+      chat.stop();
+      await until(() => agents().length === 0, "the program to end");
+      chat.ask({ wait: true });
+      await until(() => agents().length > 0, "another one");
+    } else t.diagnostic("Claude Code isn't installed here, so nothing was tried that needs it");
+    chat.close(); browser.close();
   });
   it("leaves nothing running when it is killed, with somebody still talking to it", async () => {
     assert.ok(left().length > 2);

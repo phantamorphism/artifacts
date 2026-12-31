@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. If Claude Code or Codex is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat](#the-chat) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. If Claude Code is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat of this server](#the-chat-of-this-server) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ### As a desktop app
 
@@ -33,7 +33,7 @@ npm start <path to>/artifacts
 
 - **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because workerd-desktop lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
-- **The chat works there too.** `app.json` starts the helper for Claude Code and Codex beside the app, over a Unix socket. It needs Node 22 or later, and without it only those two are missing. API keys and the other settings of [the chat](#the-chat) are secrets in the manager.
+- **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the manager.
 - **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
 - **Its documents are its own.** They are where workerd-desktop keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
@@ -242,6 +242,20 @@ Each document takes the steps it is missing when it is next opened, and the hist
 
 If you take a type away, its documents stay. They are in the list, can be shared and deleted, and say what is missing. They open again when the type is back. So a type's name is permanent.
 
+## The chat of this server
+
+**This is a trial.** `npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer. It floats over the document or stands beside it as a sidebar, and everybody has many chats, one of which can start, tell, read and stop the others. The package still has the chat described under [The chat](#the-chat), and hosts that use it notice nothing.
+
+- **Chats belong to a person,** not to a document. They are kept on the server, and what is open goes along with each message. So give each person an ID of their own: whoever shares one shares the chats.
+- **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more.
+- **A pass for one document** has chats of its own, and a pass that is only good for looking has none.
+- **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code` or `workers-ai`, or `off`. Without it, people pick in the chat. `codex` isn't there. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another.
+- **A page that brings an agent of its own** has the panel for that, as before.
+
+`chats/index.ts` is all that stands between the two, and `serveArtifacts({ chats: "/chat" })` tells the viewer where the component is. It needs the bindings `CHATS` and `CHAT_DESKS`, see `wrangler.jsonc`.
+
+To run it beside another server of this kind, in a folder of its own: `npm start -- --port 8802`.
+
 ## The chat
 
 A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. The same chat makes new documents, under **New**.
@@ -281,7 +295,7 @@ const helper = await startHelper({ secret }); // the server's ARTIFACTS_SECRET
 leashed("wrangler", ["dev", "--var", `ARTIFACTS_CHAT_HELPER:${helper.address}`]);
 ```
 
-`npm start` does this, see `scripts/start.mjs`. `ARTIFACTS_CHAT_HELPER` can also be a service binding, such as an external server on a Unix socket in workerd. As a program of its own it is `node dist/helper.js --socket <path>`.
+`scripts/start.mjs` does the same for the chat component's helper. `ARTIFACTS_CHAT_HELPER` can also be a service binding, such as an external server on a Unix socket in workerd. As a program of its own it is `node dist/helper.js --socket <path>`.
 
 - **Nothing stays behind.** The helper lives in the process that starts it. When that ends, also when it is killed, every program it runs ends too. So does what you start with `leashed`. Stop in the chat ends the program at once, and so does closing the page.
 - **Only your server can use it.** It listens on this machine only, and takes only requests that are signed with a key made from `ARTIFACTS_SECRET`. Web pages are refused.

@@ -10,6 +10,9 @@ import type { Pass } from "./pass";
 const MAX = { body: 300_000, text: 20_000, before: 40 };
 const refuse = (status: number, text: string) => Response.json({ ok: false, text }, { status });
 
+/** Whether the chat is for whoever has this pass. Whoever has only a link to look at something doesn't spend what the chat costs. */
+export const mayChat = (pass: Pick<Pass, "kind" | "max" | "grant">): boolean => pass.kind === "person" && pass.max !== "view" && (!pass.grant || Object.values(pass.grant).some((role) => atLeast(role, "edit")));
+
 /** GET says who answers here, if anybody does. POST has it answer the person whose pass it is, with their access and never more. */
 export async function talk(chat: Chat | undefined, request: Request, env: ArtifactsEnv, base: string, server: (request: Request) => Promise<Response>): Promise<Response> {
   const authorization = request.headers.get("authorization") ?? "";
@@ -19,8 +22,7 @@ export async function talk(chat: Chat | undefined, request: Request, env: Artifa
   if (no) return no;
   if (request.method !== "GET" && request.method !== "POST") return refuse(405, "Use GET or POST.");
   const person = await openPass(env.ARTIFACTS_SECRET, authorization.replace(/^Bearer /i, "")) as unknown as Pass;
-  // Whoever has only a link to look at something doesn't spend what the chat costs.
-  const may = person.kind === "person" && person.max !== "view" && (!person.grant || Object.values(person.grant).some((role) => atLeast(role, "edit")));
+  const may = mayChat(person);
   const behind = chat && may ? await chat.behind(env as unknown as Record<string, unknown>) : null;
   if (request.method === "GET") return Response.json(behind ? { name: behind.name, ...("problem" in behind && { problem: behind.problem }) } : { name: null }, { headers: { "cache-control": "no-store" } });
   if (person.kind !== "person") return refuse(403, "The chat is for people. Agents have the tools.");

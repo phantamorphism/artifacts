@@ -8,12 +8,14 @@
     "web": {
       "main": "src/desktop.ts",
       "compatibilityFlags": ["nodejs_compat"],
-      "objects": { "Artifact": {}, "ArtifactIndex": {}, "Desk": {} },
+      "objects": { "Artifact": {}, "ArtifactIndex": {}, "Desk": {}, "Chat": {}, "ChatDesk": {} },
       "bindings": {
         "ARTIFACTS": { "object": "Artifact" },
         "ARTIFACT_INDEX": { "object": "ArtifactIndex" },
         "DESK": { "object": "Desk" },
-        "ARTIFACTS_CHAT_HELPER": { "service": "chat-helper" },
+        "CHATS": { "object": "Chat" },
+        "CHAT_DESKS": { "object": "ChatDesk" },
+        "CHAT_HELPER": { "service": "chat-helper" },
         "ARTIFACTS_CHAT": { "secret": "ARTIFACTS_CHAT" },
         "ARTIFACTS_CHAT_MODEL": { "secret": "ARTIFACTS_CHAT_MODEL" },
         "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" },

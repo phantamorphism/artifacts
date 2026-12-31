@@ -7,10 +7,13 @@
   "durable_objects": {
     "bindings": [
       { "name": "ARTIFACTS", "class_name": "Artifact" },
-      { "name": "ARTIFACT_INDEX", "class_name": "ArtifactIndex" }
+      { "name": "ARTIFACT_INDEX", "class_name": "ArtifactIndex" },
+      // The chat component's. The names of the bindings are fixed there too.
+      { "name": "CHATS", "class_name": "Chat" },
+      { "name": "CHAT_DESKS", "class_name": "ChatDesk" }
     ]
   },
-  "migrations": [{ "tag": "artifacts-v1", "new_sqlite_classes": ["Artifact", "ArtifactIndex"] }],
+  "migrations": [{ "tag": "artifacts-v1", "new_sqlite_classes": ["Artifact", "ArtifactIndex"] }, { "tag": "chat-v1", "new_sqlite_classes": ["Chat", "ChatDesk"] }],
   // Origins of pages that may show a document in a frame, with spaces between. Its own origin always may.
   "vars": { "ARTIFACTS_FRAME_ANCESTORS": "" },
   // The secret is ARTIFACTS_SECRET. npm start makes one in .dev.vars. For Cloudflare: wrangler secret put ARTIFACTS_SECRET
