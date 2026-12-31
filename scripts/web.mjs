@@ -11,7 +11,7 @@ export const files = Object.fromEntries(readdirSync(new URL("src/web/", root)).s
 // Palette goes into the viewer's own two files, so that nothing else has to be served or allowed. package.json says which commit of it.
 const palette = (path) => read(`node_modules/@phantamorphism/palette/${path}`);
 files["viewer.css"] = [palette("dist/palette.css"), palette("looks/artifacts.css"), files["viewer.css"]].join("\n");
-files["viewer.js"] = buildSync({ entryPoints: [fileURLToPath(new URL("src/web/viewer.js", root))], bundle: true, write: false, format: "iife", target: "es2022", legalComments: "inline", logLevel: "warning" }).outputFiles[0].text;
+files["viewer.js"] = buildSync({ absWorkingDir: fileURLToPath(root), entryPoints: ["src/web/viewer.js"], bundle: true, write: false, format: "iife", target: "es2022", legalComments: "inline", logLevel: "warning" }).outputFiles[0].text;
 const guides = Object.fromEntries(readdirSync(new URL("skills/", root)).sort().map((name) => [name, read(`skills/${name}/SKILL.md`)]));
 const version = `${JSON.parse(read("package.json")).version}-${createHash("sha256").update(JSON.stringify(files)).digest("hex").slice(0, 8)}`;
 const text = `// Made by scripts/web.mjs from src/web and skills. Don't edit.
