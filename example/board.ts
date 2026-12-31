@@ -51,6 +51,7 @@ export const board = defineType({
   // The viewer gets the notes and draws them. It is trusted like the rest of the type, and what is in the notes isn't.
   viewer: {
     script,
+    compares: true, // it can draw what a draft changes: see now.before in the script
     data: (doc) => ({ notes: doc.nodes.get(doc.root)!.children.map((id) => { const { "#text": text = "", x = "0", y = "0" } = doc.nodes.get(id)!.props; return { id, text, x: Number(x), y: Number(y) }; }) }),
   },
   // For whoever reads it without a browser, and in the place of the viewer if that ever fails.
@@ -62,5 +63,7 @@ export const board = defineType({
 .notes{position:relative;background:var(--panel);border-radius:10px}
 .note{position:absolute;max-width:13rem;padding:.7rem .9rem;font:inherit;text-align:start;color:inherit;background:light-dark(#fff3c9,#4a3d14);border:0;border-radius:4px;box-shadow:0 1px 4px #0003;overflow-wrap:anywhere;touch-action:none;user-select:none}
 .movable .note{cursor:grab}
+.note.new{outline:3px solid light-dark(#2b8a3e,#69db7c)}.note.changed{outline:3px solid light-dark(#1c7ed6,#74c0fc)}
+.note.old{background:none;border:2px dashed var(--soft);box-shadow:none;opacity:.7}.note.gone{text-decoration:line-through}.note del{display:block;opacity:.7}
 #viewer input{padding:.6rem .7rem;font:inherit;color:inherit;background:none;border:1px solid var(--line);border-radius:7px}#viewer input[hidden]{display:none}`,
 });

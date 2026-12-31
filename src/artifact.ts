@@ -48,6 +48,8 @@ export interface Replacement { old_string: string; new_string: string; replace_a
 export interface Info extends Listed { role: Role; seq: number; access: Access | null }
 /** What a viewer shows. The data of an app comes as text with a line per record, so that both can travel as line patches. */
 interface Shown { view: string; data: string | null }
+/** What a type's own viewer gets of main as it is, and as it would be with a draft merged into it. */
+interface Compared { before: string; data: string }
 
 const SHOW_MAX = 4000;
 const HOW = "If you still want the change, read it again first, or use the whole current text as old_string.";
@@ -65,6 +67,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private readonly live: Live;
   /** What the viewers of each draft were last sent. Lost when the object sleeps, and then a viewer finds out by the checksum. */
   private shown = new Map<string, Shown>();
+  /** The same for the viewers that compare a draft with main: see comparison. */
+  private compared = new Map<string, Compared>();
 
   constructor(ctx: DurableObjectState, env: ArtifactsEnv) {
     super(ctx, env);
@@ -501,6 +505,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     await this.ctx.storage.deleteAll();
     this.store = new Store(this.ctx.storage);
     this.shown.clear();
+    this.compared.clear();
     this.stuck.clear();
   }
 
@@ -651,6 +656,11 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
         const old = this.version(draft, message.at!);
         if (old) send({ t: "version", at: message.at, ...old }); else bad("there is no such version");
       } catch (e) { if (!(e instanceof EditError)) throw e; bad(e.message); }
+    } else if (message.t === "compare" && typeof message.on === "boolean") {
+      const first = message.on ? this.comparison(draft, true) : null;
+      if (message.on && !first) return bad("there is nothing to compare here");
+      this.live.compare(socket, message.on);
+      if (first) send(first);
     } else if (message.t === "restore" && Number.isInteger(message.at)) {
       answer(this.restoreVersion(caller, draft, message.at!, command));
     } else if (message.t === "fork" && typeof message.draft === "string") {
@@ -1016,7 +1026,52 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
         // New code means that a running page has to start again. New data doesn't.
         restart: type.data !== undefined && type.view(before) !== type.view(doc) });
     } else this.shown.delete(line.name);
+    this.compareAgain(line.name, command);
     if (line.name === MAIN) { this.unlisted(); this.ctx.waitUntil(this.report()); }
+  }
+
+  /**
+   * What merging a draft would do, for a viewer that shows two versions at once: main as it is now, and main with the
+   * draft merged into it. Not the draft as it stands: it lacks what main has got since the draft was made, and that would
+   * look as if the draft took it away. Where a merge would ask, the result has what is in main.
+   *
+   * Whoever can open a draft can open main, because access belongs to the document. If a draft ever gets access of its
+   * own, whoever asks for this has to be allowed to see main as well.
+   *
+   * first: for somebody who has only seen the draft, so the two come as what is different from that. After that, each
+   * comes as what is different from before. Null where there is nothing to compare.
+   */
+  private comparison(draft: string, first: boolean): object | null {
+    let main, line, type;
+    try { ({ type } = this); [main, line] = [this.line(MAIN), this.line(draft)]; } catch (e) { return this.incomparable(draft, e); }
+    if (draft === MAIN || line.merged || !type.viewer?.compares) return null;
+    try {
+      const merged = merge(type, this.at(draft, line.forked), main.doc, line.doc);
+      const now: Compared = { before: forViewer(type, main.doc), data: forViewer(type, merged.doc) };
+      const known = first ? undefined : this.compared.get(draft);
+      const own = known ? "" : this.shown.get(draft)?.data ?? forViewer(type, line.doc);
+      const had = known ?? { before: own, data: own };
+      this.compared.set(draft, now);
+      return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), conflicts: merged.conflicts.length,
+        problem: merged.conflicts.length ? null : this.problem(type, merged.doc, merged.ops) };
+    } catch (e) { return this.incomparable(draft, e); }
+  }
+  /** Says why it can't be compared at the moment. An error here never stops the change that somebody is making. */
+  private incomparable(draft: string, e: unknown): object {
+    this.compared.delete(draft);
+    if (!(e instanceof EditError)) console.error("Comparing a draft failed:", e);
+    return { t: "compared", why: e instanceof EditError ? e.message : "something went wrong on the server" };
+  }
+  /** After a change to main or to a draft, for whoever is comparing. When nobody is, nothing is worked out. */
+  private compareAgain(changed: string, command: Command): void {
+    const { who, ids, draft: merged } = entry(command);
+    const all = this.live.compared();
+    for (const draft of this.compared.keys()) if (!all.includes(draft)) this.compared.delete(draft);
+    for (const draft of all) {
+      if (draft === merged) continue; // it is in main now, and closed in a moment
+      const news = changed === MAIN || changed === draft ? this.comparison(draft, false) : null;
+      if (news) this.live.tellComparing(draft, { ...news, entry: { who, ids } });
+    }
   }
 
   private draftsChanged(): void {

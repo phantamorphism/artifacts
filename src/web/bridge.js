@@ -253,17 +253,17 @@
       wanted: "viewer" in document.documentElement.dataset,
       start: null, // what the type's script handed over
       running: null, // what that returned, for as long as it is on show
-      at: null, // what it was last given
+      at: null, // what it was last given: data, before, user
       selects: false, // it says itself what is selected
       system: "viewer" in document.documentElement.dataset ? matchMedia("(prefers-color-scheme: dark)") : null,
       theme: () => document.documentElement.style.colorScheme || (own.system.matches ? "dark" : "light"),
       failed(e) { report(e?.message ?? e); console.error(e); },
       end() { const { running } = own; own.running = null; own.selects = false; try { running?.end?.(); } catch (e) { own.failed(e); } },
       /** Hands it what there is now. It starts when it isn't running, or can't take a change. Whether it is on show then. */
-      draw(data, user, changed = null) {
+      draw({ data, before, user }, changed = null) {
         // Each time a copy, so that nothing it does to one reaches the next.
-        const now = () => ({ data: structuredClone(data), user, editable, theme: own.theme(), changed });
-        own.at = { data, user, theme: own.theme() };
+        const now = () => ({ data: structuredClone(data), ...(before !== undefined && { before: structuredClone(before) }), user, editable, theme: own.theme(), changed });
+        own.at = { data, before, user, theme: own.theme() };
         if (own.running?.update) try { own.running.update(now()); return true; } catch (e) { own.failed(e); }
         own.end();
         const element = document.createElement("div");
@@ -276,7 +276,7 @@
           return true;
         } catch (e) { own.failed(e); own.selects = false; document.body.replaceChildren(); return false; }
       },
-      again() { if (own.running && own.at.theme !== own.theme()) own.draw(own.at.data, own.at.user); },
+      again() { if (own.running && own.at.theme !== own.theme()) own.draw(own.at); },
     };
     if (own.wanted) {
       own.system.addEventListener("change", own.again);
@@ -305,7 +305,7 @@
       if (m.pictures) pictures = m.pictures;
       if (own.wanted && !own.start && !begun && !reported) report("The viewer of this type didn't start, so this is its plain view.");
       // Whoever is typing in the plain view is left alone.
-      if (!own.start || editing || !own.draw(m.data, m.user, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
+      if (!own.start || editing || !own.draw(m, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
       if (at !== null) turn(at);
       if (m.changed) mark(m.changed, m.color);
       if (!begun) { begun = true; measure(); }

@@ -12,8 +12,15 @@ export interface Now<D = unknown> {
   /** What the type's viewer.data returned, for the document, draft or earlier version that is on show. */
   data: D;
   /**
-   * Whether commands can run at the moment. Not for somebody who may only view, nor in an earlier version or a merged
-   * draft. The server checks it again, so this only decides what to offer. It can change while the viewer runs.
+   * Only for a type whose viewer has compares, and only while the reader wants to see what changed. Then there are two
+   * versions to show at once: this one, and data, which is what came of it. In a draft they are main as it is now, and
+   * main with the draft merged into it. In an earlier version they are that version, and now. Both are live, and made by
+   * the same viewer.data, so what is the same thing has the same ID in both. Nothing is editable then.
+   */
+  before?: D;
+  /**
+   * Whether commands can run at the moment. Not for somebody who may only view, nor in an earlier version, a merged
+   * draft or a comparison. The server checks it again, so this only decides what to offer. It can change while the viewer runs.
    */
   editable: boolean;
   /** What is on show, whether the page around it or the reader's system decided it. */
@@ -30,7 +37,7 @@ export interface Now<D = unknown> {
 /** What start returns. */
 export interface Running<D = unknown> {
   /**
-   * Something is new: the data, the theme, or whether it is editable. Left out, or when it throws, the viewer is ended
+   * Something is new: the data, what it is compared with, the theme, or whether it is editable. Left out, or when it throws, the viewer is ended
    * and started again. Then whatever only it knows is lost, such as how far somebody has zoomed in.
    */
   update?(now: Now<D>): void;

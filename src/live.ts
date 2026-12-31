@@ -6,7 +6,7 @@ import type { Answers } from "./core/merge";
 
 /** What the viewer may send. Everything arrives from a browser, so nothing in it is trusted. */
 export interface ClientMessage {
-  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture";
+  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture" | "compare";
   image?: string;
   /** Made up by the client, so that a message sent twice counts once. */
   command: string;
@@ -18,9 +18,11 @@ export interface ClientMessage {
   /** A version, by the number of its last change. */
   at?: number;
   commit?: boolean; answers?: Answers;
+  /** Whether to go on hearing what merging this draft would do. */
+  on?: boolean;
 }
 
-interface Attachment { caller: Caller; draft: string; role: Role }
+interface Attachment { caller: Caller; draft: string; role: Role; compares?: boolean }
 export interface Present { id: string; name: string; for?: string; kind: string; draft: string; tool: string | null; at: number; changed?: number; done?: boolean }
 
 const ACTIVE_MS = 60_000;
@@ -60,21 +62,28 @@ export class Live {
   watched(draft: string): boolean { return this.sockets(draft).length > 0; }
 
   /** Sends to everyone looking at a draft, or to everyone. The message is only made if there is someone to read it. */
-  tell(draft: string | null, message: object | (() => object), except?: WebSocket): void {
-    const sockets = this.sockets(draft, except);
+  tell(draft: string | null, message: object | (() => object), except?: WebSocket): void { this.send(this.sockets(draft, except), message); }
+  private send(sockets: WebSocket[], message: object | (() => object)): void {
     if (!sockets.length) return;
     const text = JSON.stringify(typeof message === "function" ? message() : message);
     for (const socket of sockets) try { socket.send(text); } catch { /* it is closing */ }
   }
 
+  /** Somebody looking at a draft wants to see what merging it would do, or no longer. Kept with the connection, so it outlasts a sleep. */
+  compare(socket: WebSocket, compares: boolean): void { socket.serializeAttachment({ ...this.who(socket), compares } satisfies Attachment); }
+  private comparing(draft: string | null): WebSocket[] { return this.sockets(draft).filter((socket) => this.who(socket).compares); }
+  /** The drafts that somebody is comparing. */
+  compared(): string[] { return [...new Set(this.comparing(null).map((socket) => this.who(socket).draft))]; }
+  tellComparing(draft: string, message: object): void { this.send(this.comparing(draft), message); }
+
   /** After a change of access: closes the connections that may no longer be here, and tells the others what they may do now. */
   recheck(roleOf: (caller: Caller) => Role | null): void {
     for (const socket of this.sockets(null)) {
-      const { caller, draft, role } = this.who(socket);
+      const had = this.who(socket), { caller, role } = had;
       const now = roleOf(caller);
       if (now === null) { hangUp(socket, CLOSE.noAccess, "You no longer have access to this document."); continue; }
       if (now === role) continue;
-      socket.serializeAttachment({ caller, draft, role: now } satisfies Attachment);
+      socket.serializeAttachment({ ...had, role: now } satisfies Attachment);
       socket.send(JSON.stringify({ t: "role", role: now }));
     }
   }

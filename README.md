@@ -173,7 +173,7 @@ artifact.viewer((element, now) => {
 
 | | |
 |---|---|
-| `now` | `{ data, editable, theme, user, changed }`, all there is to know at one moment |
+| `now` | `{ data, before, editable, theme, user, changed }`, all there is to know at one moment. `before` is only there in a comparison, see below |
 | `update(now)` | Called when any of it is new: a change by anybody, another theme, other access. The script goes on running. Without `update` it is ended and started again |
 | `artifact.run(command, input)` | Runs a command in the name of whoever is looking, with the same checks as a press in a view. Resolves with `{ ok, text }` |
 | `artifact.select(ids, text)` | What is selected, for the agent beside the document |
@@ -184,9 +184,33 @@ The types are in `artifacts/viewer`. What to know:
 - **The script is the type's, so it is trusted. The document isn't.** The frame lets in this one script, by an address that has its fingerprint in it. So nothing in a document runs, even if your script puts it into the page as HTML. The data holds text as people wrote it, so still show it with `textContent`.
 - **It is as shut in as everything else in the frame:** no network, no storage, no `eval`, no workers, no downloads. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
 - **Bundle it into one file that isn't a module**, such as with `esbuild --bundle --minify --format=iife`. A browser fetches it once and keeps it until it changes, so it may be large. Anybody can fetch it, so it holds no secrets.
-- **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document, one at a time.
+- **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document.
 - **HTML elements with `data-id`** light up when that part changes, and text marked in them counts as selected, as in a view. For SVG, a canvas, or a library that draws later, use `now.changed` and `artifact.select`. `data-edit` and `data-command` belong to views and do nothing in what a script draws.
 - **`view` is still needed.** It is on show, and works, where the script doesn't start, and it is the `html` of the HTTP interface. A type with a viewer can't have `presents`, nor `data`, which is for documents that bring scripts.
+
+### Show what a draft changes
+
+If your viewer can draw two versions at once, say so, and people get a button **What changed**:
+
+```ts
+viewer: { script, compares: true, data: (doc) => ({ notes: notesOf(doc) }) },
+```
+
+```js
+update(now) { drawing.show(now.data.notes, { before: now.before?.notes }); } // before is only there while they compare
+```
+
+| | `now.before` | `now.data` |
+|---|---|---|
+| In a draft | Main, as it is now | Main with the draft merged into it |
+| In an earlier version | That version | Now |
+
+- **It shows what a merge would do**, which isn't the same as the draft next to main. A draft lacks what main has got since it was made, and that would look as if the draft took it away. Where both changed the same thing, the result has what is in main, and the page says how many of those there are.
+- **Both are live.** A change to the draft or to main comes as an `update`. Only lines that changed are sent, and nothing extra while nobody compares.
+- **It is only to look at,** so `editable` is `false`.
+- **Both come from your `data`,** so a thing that is in both has the same ID in both.
+
+Leave out `compares` and there is no button. `example/board.ts` has it.
 
 ### When a contract changes
 
@@ -327,7 +351,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
-- **A draft beside the main document in a type's own viewer.** It gets one of the two at a time.
+- **What a draft changes, in a type without a viewer of its own.** There, the merge panel says it in words.
 - **An agent in the viewer that is opened on its own**, as `npm start` does. The adapter is in the page around it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.

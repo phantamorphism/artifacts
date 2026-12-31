@@ -9,7 +9,7 @@ import { command, defineType, EditError, escape, only } from "../src/contract";
 import type { Doc, DocType, Edit } from "../src/contract";
 import { readInput } from "../src/core/input";
 import type { Input } from "../src/core/input";
-import { applyLines } from "../src/core/patch";
+import { applyLines, sum } from "../src/core/patch";
 import { Types } from "../src/registry";
 import { serveArtifacts } from "../src/serve";
 import { signPass } from "../src/pass";
@@ -482,6 +482,137 @@ describe("a type's own viewer", () => {
     expect(seen[2]).not.toBe(seen[0]);
   });
 
+  describe("shows what a draft changes", () => {
+    const both = (more: Partial<DocType> = {}, data = (doc: Doc): unknown => ({ lines: lines(doc) })) => note({ viewer: { script, data, compares: true }, ...more });
+    const text = (json: string) => JSON.parse(json).lines.map((l: { text: string }) => l.text);
+    const change = (o: any, was: string, now: string, draft = "main") => { o.read(ann, draft); const done: R = o.edit(ann, draft, [{ old_string: `>${was}<`, new_string: `>${now}<` }]); expect(done.text).toContain("Applied"); };
+    const add = (o: any, line: string, draft = "main") => { o.read(ann, draft); expect((o.edit(ann, draft, [{ old_string: "</note>", new_string: `<line>${line}</line></note>` }]) as R).ok).toBe(true); };
+    const start = async (o: any, names = ["one", "two", "three"]) => { await o.create(ann, "x", "note", "N", `<note title="N">${names.map((n) => `<line>${n}</line>`).join("")}</note>`); o.fork(ann, "d"); };
+    /** Somebody who looks at a draft, and follows the messages as the page does. ask goes to the object that this test made. */
+    const look = async (o: any, draft = "d") => {
+      const known = new Set(o.ctx.getWebSockets());
+      const got = await watch(o, draft);
+      const socket = o.ctx.getWebSockets().find((s: WebSocket) => !known.has(s));
+      let n = 0;
+      return {
+        got, all: (t: string) => got.filter((m) => m.t === t),
+        ask: (message: object, to = o) => to.webSocketMessage(socket, JSON.stringify({ command: `look-${++n}`, ...message })),
+        /** Waits for so many answers, and says what is on show after the last. */
+        async sees(answers: number) {
+          await until(() => got.filter((m) => m.t === "compared").length >= answers);
+          let own = "", now: { before: string; data: string } | null = null;
+          const next = (had: string, c: any) => { if (!c) return had; if (c.full !== undefined) return c.full; expect(sum(had)).toBe(c.sum); return applyLines(had, c.patch); };
+          for (const m of got) {
+            if (m.t === "hello") own = m.data;
+            if (m.t === "change") own = next(own, m.data);
+            if (m.t !== "compared") continue;
+            if (m.why) { now = null; continue; }
+            const had: { before: string; data: string } = m.first ? { before: own, data: own } : now!;
+            now = { before: next(had.before, m.before), data: next(had.data, m.data) };
+          }
+          return now && { before: text(now.before), data: text(now.data) };
+        },
+      };
+    };
+
+    it("against main as it is now, and as it would be after the merge, which is what the merge then does", () => on(fresh("both"), [both()], async (o) => {
+      await start(o);
+      change(o, "one", "ONE", "d"); add(o, "from the draft", "d");
+      change(o, "three", "THREE"); // main has gone on
+      const v = await look(o);
+      v.ask({ t: "compare", on: true });
+      const seen = (await v.sees(1))!;
+      expect(seen).toEqual({ before: ["one", "two", "THREE"], data: ["ONE", "two", "THREE", "from the draft"] });
+      expect(v.all("compared")[0]).toMatchObject({ first: true, conflicts: 0, problem: null, changes: { set: 1, insert: 1, move: 0, delete: 0 } });
+      expect(o.merge(ann, "d", true).ok).toBe(true);
+      expect(text(o.version("main", o.store.seq).data)).toEqual(seen.data);
+      change(o, "two", "TWO"); // it is merged, so there is nothing more to say
+      await until(() => v.all("drafts").some((m) => m.drafts[0].merged));
+      expect(v.all("compared")).toHaveLength(1);
+    }));
+
+    it("follows both, sends only the lines that changed, and nothing to or because of whoever doesn't ask", () => {
+      const made = { n: 0 };
+      return on(fresh("both"), [both({}, (doc) => { made.n++; return { lines: lines(doc) }; })], async (o) => {
+        await start(o, Array.from({ length: 400 }, (_, i) => `line ${i}`));
+        const [a, b, c] = [await look(o), await look(o), await look(o, "main")];
+        const cost = (run: () => void) => { const n = made.n; run(); return made.n - n; };
+        const alone = cost(() => change(o, "line 1", "first", "d"));
+        a.ask({ t: "compare", on: true });
+        await a.sees(1);
+        change(o, "line 2", "second", "d");
+        change(o, "line 300", "main's");
+        const seen = (await a.sees(3))!;
+        expect([seen.before[1], seen.data[1], seen.before[2], seen.data[2], seen.before[300], seen.data[300]]).toEqual(["line 1", "first", "line 2", "second", "main's", "main's"]);
+        for (const m of a.all("compared")) expect(JSON.stringify(m).length).toBeLessThan(450);
+        expect(a.all("compared").at(-1).entry).toMatchObject({ who: "ann", ids: [expect.any(String)] });
+        expect([b, c].map((v) => v.all("compared").length)).toEqual([0, 0]);
+        a.ask({ t: "compare", on: false });
+        expect(cost(() => change(o, "line 3", "third", "d"))).toBe(alone);
+        await until(() => b.all("change").length === 3);
+        expect(a.all("compared")).toHaveLength(3);
+      });
+    });
+
+    it("what both changed is shown as in main and counted, and a result that wouldn't be valid says why", () => on(fresh("both"), [both({ check: (doc) => (doc.nodes.size > 5 ? "a note has four lines at most" : null) })], async (o) => {
+      await start(o);
+      change(o, "one", "the draft's", "d"); change(o, "one", "main's own"); change(o, "two", "2", "d");
+      const v = await look(o);
+      v.ask({ t: "compare", on: true });
+      expect(await v.sees(1)).toEqual({ before: ["main's own", "two", "three"], data: ["main's own", "2", "three"] });
+      expect(v.all("compared")[0]).toMatchObject({ conflicts: 1, problem: null });
+      change(o, "main's own", "one");
+      add(o, "four"); add(o, "for", "d");
+      expect((await v.sees(4))!.data).toEqual(expect.arrayContaining(["the draft's", "2", "three", "four", "for"]));
+      expect(v.all("compared").slice(1).map((m) => [m.conflicts, m.problem])).toEqual([[0, null], [0, null], [0, "a note has four lines at most"]]);
+    }));
+
+    it("there is nothing to compare in main, in a merged draft, or for a viewer that doesn't say it can", async () => {
+      const refused = async (o: any, draft: string) => { const v = await look(o, draft); v.ask({ t: "compare", on: true }); await until(() => v.all("done").length > 0); change(o, "two", "TWO"); expect([v.all("done")[0].ok, v.all("compared")]).toEqual([false, []]); };
+      await on(fresh("both"), [both()], async (o) => { await start(o); await refused(o, "main"); });
+      await on(fresh("both"), [both()], async (o) => { await start(o); change(o, "one", "1", "d"); o.merge(ann, "d", true); await refused(o, "d"); });
+      await on(fresh("both"), [drawn(script)], async (o) => { await start(o); await refused(o, "d"); });
+    });
+
+    it("goes on after the object has slept, for whoever may only view too, and ends with their access", () => on(fresh("both"), [both()], async (o) => {
+      await start(o);
+      change(o, "one", "1", "d");
+      const v = await look(o);
+      v.ask({ t: "compare", on: true });
+      await v.sees(1);
+      const awake: any = new (artifactWith(new Types([both()])))(o.ctx, env as any); // knows only what is stored
+      change(awake, "two", "2");
+      expect(await v.sees(2)).toEqual({ before: ["one", "2", "three"], data: ["1", "2", "three"] });
+      expect(v.all("compared").at(-1).first).toBe(true);
+      await awake.share(callerFor({ sub: "host", kind: "system" }), { everyone: "view" });
+      change(awake, "three", "3", "d");
+      expect(await v.sees(3)).toEqual({ before: ["one", "2", "three"], data: ["1", "2", "3"] });
+      await awake.share(callerFor({ sub: "host", kind: "system" }), { everyone: null });
+      await until(() => v.all("bye").length > 0);
+      change(awake, "2", "secret"); change(awake, "1", "secret", "d");
+      v.ask({ t: "compare", on: true }, awake);
+      await new Promise((r) => setTimeout(r, 50));
+      expect(JSON.stringify(v.got)).not.toContain("secret");
+    }));
+
+    it("a viewer's data that fails for the result is said to whoever compares, and stops nobody's change", async () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      await on(fresh("both"), [both({}, (doc) => { const all = lines(doc); if (all.some((l) => l.text === "1") && all.some((l) => l.text === "2")) throw new Error("oops"); return { lines: all }; })], async (o) => {
+        await start(o);
+        change(o, "one", "1", "d");
+        const v = await look(o);
+        v.ask({ t: "compare", on: true });
+        await v.sees(1);
+        change(o, "two", "2");
+        expect(await v.sees(2)).toBeNull();
+        expect(v.all("compared").at(-1).why).toContain("oops");
+        change(o, "2", "two again");
+        expect(await v.sees(3)).toEqual({ before: ["one", "two again", "three"], data: ["1", "two again", "three"] });
+      });
+      quiet.mockRestore();
+    });
+  });
+
   it("its data goes wrong like anything else of a type: refused, with the reason, and nothing is written", async () => {
     const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
     const doc = fresh("drawn");
@@ -512,7 +643,7 @@ describe("what a contract has to be", () => {
     ["a version without its step", { version: 2 }, "no step to version 2"], ["a step too many", { upgrades: { 2: () => {} } }, "step to version 2"], ["half a version", { version: 1.5 }, "whole number"],
     ["read without commands", { read: () => "" }, "no commands"], ["a command's name", { commands: { "do-it": say } }, "not a name for a command"], ["a command that takes artifact", { commands: { go: { ...say, input: { type: "object", properties: { artifact: { type: "string" } } } } } }, "artifact"],
     ["a viewer without its script", { viewer: { script: " ", data: () => 1 } }, "no script"], ["a function in place of the script", { viewer: { script: (() => {}) as never, data: () => 1 } }, "not a function"], ["a viewer without data", { viewer: { script: "1" } as never }, "no data"],
-    ["a viewer beside documents that bring scripts", { viewer: { script: "1", data: () => 1 }, data: () => ({}) }, "both data and a viewer"], ["a viewer beside presents", { viewer: { script: "1", data: () => 1 }, presents: true }, "both presents and a viewer"],
+    ["a viewer that may compare", { viewer: { script: "1", data: () => 1, compares: "yes" as never } }, "neither true nor false"], ["a viewer beside documents that bring scripts", { viewer: { script: "1", data: () => 1 }, data: () => ({}) }, "both data and a viewer"], ["a viewer beside presents", { viewer: { script: "1", data: () => 1 }, presents: true }, "both presents and a viewer"],
     ["a rule that nothing checks", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", format: "email" } as Input } } } } }, `"format"`], ["input that isn't an object", { commands: { go: { ...say, input: { type: "string" } as never } } }, `type "object"`],
     ["a rule beside anyOf", { commands: { go: { ...say, input: { type: "object", properties: {}, anyOf: [{ type: "object" }] } } } }, "beside anyOf"], ["a rule with a value that means nothing", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "number", minimum: "3" } as never } } } } }, `"minimum"`],
     ["a pattern that isn't one", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", pattern: "(" } } } } } }, "regular expression"],

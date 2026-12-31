@@ -253,7 +253,7 @@ function viewPage(base: string, frameAncestors: string[], types: Types): Respons
     `frame-src ${base}/frame/`, `frame-ancestors ${["'self'", ...frameAncestors].join(" ")}`, "base-uri 'none'", "form-action 'none'"].join("; ");
   const page = FILES["view.html"]!.replaceAll("%V%", VERSION).replace("%EMBEDDERS%", frameAncestors.join(" ")).replaceAll("%BASE%", new URL(base).pathname.replace(/\/$/, ""))
     // What the viewer has to know about the types. Last, so that nothing in it is taken for one of the marks above.
-    .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, pictures }) => ({ name, label, about, icon, presents, pictures })))));
+    .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, compares, pictures }) => ({ name, label, about, icon, presents, compares, pictures })))));
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
 }
 
