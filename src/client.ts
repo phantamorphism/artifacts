@@ -70,6 +70,8 @@ export interface Limits {
 
 export interface Document {
   name: string; type: Type; title: string;
+  /** Where it stands in the list, such as "Clients/Acme". "" is the top level. */
+  folder: string;
   /** Names of open drafts. */
   drafts: string[];
   /** Milliseconds. */
@@ -106,15 +108,30 @@ export class Session {
   private kept: { pass: string; until: number } | null = null;
   constructor(protected readonly options: Options, private readonly makePass: (seconds: number) => Promise<string>, private readonly session?: string) {}
 
-  list = async (query: { search?: string; type?: Type; deleted?: boolean; limit?: number; before?: number } = {}): Promise<Document[]> =>
+  /** folder: only what is in it, "" for the top level. With nested, what is in the folders inside it too. */
+  list = async (query: { search?: string; type?: Type; folder?: string; nested?: boolean; deleted?: boolean; limit?: number; before?: number } = {}): Promise<Document[]> =>
     (await this.request("GET", `documents?${new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`)).documents;
   /** The name is permanent. Your own ID for it will do, in lower case with hyphens. */
-  create = async (document: { name: string; type: Type; title: string; content?: string; access?: AccessChange }): Promise<DocumentInfo> => (await this.request("POST", "documents", document)).document;
+  create = async (document: { name: string; type: Type; title: string; content?: string; access?: AccessChange; folder?: string }): Promise<DocumentInfo> => (await this.request("POST", "documents", document)).document;
   /** null when it doesn't exist, or not for this caller. */
   get = (name: string): Promise<DocumentInfo | null> => orNull(this.request("GET", path(name)).then((r) => r.document));
   /** "name@draft" reads a draft, `at` an earlier version. */
   content = (name: string, at?: number): Promise<Content | null> => orNull(this.request("GET", `${path(name)}/content${at === undefined ? "" : `?at=${at}`}`));
   share = async (name: string, access: AccessChange): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { access })).document;
+  /** Puts a document into a folder, "" for the top level. The folder need not exist. The name stays, so nothing that points to the document breaks. */
+  place = async (name: string, folder: string): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { folder })).document;
+  /** The folders that hold a document this caller may see, and how many each. One that holds only folders isn't listed by itself. */
+  folders = async (): Promise<{ path: string; documents: number }[]> => (await this.request("GET", "folders")).folders;
+  /** Moves or renames a folder with all that is in it. Documents that this caller may only read stay, and `why` says what kept them. */
+  moveFolder = async (from: string, to: string): Promise<{ moved: number; stayed: number; why: string | null }> => {
+    const all = { moved: 0, stayed: 0, why: null as string | null };
+    for (let after: string | null = ""; after !== null;) {
+      const part: { moved: number; stayed: number; why: string | null; next: string | null } = await this.request("POST", "folders/move", { from, to, after });
+      all.moved += part.moved; all.stayed += part.stayed; all.why ??= part.why;
+      after = part.next;
+    }
+    return all;
+  };
   /** It can be brought back for 30 days. With forever, it can't. */
   delete = async (name: string, { forever = false } = {}): Promise<void> => { await this.request("DELETE", `${path(name)}${forever ? "?forever=true" : ""}`); };
   /** Brings back something deleted, or with a version puts the document back to how it was then. */

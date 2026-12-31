@@ -36,6 +36,9 @@ export const INDEX_STEPS: string[] = [
    CREATE INDEX docs_by_time ON docs (updated);
    CREATE TABLE cut_off (sub TEXT PRIMARY KEY, before INTEGER NOT NULL);
    CREATE TABLE hang_ups (sub TEXT PRIMARY KEY, done_to TEXT NOT NULL)`,
+  // 2. Folders. A document keeps its own among its meta values, so its tables stay as they are.
+  `ALTER TABLE docs ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+   CREATE INDEX docs_by_folder ON docs (folder, updated)`,
 ];
 
 const exists = (sql: SqlStorage, table: string) => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length > 0;

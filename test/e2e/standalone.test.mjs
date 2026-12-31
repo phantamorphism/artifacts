@@ -62,6 +62,15 @@ describe("the client", () => {
     await artifacts.delete("gone", { forever: true });
     assert.equal((await artifacts.list({ deleted: true })).length, 0);
   });
+  it("puts documents into folders, and moves a folder larger than one call can", async () => {
+    const shelf = artifacts.space("shelf");
+    await Promise.all(Array.from({ length: 130 }, (_, i) => shelf.create({ name: `n${i}`, type: "html", title: `N ${i}`, folder: i ? "Clients/Acme" : "Clients" })));
+    assert.deepEqual(await shelf.folders(), [{ path: "Clients", documents: 1 }, { path: "Clients/Acme", documents: 129 }]);
+    assert.deepEqual(await shelf.moveFolder("Clients", "People/All"), { moved: 130, stayed: 0, why: null });
+    assert.equal((await shelf.place("n0", "")).folder, "");
+    assert.deepEqual([(await shelf.list({ folder: "" })).map((d) => d.name), (await shelf.list({ folder: "People", nested: true })).length, (await shelf.list({ folder: "People" })).length], [["n0"], 129, 0]);
+    await assert.rejects(shelf.moveFolder("Clients", "x"), (e) => e.status === 404);
+  });
   it("keeps spaces apart", async () => {
     const other = artifacts.space("other");
     await other.create({ name: "plan", type: "html", title: "Another plan", access: { everyone: "manage" } });

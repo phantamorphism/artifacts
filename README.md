@@ -83,7 +83,7 @@ import { embedArtifact } from "artifacts/embed"; // without a bundler: "/artifac
 embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/artifact-pass").then((r) => r.text()) });
 ```
 
-Leave out `document` and it shows a list of everything that person has access to. The element needs a height, or set `fit: true`.
+Leave out `document` and it shows everything that person has access to, in its folders, with a search. The element needs a height, or set `fit: true`.
 
 ### 4. Let agents in
 
@@ -245,8 +245,9 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 
 | | |
 |---|---|
-| `create({ name, type, title, content, access })` | The name is permanent, so your own ID for it will do |
-| `list({ search, type, deleted })`, `get(name)`, `content(name, version?)` | |
+| `create({ name, type, title, content, access, folder })` | The name is permanent, so your own ID for it will do |
+| `list({ search, type, folder, nested, deleted })`, `get(name)`, `content(name, version?)` | |
+| `place(name, folder)`, `folders()`, `moveFolder(from, to)` | See Folders |
 | `types()` | The document types, with their commands |
 | `share(name, { everyone, members })` | Members are `user:<id>`, `agent:<id>` or `group:<id>`. `null` takes somebody off |
 | `delete(name)`, `restore(name, version?)` | A deleted document can be brought back for 30 days |
@@ -262,6 +263,16 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
 
+### Folders
+
+A document stands in a folder, a path such as `Clients/Acme/2027`, or at the top level, which is `""`. The path is a property of the document like its title, and not part of its name. So moving something breaks no link, no pass and no agent's work.
+
+- **A folder is there while a document is in it.** There is nothing to make first, and an empty one is gone.
+- **It is one place for everybody.** Putting a document elsewhere takes `edit`. Moving or renaming a folder moves each document in it that this person may change. The others stay, and the answer says so.
+- **A folder gives no access.** Who a document is shared with is still up to the document. Somebody sees only the folders in which there is something for them, but of those the whole path. If a folder's name could give something away, mind what you share from it.
+
+The viewer asks for what is in a folder when somebody opens it, a hundred documents at a time.
+
 ### What agents may merge
 
 An agent merges drafts by itself, except when a person's change is part of a conflict. Then a person decides in the viewer. Change it for an agent with `merge: "none"` or `"any"`.
@@ -273,6 +284,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | | |
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
+| `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
 | `/v1/types` | The document types, with their commands as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
@@ -302,6 +314,7 @@ Documents from the proof of concept are not taken along: they have no owner. `te
 | A type's own viewer | What fits into your Worker. It is fetched once by each browser |
 | A command from the browser | 200 KB of input, 20 a second |
 | Pictures and history | Kept as long as the document is |
+| Folders | 10 deep, 60 characters each |
 
 What a viewer is sent for each change, with one word changed in a written document, on a cloud machine with four cores:
 
@@ -310,6 +323,8 @@ What a viewer is sent for each change, with one word changed in a written docume
 | 500 | 59 KB | 0.4 KB | 11 ms |
 | 2,000 | 236 KB | 0.4 KB | 39 ms |
 | 10,000 | 1.2 MB | 0.4 KB | 138 ms |
+
+For the list, with 10,000 documents in 200 folders on the same machine, the server needs 15 ms for the folders when somebody opens it, under 1 ms for what is in one, and 22 ms for a search.
 
 ## Before real users touch it
 
@@ -343,6 +358,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 | `src/types/` | The five types, made with that and nothing else |
 | `src/registry.ts` | The types that one server knows, and how a document gets to a new version of one |
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
+| `src/folders.ts` | What a folder's path may be |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |

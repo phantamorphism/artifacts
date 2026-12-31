@@ -27,6 +27,14 @@ Before you create or change a type, read its skill `artifact-<type>`. If you don
 2. Change it in small steps, one idea per call. Small edits rarely collide with other people's, and readers can follow them.
 3. Read again when you are done, and check the result against what you were asked for.
 
+## Folders
+
+An artifact can stand in a folder, a path such as `Clients/Acme`. `artifact_list` shows the folders and takes one, `artifact_create` takes one for something new, and `artifact_folder` puts something elsewhere.
+
+- Use a folder that is there, spelled the same way, before you make up a new one.
+- It is one place for everybody. Don't tidy up other people's documents unless you were asked to.
+- The name never changes, so tools take only the name, never the path.
+
 ## Ids
 
 Everything carries an id from the server.
