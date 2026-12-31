@@ -22,9 +22,14 @@ for (let i = 0; i < 120; i++) {
   if (seed.status !== 0) console.error(seed.stderr);
   const day = 24 * 3600;
   const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Claude", for: me }, { share: "manage", max: "manage" });
+  const pass = await artifacts.passFor(me, { seconds: 7 * day, share: "manage" });
+  const agent = await fetch(`${base}/agent`, { headers: { authorization: `Bearer ${pass}` } }).then((r) => (r.ok ? r.json() : null), () => null);
   console.log(`
   Viewer, good for a week:
-  ${await artifacts.link(me, { seconds: 7 * day, share: "manage" })}
+  ${base}/#pass=${pass}
+
+  ${agent ? `${agent.name} answers in the viewer: open a document and press "Ask ${agent.name}".` : `To talk to Claude in the viewer, add the line ANTHROPIC_API_KEY=<your key> to the file .dev.vars and start again.
+  A key comes from platform.claude.com, and what Claude does is billed there.`}
 
   Claude Code, as an agent of ${me.name}, good for 90 days:
   claude mcp add --scope user --transport http artifacts ${url} --header "Authorization: ${headers.Authorization}"

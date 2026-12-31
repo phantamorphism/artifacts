@@ -7,10 +7,13 @@ import { fileURLToPath } from "node:url";
 import { Artifacts, ArtifactsError } from "../../dist/client.js";
 import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
+import { turn } from "../model.mjs";
 import { start } from "./server.mjs";
 
 const PAGE = "http://localhost:8791", STRANGER = "http://localhost:8792";
 let server, pages, artifacts;
+/** What the model says next, and what it was asked. It stands in for Anthropic's API, at an address of its own. */
+const answers = [], questions = [];
 let seconds = 600, handedOut = 0;
 const mia = { id: "42", name: "Mia", groups: ["board"] };
 const page = (options) => `<!doctype html><html><body><h1>A page</h1><div id="here"></div><script type="module" src="/app.js"></script></body></html>`;
@@ -19,13 +22,22 @@ window.states = []; window.closed = [];
 window.view = embedArtifact(document.getElementById("here"), { url: "${server.base}", document: new URLSearchParams(location.search).get("doc") || undefined, fit: true, theme: "dark", pass: () => fetch("/pass").then((r) => r.text()), onState: (s) => states.push(s), onClosed: (r) => closed.push(r) });`;
 
 before(async () => {
-  server = await start(fileURLToPath(new URL("../../", import.meta.url)), 8790, "/view", ["--var", `ARTIFACTS_FRAME_ANCESTORS:${PAGE}`]);
+  server = await start(fileURLToPath(new URL("../../", import.meta.url)), 8790, "/view", ["--var", `ARTIFACTS_FRAME_ANCESTORS:${PAGE}`, "--var", "ANTHROPIC_API_KEY:not-a-key", "--var", "ANTHROPIC_BASE_URL:http://localhost:8793"]);
   artifacts = new Artifacts({ url: server.base, secret });
   pages = [8791, 8792].map((port) => createServer(async (request, response) => {
     if (request.url === "/pass") { handedOut++; return response.end(await artifacts.passFor(mia, { seconds })); }
     response.setHeader("content-type", request.url === "/app.js" ? "text/javascript" : "text/html");
     response.end(request.url === "/app.js" ? app() : page());
   }).listen(port));
+  pages.push(createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    questions.push(JSON.parse(body));
+    response.setHeader("content-type", "text/event-stream");
+    const next = answers.shift();
+    if (next) response.end(next); else response.write(": thinking\n\n"); // and never comes to an end
+    request.socket.on("close", () => { questions.at(-1).hungUp = true; });
+  }).listen(8793));
 });
 after(async () => { pages?.forEach((p) => p.close()); await server?.stop(); });
 
@@ -164,6 +176,56 @@ describe("a page on another address", () => {
     await until(() => viewer.socket !== socket && /Typed at a bad moment/.test(frame()?.window.document.body.textContent), "it to come back");
     const changes = (await artifacts.changes("board")).filter((c) => c.tool === "typed");
     assert.equal(changes.length, 1);
+    browser.close();
+  });
+});
+
+describe("the viewer that npm start opens", () => {
+  const visit = async (who = mia) => {
+    const browser = new Browser();
+    const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(who, { share: "manage" })}`);
+    const viewer = () => browser.pages.find((p) => p.url.pathname === "/view")?.window.document;
+    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name);
+    const tell = (selector, text) => { const field = viewer().querySelector(selector); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); };
+    await until(() => viewer()?.querySelector("#list h1"), "the list");
+    return { browser, page, viewer, button, tell, panel: () => viewer().querySelector("#panel").textContent, text: () => browser.pages.findLast((p) => p.url.pathname.startsWith("/frame/") && Browser.shown(p))?.window.document.body.textContent ?? "" };
+  };
+  it("has the agent in it: it makes a document, shows it, and changes it in the same conversation", async () => {
+    const v = await visit();
+    assert.equal(v.page.window.location.hash, ""); // the pass is out of the address
+    await until(() => v.button("New"), "the button");
+    v.button("New").click();
+    answers.push(turn([{ tool: "artifact_create", input: { artifact: "chat-list", type: "html", title: "Packing", content: "<article><h1>Packing</h1><p>Socks</p></article>" } }]), turn([{ text: "Here is your list." }]));
+    v.tell("#newwords", "A packing list");
+    await until(() => /Socks/.test(v.text()) && /Here is your list\./.test(v.panel()), "the new document and the answer");
+    assert.equal(v.page.window.document.title, "Packing");
+    answers.push(turn([{ tool: "artifact_read", input: { artifact: "chat-list" } }]), turn([{ tool: "artifact_edit", input: { artifact: "chat-list", old_string: "Socks", new_string: "Socks and a torch" } }]), turn([{ text: "Added a torch." }]));
+    v.tell("#panel textarea", "Add a torch");
+    await until(() => /Socks and a torch/.test(v.text()) && /Added a torch\./.test(v.panel()), "the change");
+    const last = questions.at(-1).messages;
+    assert.deepEqual(last.slice(0, 2), [{ role: "user", content: "A packing list" }, { role: "assistant", content: "Here is your list." }]);
+    assert.match(last[2].content[0].text, /"artifact":"chat-list"/);
+    const [made, changed] = await artifacts.changes("chat-list");
+    assert.deepEqual([made.kind, made.for, changed.for], ["agent", "Mia", "Mia"]);
+    assert.deepEqual([v.browser.blocked, v.browser.errors], [[], []]);
+    v.browser.close();
+  });
+  it("Stop reaches the model", async () => {
+    const v = await visit();
+    await until(() => [...v.viewer().querySelectorAll("#list a")].find((a) => /Packing/.test(a.textContent)), "the document").then((a) => a.click());
+    await until(() => v.button("Ask Claude"), "the button").then((b) => b.click());
+    const before = questions.length;
+    v.tell("#panel textarea", "Think for a long time");
+    await until(() => questions.length > before, "the question");
+    v.button("Stop").click();
+    await until(() => questions.at(-1).hungUp, "the model to be left alone");
+    assert.match(v.panel(), /Stopped\./);
+    v.browser.close();
+  });
+  it("without a pass it says so", async () => {
+    const browser = new Browser();
+    await browser.open(`${server.base}/`);
+    await until(() => /needs a pass/.test(browser.pages.find((p) => p.url.pathname === "/view")?.window.document.body.textContent), "the words");
     browser.close();
   });
 });
