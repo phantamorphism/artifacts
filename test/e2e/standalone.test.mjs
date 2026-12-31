@@ -208,7 +208,7 @@ describe("the chat in the viewer", () => {
     const browser = new Browser();
     const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(who, { share: "manage" })}`);
     const viewer = () => page.window.document;
-    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name);
+    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
     const tell = (selector, text) => { const field = viewer().querySelector(selector); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); };
     await until(() => viewer()?.querySelector("#list h1"), "the list");
     return { browser, page, viewer, button, tell, panel: () => viewer().querySelector("#panel").textContent, text: () => browser.pages.findLast((p) => p.url.pathname.startsWith("/frame/") && Browser.shown(p))?.window.document.body.textContent ?? "" };

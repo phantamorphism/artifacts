@@ -38,7 +38,7 @@ async function as(id) {
     api: async (path, method = "GET", body) => { const r = await fetch(`${server.base}/artifacts/v1/${path}`, { method, headers: { authorization: `Bearer ${await person.pass()}` }, ...(body && { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; },
     /** What the page's agent answers to a request, whatever document that names. */
     agent: async (address, text) => { const r = await browser.fetch(`${server.base}/agent`, { method: "POST", body: JSON.stringify({ conversation: "from-a-test", text, document: { address, type: "html", title: "", version: 1 }, selection: null, before: [] }) }); return (await r.text()).trim().split("\n").map((l) => JSON.parse(l)); },
-    button: (name) => [...person.viewer().querySelectorAll("button")].find((b) => b.textContent === name),
+    button: (name) => [...person.viewer().querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name),
     /** Writes into the panel and sends it, as Enter does. */
     tell(text) { const field = person.viewer().querySelector("#panel textarea"); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); },
     panel: () => person.viewer().querySelector("#panel").textContent,
@@ -92,7 +92,7 @@ describe("three people", () => {
     p.dispatchEvent(new window.Event("input", { bubbles: true }));
     p.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
     await until(() => /Friday at five/.test(leo.text()), "Leo to see it");
-    [...leo.viewer().querySelectorAll("button")].find((b) => b.textContent === "History").click();
+    [...leo.viewer().querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "History").click();
     assert.match(leo.viewer().querySelector("#panel").textContent, /MiaTyped in the text/);
   });
 
@@ -277,7 +277,7 @@ describe("three people", () => {
       mia.button("Back to now").click();
       await until(() => board(mia) && place(mia, "Coffee first")[0] === 48, "the present one");
       assert.equal((await mia.api("tools/artifact_fork", "POST", { artifact: "stall", draft: "sorted" })).status, 200);
-      const pick = await until(() => mia.viewer().querySelector(".tools select"), "the draft");
+      const pick = await until(() => mia.viewer().querySelector(".bar select"), "the draft");
       pick.value = "sorted"; pick.onchange();
       await until(() => /This is a draft/.test(mia.viewer().body.textContent) && note(mia, "Coffee first"), "the draft on show");
       drag(mia, "Coffee first", 100, 0);
@@ -311,7 +311,7 @@ describe("three people", () => {
       const shown = places();
       assert.equal((await mia.api("tools/artifact_merge", "POST", { artifact: "stall@sorted", commit: true })).status, 200);
       await until(() => /has been merged/.test(mia.viewer().body.textContent) && !look(mia).length, "the merge");
-      const pick = mia.viewer().querySelector(".tools select");
+      const pick = mia.viewer().querySelector(".bar select");
       pick.value = "main"; pick.onchange();
       await until(() => board(mia) && note(mia, "Only in main") && note(mia, "Paper <b>bags"), "main");
       assert.deepEqual(places(), shown);
