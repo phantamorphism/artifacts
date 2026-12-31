@@ -3,11 +3,15 @@
 {
   const scripts = document.documentElement.dataset.scripts === "true";
   const tell = (message) => parent.postMessage(message, "*");
-  const report = (text) => tell({ artifact: "problem", text: String(text).slice(0, 300) });
+  let reported = false;
+  const report = (text) => { reported = true; tell({ artifact: "problem", text: String(text).slice(0, 300) }); };
   addEventListener("error", (e) => report(`${e.message}${e.lineno ? ` (line ${e.lineno})` : ""}`));
   addEventListener("unhandledrejection", (e) => report(e.reason?.message ?? e.reason));
   addEventListener("securitypolicyviolation", (e) => report(`Blocked: this document may not use ${e.blockedURI || e.violatedDirective} (${e.effectiveDirective}).`));
   const themed = ({ theme }) => { document.documentElement.style.colorScheme = theme ?? ""; };
+  /** The address of a stored picture, for one that is named in the data as image:... */
+  let pictures = { base: "", key: "" };
+  const image = (ref) => { const id = /^image:([0-9a-f]{20})$/.exec(ref ?? "")?.[1]; return id ? `${pictures.base}${id}?k=${pictures.key}` : ""; };
   /** How tall the document is, for a page that wants a frame without its own scroll bar. */
   const measure = () => {
     let last = 0;
@@ -18,7 +22,6 @@
   if (scripts) {
     const listeners = [];
     let running = false;
-    let pictures = { base: "", key: "" };
     const waiting = new Map();
     let n = 0;
     const call = (fn) => { try { fn(artifact.data); } catch (e) { report(e.message); console.error(e); } };
@@ -28,8 +31,7 @@
       user: "",
       /** Calls fn with the data now and after every change, whoever made it. Not before all scripts have run, so it may use what a later one defines. */
       onChange(fn) { listeners.push(fn); if (running) call(fn); },
-      /** The address of a stored picture, for one that is named in the data as image:... */
-      image: (ref) => { const id = /^image:([0-9a-f]{20})$/.exec(ref ?? "")?.[1]; return id ? `${pictures.base}${id}?k=${pictures.key}` : ""; },
+      image,
       /** Runs one of the type's commands, if the type allows that from in here. Resolves with { ok, text }. */
       run,
       put: (collection, fields, id) => artifact.change({ put: [{ collection, fields, ...(id && { id }) }] }),
@@ -121,7 +123,7 @@
 
     document.addEventListener("focusin", ({ target }) => {
       const el = target.closest?.("[data-edit]");
-      if (!el || editing) return;
+      if (!el || editing || own.running) return;
       if (!el.isContentEditable && el.contentEditable !== "true" && el.contentEditable !== "plaintext-only") return;
       editing = { el, shown: null, sent: false, base: "" };
       tell({ artifact: "at", id: el.dataset.edit });
@@ -190,7 +192,7 @@
     const doing = new Map(); // what to do when the answer comes, by number
     let count = 0;
     const command = (el, more = {}) => {
-      if (!editable || !el.dataset.command) return;
+      if (!editable || own.running || !el.dataset.command) return;
       let input = {};
       try { input = JSON.parse(el.dataset.commandInput ?? "{}"); } catch { return report("A command in this document has an input that is not JSON."); }
       // What was typed is on its way, so the field is free for the next. It comes back if it was refused and nothing new is there.
@@ -209,15 +211,18 @@
 
     // ---- What the reader has selected, or where they are. It stays with the viewer until they send it to somebody. ----
     let selecting = 0, was = "";
+    const pick = (ids, text) => {
+      const now = JSON.stringify([ids, text]);
+      if (now !== was) { was = now; tell({ artifact: "selected", ids, text }); }
+    };
     const selected = () => {
+      if (own.selects) return;
       const s = getSelection();
       const near = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest("[data-id]")?.dataset.id;
       const text = s && !s.isCollapsed ? s.toString().trim().slice(0, 2000) : "";
       const range = text ? s.getRangeAt(0) : null;
       const inside = range ? [...document.querySelectorAll("[data-id]")].filter((el) => !el.querySelector("[data-id]") && range.intersectsNode(el)).map((el) => el.dataset.id) : [];
-      const ids = [...new Set(inside.length ? inside : [near(s?.anchorNode)])].filter(Boolean).slice(0, 50);
-      const now = JSON.stringify([ids, text]);
-      if (now !== was) { was = now; tell({ artifact: "selected", ids, text }); }
+      pick([...new Set(inside.length ? inside : [near(s?.anchorNode)])].filter(Boolean).slice(0, 50), text);
     };
     document.addEventListener("selectionchange", () => { clearTimeout(selecting); selecting = setTimeout(selected, 200); });
 
@@ -243,17 +248,64 @@
     });
     addEventListener("click", (e) => { if (at !== null && !e.target.closest?.("a")) turn(at + (e.clientX < innerWidth / 4 ? -1 : 1)); });
 
+    // ---- The type's own viewer, if it has one. What it finds here is described in types/viewer.d.ts. ----
+    const own = {
+      wanted: "viewer" in document.documentElement.dataset,
+      start: null, // what the type's script handed over
+      running: null, // what that returned, for as long as it is on show
+      at: null, // what it was last given
+      selects: false, // it says itself what is selected
+      system: "viewer" in document.documentElement.dataset ? matchMedia("(prefers-color-scheme: dark)") : null,
+      theme: () => document.documentElement.style.colorScheme || (own.system.matches ? "dark" : "light"),
+      failed(e) { report(e?.message ?? e); console.error(e); },
+      end() { const { running } = own; own.running = null; own.selects = false; try { running?.end?.(); } catch (e) { own.failed(e); } },
+      /** Hands it what there is now. It starts when it isn't running, or can't take a change. Whether it is on show then. */
+      draw(data, user, changed = null) {
+        // Each time a copy, so that nothing it does to one reaches the next.
+        const now = () => ({ data: structuredClone(data), user, editable, theme: own.theme(), changed });
+        own.at = { data, user, theme: own.theme() };
+        if (own.running?.update) try { own.running.update(now()); return true; } catch (e) { own.failed(e); }
+        own.end();
+        const element = document.createElement("div");
+        element.id = "viewer";
+        document.body.replaceChildren(element);
+        try {
+          const running = own.start(element, now());
+          if (typeof running?.then === "function") throw new Error("The viewer of this type must not start with an async function.");
+          own.running = running ?? {};
+          return true;
+        } catch (e) { own.failed(e); own.selects = false; document.body.replaceChildren(); return false; }
+      },
+      again() { if (own.running && own.at.theme !== own.theme()) own.draw(own.at.data, own.at.user); },
+    };
+    if (own.wanted) {
+      own.system.addEventListener("change", own.again);
+      window.artifact = Object.freeze({
+        viewer(start) { if (typeof start !== "function" || own.start) throw new Error("artifact.viewer takes one function, once."); own.start = start; },
+        run: (command, input = {}) => new Promise((resolve) => {
+          if (!editable) return resolve({ ok: false, text: "This can't be changed here." });
+          tell({ artifact: "command", n: ++count, command, input });
+          doing.set(count, (ok, text) => resolve({ ok, text }));
+        }),
+        select(ids, text = "") { own.selects = true; pick([...ids], text); },
+        image,
+      });
+    }
+
     let begun = false;
     addEventListener("message", ({ data: m, source }) => {
       if (source !== parent || !m) return;
-      if (m.artifact === "theme") themed(m);
+      if (m.artifact === "theme") { themed(m); own.again(); }
       if (m.artifact === "present") present(m.on === true);
       if (m.artifact === "saved") saved(m);
-      if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true); doing.delete(m.n); }
+      if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true, m.text); doing.delete(m.n); }
       if (m.artifact !== "show") return;
       editable = m.editable === true;
       themed(m);
-      show(m.view);
+      if (m.pictures) pictures = m.pictures;
+      if (own.wanted && !own.start && !begun && !reported) report("The viewer of this type didn't start, so this is its plain view.");
+      // Whoever is typing in the plain view is left alone.
+      if (!own.start || editing || !own.draw(m.data, m.user, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
       if (at !== null) turn(at);
       if (m.changed) mark(m.changed, m.color);
       if (!begun) { begun = true; measure(); }

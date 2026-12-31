@@ -5,6 +5,10 @@
 // from this server's own picture address. What is left is one message channel to the viewer, which checks every
 // message (see web/viewer.js).
 //
+// Which scripts run is up to the policy too. Our own bridge, by its fingerprint. A type's own viewer, by its address,
+// which has its fingerprint in it and answers with nothing else. Scripts in a document only where the type says that its
+// documents bring some, and such a type can't have a viewer.
+//
 // This page is empty and the same for everybody. The viewer hands it the document. So its address holds no pass that a
 // script in the document could read, and opened on its own it shows nothing.
 import type { DocType } from "./contract";
@@ -18,20 +22,34 @@ const MARKS = `[data-edit]{outline:0 solid transparent;border-radius:3px}[conten
 /** What the frame may do. Also set by the viewer on the element, see SANDBOX there. */
 const sandboxOf = (scripts: boolean) => (scripts ? "allow-scripts allow-forms" : "allow-scripts allow-popups allow-popups-to-escape-sandbox");
 
+/** A type's viewer has an address that changes with it, so a browser keeps it for good and large ones are fetched once. */
+const viewers = new WeakMap<NonNullable<DocType["viewer"]>, Promise<{ hash: string; file: string }>>();
+function viewerOf({ viewer }: DocType) {
+  if (!viewer) return null;
+  if (!viewers.has(viewer)) viewers.set(viewer, hashOf(viewer.script).then((hash) => ({ hash, file: `${hash.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.js` })));
+  return viewers.get(viewer)!;
+}
+export async function viewerScript(type: DocType, file: string): Promise<Response> {
+  if ((await viewerOf(type))?.file !== file) return new Response("Not found", { status: 404 });
+  // The frame has no origin, so to it this server is another website. Without the first header it couldn't check the fingerprint, nor say what went wrong in the script.
+  return new Response(type.viewer!.script, { headers: { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin", "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "public, max-age=31536000, immutable" } });
+}
+
 let bridgeHash: Promise<string> | undefined;
 const hashOf = async (script: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script)))));
 
 export async function framePage(type: DocType, base: string, bridge: string): Promise<Response> {
   const scripts = type.data !== undefined; // documents of this type bring their own
+  const viewer = await viewerOf(type);
   const policy = [
-    "default-src 'none'", `script-src ${scripts ? "'unsafe-inline'" : `'sha256-${await (bridgeHash ??= hashOf(bridge))}'`}`, "style-src 'unsafe-inline'", `img-src data: ${base}/files/`, "font-src data:", "media-src data:",
+    "default-src 'none'", `script-src ${scripts ? "'unsafe-inline'" : `'sha256-${await (bridgeHash ??= hashOf(bridge))}'${viewer ? ` ${base}/frame/${type.name}/${viewer.file}` : ""}`}`, "style-src 'unsafe-inline'", `img-src data: ${base}/files/`, "font-src data:", "media-src data:",
     // No frame-ancestors: the page around the viewer is one of them, and there is nothing in here to protect.
     "base-uri 'none'", "form-action 'none'", "webrtc 'block'", `sandbox ${sandboxOf(scripts)}`,
   ].join("; ");
   const page = `<!doctype html>
-<html lang="en" data-scripts="${scripts}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Document</title>
+<html lang="en" data-scripts="${scripts}"${viewer ? " data-viewer" : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Document</title>
 <style>${THEME}${scripts ? "" : MARKS}${type.css ?? ""}</style>
-<script>${bridge}</script></head>
+<script>${bridge}</script>${viewer ? `\n<script defer src="${type.name}/${viewer.file}" integrity="sha256-${viewer.hash}" crossorigin="anonymous"></script>` : ""}</head>
 <body></body></html>`;
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
 }

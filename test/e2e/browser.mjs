@@ -43,7 +43,8 @@ export class Browser {
     window.WebSocket = class extends Socket { constructor(to, protocols) { if (!browser.allows(page, "connect-src", String(to))) { browser.blocked.push(`socket ${to}`); throw new Error("blocked"); } super(String(to), protocols); page.socket = this; } };
     window.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe() { setTimeout(() => this.fn()); } };
     window.HTMLBodyElement.prototype.getBoundingClientRect = () => ({ height: 432, width: 600, top: 0, bottom: 432, left: 0, right: 600 });
-    window.structuredClone = structuredClone;
+    window.structuredClone = (v) => window.JSON.parse(JSON.stringify(v));
+    window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: false });
     window.TextDecoder ??= TextDecoder;
     window.Element.prototype.scrollIntoView ??= () => {};
     if (parent) Object.defineProperty(window, "parent", { value: { postMessage: (m, target) => deliver(parent.page, page, m, target) } });
@@ -63,14 +64,21 @@ export class Browser {
     parent?.adopted(page);
 
     // Scripts, in the order a browser runs them: inline ones, then deferred ones and modules.
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(([, attributes, text]) => ({ src: /src="([^"]+)"/.exec(attributes)?.[1], module: /type="module"/.test(attributes), text }));
+    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].map(([, attributes, text]) => ({ src: /src="([^"]+)"/.exec(attributes)?.[1], integrity: /integrity="([^"]+)"/.exec(attributes)?.[1], module: /type="module"/.test(attributes), text }));
     for (const script of scripts.filter((s) => !s.src)) {
       const allowed = await allowsInline(policies, script.text);
       if (allowed) window.eval(script.text); else this.blocked.push(`inline script in ${page.url.pathname}`);
     }
-    for (const { src, module } of scripts.filter((s) => s.src)) {
+    for (const { src, module, integrity } of scripts.filter((s) => s.src)) {
       const at = new URL(src, page.url);
       if (!this.allows(page, "script-src", at.href)) { this.blocked.push(`script ${at}`); continue; }
+      if (integrity) { // read across origins and compared, as a browser does
+        const response = await fetch(at, { headers: { origin: page.origin } }), text = await response.text();
+        const print = `sha256-${Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString("base64")}`;
+        if (!["*", page.origin].includes(response.headers.get("access-control-allow-origin")) || print !== integrity) { this.blocked.push(`script ${at}`); continue; }
+        window.eval(text);
+        continue;
+      }
       window.eval(module ? await this.bundle(at) : await (await this.fetch(at)).text());
     }
     window.document.dispatchEvent(new window.Event("DOMContentLoaded", { bubbles: true }));
@@ -129,7 +137,7 @@ const matches = (source, target) => {
   const [s, t] = [new URL(source), new URL(target)];
   return s.origin === t.origin && s.host === t.host && s.protocol === t.protocol && (s.pathname === "/" || (s.pathname.endsWith("/") ? t.pathname.startsWith(s.pathname) : t.pathname === s.pathname));
 };
-async function allowsInline(policies, text) {
+export async function allowsInline(policies, text) {
   for (const p of policies) {
     const list = p["script-src"] ?? p["default-src"];
     if (!list) continue;

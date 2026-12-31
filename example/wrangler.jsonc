@@ -3,6 +3,8 @@
   "main": "index.ts",
   "compatibility_date": "2026-08-01",
   "send_metrics": false,
+  // The script of a type's own viewer is for the browser, so here it is only text.
+  "rules": [{ "type": "Text", "globs": ["**/*.viewer.js"], "fallthrough": true }],
   "assets": { "directory": "./public" },
 
   // ---- What artifacts need, besides the secret ARTIFACTS_SECRET. The binding and class names are fixed. ----

@@ -1,8 +1,19 @@
 import { expect, it } from "vitest";
-import { applyLines, diffLines } from "../src/core/patch";
+import { applyLines, diffLines, jsonLines } from "../src/core/patch";
 import { connectTo, fresh, person, until } from "./helpers";
 
 const sent = (a: string, b: string) => JSON.stringify(diffLines(a, b)).length;
+
+it("JSON in lines is the same JSON, and a change to a small part of it is a small patch", () => {
+  const parts = Array.from({ length: 500 }, (_, i) => ({ id: `n${i}`, text: "a few words\nin two lines", at: [i, { deep: null, yes: true }] }));
+  for (const value of [{ parts, empty: {}, none: [] }, parts, "x\ny", 5, null, { "a\nb": parts, __proto__: 1 }, [[]]]) expect(JSON.parse(jsonLines(value))).toEqual(JSON.parse(JSON.stringify(value)));
+  expect(jsonLines({ when: new Date(0), gone: undefined, list: [undefined] })).toBe(`{"when":"1970-01-01T00:00:00.000Z","list":[null]}`);
+  expect(jsonLines(undefined)).toBe("null");
+  const now = structuredClone(parts);
+  now[250]!.text = "other words";
+  expect(sent(jsonLines({ parts }), jsonLines({ parts: now }))).toBeLessThan(150);
+  expect(() => jsonLines({ n: 1n })).toThrow();
+});
 
 it("a patch turns the old text into the new one, whatever they are", () => {
   let seed = 7;

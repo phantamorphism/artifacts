@@ -251,6 +251,8 @@ class OpenDocument {
     if (this.draft !== "main" && !single) go(this.name);
     embedder.tell({ artifacts: "closed", reason: why });
   }
+  /** The document brings scripts of its own. Then it only gets data, and may do less. */
+  get scripted() { return this.info.data !== null && !this.info.viewer; }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
@@ -261,8 +263,8 @@ class OpenDocument {
       me = m.me ?? me;
       document.title = m.title || m.name;
       this.tellEmbedder();
-      // After a lost connection a running app goes on, unless its code has changed.
-      if (this.at === null) { if (before && this.frame && (m.data === null || before.view === m.view)) this.refresh(); else this.load(); }
+      // After a lost connection what is running goes on, unless its code has changed: an app's, or that of the type's own viewer.
+      if (this.at === null) { if (before && this.frame && (this.scripted ? before.view === m.view : before.viewer === m.viewer)) this.refresh(); else this.load(); }
       // What was sent before the connection was lost, and never answered. The server recognises what it has already done.
       if (before) for (const [command, { message }] of this.asked) this.socket.send({ ...message, command });
       this.drawBar(); this.drawPanel();
@@ -276,7 +278,7 @@ class OpenDocument {
       info.history.push(m.entry);
       document.title = m.title;
       if (renamed) this.tellEmbedder();
-      if (this.at === null) { if (m.restart) this.load(); else this.refresh(m.entry.ids, colorOf(m.entry.who)); }
+      if (this.at === null) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, colorOf(m.entry.who)); }
       this.drawBar(); this.drawPanel();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
@@ -319,9 +321,8 @@ class OpenDocument {
   /** Starts with an empty frame. It says when it is ready, and then gets the document. */
   load() {
     this.loads = 0;
-    const scripts = this.info.data !== null;
     const frame = h("iframe", { title: this.info.title || this.name });
-    frame.setAttribute("sandbox", scripts ? SANDBOX.scripts : SANDBOX.plain);
+    frame.setAttribute("sandbox", this.scripted ? SANDBOX.scripts : SANDBOX.plain);
     frame.setAttribute("referrerpolicy", "no-referrer");
     // A document has no business going anywhere. The policy blocks other sites, this catches the rest.
     frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { className: "hint", textContent: "This document tried to open another page in its place, so it was closed." })); this.frame = null; } });
@@ -332,10 +333,10 @@ class OpenDocument {
   /** What is on show: now, or an earlier version. */
   get shown() { return this.at === null ? this.info : { ...this.info, ...this.old }; }
   /** Hands the frame the whole document. It works out what is different. An app only gets its data, because its page is already running. */
-  refresh(changed, color) {
+  refresh(changed, by, color) {
     if (!this.frame || !this.info) return;
     const { data, view, pictures } = this.shown;
-    if (data === null) this.post({ artifact: "show", view, editable: this.canEdit, theme, changed, color });
+    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit, theme, changed, color, ...(this.info.viewer && { data: JSON.parse(data), pictures, user: me, by }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
   }
   post(message) { this.frame?.contentWindow?.postMessage(message, "*"); }
@@ -343,14 +344,14 @@ class OpenDocument {
     if (!this.frame || source !== this.frame.contentWindow || !m || typeof m !== "object") return;
     if (m.artifact === "ready") {
       const { data, view, pictures } = this.shown;
-      if (data === null) this.refresh(); else this.post({ artifact: "show", view, data: JSON.parse(data), pictures, user: me, theme });
-      if (this.at === null && data !== null) this.socket.send({ t: "problem", text: "", command: newId() });
+      if (!this.scripted) this.refresh(); else this.post({ artifact: "show", view, data: JSON.parse(data), pictures, user: me, theme });
+      if (this.at === null && this.scripted) this.socket.send({ t: "problem", text: "", command: newId() });
     } else if (m.artifact === "problem" && typeof m.text === "string") {
       toast(`The document reported a problem: ${m.text.slice(0, 200)}`, true);
       if (this.at === null) this.socket.send({ t: "problem", text: m.text.slice(0, 300), command: newId() });
     } else if (m.artifact === "crowded" && typeof m.text === "string") {
       if (this.canEdit) this.socket.send({ t: "problem", text: m.text.slice(0, 300), command: newId() });
-    } else if (m.artifact === "edit" && this.at === null && this.info.data === null && typeof m.id === "string" && typeof m.value === "string") {
+    } else if (m.artifact === "edit" && this.at === null && !this.scripted && typeof m.id === "string" && typeof m.value === "string") {
       const done = await this.ask({ t: "edit", id: m.id, value: m.value, base: typeof m.base === "string" ? m.base : undefined });
       this.post({ artifact: "saved", id: m.id, ok: done.ok });
       if (!done.ok) { toast(done.text, true); this.refresh(); } else if (/Yours were kept/.test(done.text)) toast(done.text.split("\n").at(-1));

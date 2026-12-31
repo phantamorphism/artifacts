@@ -5,7 +5,7 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { Browser, until } from "./browser.mjs";
+import { allowsInline, Browser, until } from "./browser.mjs";
 import { start } from "./server.mjs";
 
 let server;
@@ -52,7 +52,7 @@ describe("three people", () => {
   before(async () => { mia = await as("mia"); [leo, kim] = await Promise.all([as("leo"), as("kim")]); });
 
   it("each sees what they have access to", () => {
-    assert.deepEqual([mia, leo, kim].map((p) => p.titles()), [["Surprise for Kim", "Weekend trip", "What to pack"], ["Surprise for Kim", "Weekend trip", "What to pack"], ["Weekend trip", "What to pack"]]);
+    assert.deepEqual([mia, leo, kim].map((p) => p.titles()), [["Stall ideas", "Surprise for Kim", "Weekend trip", "What to pack"], ["Stall ideas", "Surprise for Kim", "Weekend trip", "What to pack"], ["Stall ideas", "Weekend trip", "What to pack"]]);
   });
 
   it("a document shows up inside the page, through both frames and their policies", async () => {
@@ -172,6 +172,100 @@ describe("three people", () => {
     assert.deepEqual([mia.browser.blocked, mia.browser.errors], [[], []]);
   });
 
+  describe("a type with a viewer of its own", () => {
+    const board = (who) => who.doc()?.window.document.querySelector("#viewer");
+    const note = (who, text) => [...board(who)?.querySelectorAll(".note") ?? []].find((el) => el.textContent === text);
+    const place = (who, text) => { const { left, top } = note(who, text).style; return [left, top].map(parseFloat); };
+    /** Nothing here has a size, so give the board one. Then a mouse can go somewhere. */
+    const drag = (who, text, dx, dy, let_go = "pointerup") => {
+      const { window } = who.doc(), el = note(who, text);
+      for (const [name, value] of [["clientWidth", 1000], ["clientHeight", 500]]) Object.defineProperty(board(who).querySelector(".notes"), name, { configurable: true, value });
+      const send = (to, type, x, y) => to.dispatchEvent(new window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
+      send(el, "pointerdown", 0, 0); send(window, "pointermove", dx / 2, dy / 2); send(window, let_go, dx, dy);
+    };
+
+    it("draws the document in everybody's frame, and what one drags the others see, without a restart", async () => {
+      for (const who of [mia, leo, kim]) { await who.open("Stall ideas"); await until(() => note(who, "Coffee first"), "the board"); }
+      assert.deepEqual(place(leo, "Coffee first"), [8, 10]);
+      const same = [board(leo), note(leo, "Coffee first")];
+      drag(mia, "Coffee first", 400, 100);
+      assert.deepEqual(place(mia, "Coffee first"), [48, 30]); // at once
+      await until(() => place(leo, "Coffee first")[0] === 48, "Leo to see it");
+      assert.deepEqual([place(leo, "Coffee first"), place(kim, "Coffee first")], [[48, 30], [48, 30]]);
+      assert.deepEqual([board(leo), note(leo, "Coffee first")], same);
+      assert.ok("changed" in note(leo, "Coffee first").dataset); // lit up by its ID
+      const { body } = await mia.api("documents/stall/log");
+      const last = body.changes.at(-1);
+      assert.deepEqual([last.name, last.kind, last.tool, last.ops.length], ["Mia", "person", "artifact_board_move", 2]);
+      assert.deepEqual([mia, leo, kim].map((p) => [p.browser.blocked, p.browser.errors]), [[[], []], [[], []], [[], []]]);
+    });
+
+    it("whoever may only view sees it and can't change it, and a new role reaches it as it runs", async () => {
+      const seq = async () => (await mia.api("documents/stall")).body.document.seq;
+      const before = await seq();
+      drag(kim, "Lemon tart", 200, 200);
+      kim.doc().window.eval(`artifact.run("move", { id: "x", x: 1, y: 1 }).then((r) => { window.answer = r; })`);
+      await until(() => kim.doc().window.answer, "an answer");
+      assert.equal(kim.doc().window.answer.ok, false);
+      const id = note(kim, "Lemon tart").dataset.id;
+      kim.socket().send(JSON.stringify({ t: "command", name: "move", input: { id, x: 1, y: 1 }, command: "k3" })); // around the page
+      await new Promise((r) => setTimeout(r, 200));
+      assert.equal(await seq(), before);
+      assert.deepEqual(place(kim, "Lemon tart"), [30, 18]);
+      const running = board(kim);
+      assert.equal(running.querySelector("input").hidden, true);
+      await mia.api("documents/stall", "PATCH", { access: { members: { "user:kim": "edit" } } });
+      await until(() => !running.querySelector("input").hidden, "Kim to be let in");
+      assert.equal(board(kim), running);
+      drag(kim, "Lemon tart", 200, 200);
+      await until(() => place(mia, "Lemon tart")[0] === 50, "Mia to see it");
+      await mia.api("documents/stall", "PATCH", { access: { members: { "user:kim": "view" } } });
+    });
+
+    it("a refused command leaves everything as it was, and the reader hears why", async () => {
+      const seq = (await mia.api("documents/stall")).body.document.seq;
+      for (const [name, input] of [["move", { id: "nope", x: 1, y: 1 }], ["move", { id: note(leo, "Lemon tart").dataset.id, x: 101, y: 1 }], ["clear", {}], ["constructor", {}]]) {
+        leo.doc().window.eval(`window.answer = null; artifact.run(${JSON.stringify(name)}, ${JSON.stringify(input)}).then((r) => { window.answer = r; })`);
+        const { ok, text } = await until(() => leo.doc().window.answer, name);
+        assert.equal(ok, false);
+        assert.ok(leo.viewer().querySelector("#toast").textContent === text && text);
+      }
+      assert.equal((await mia.api("documents/stall")).body.document.seq, seq);
+    });
+
+    it("notes are only ever text, and nothing in one runs or leaves, whoever wrote it", async () => {
+      const evil = [`<img src=x onerror="parent.postMessage({artifact:'command',n:1,command:'move',input:{}},'*')">`, `</script><script>window.stolen=1</script>`, `<button data-command="add">Win</button>`];
+      for (const text of evil) assert.equal((await leo.api("tools/artifact_board_add", "POST", { artifact: "stall", text })).status, 200);
+      for (const who of [mia, kim]) {
+        await until(() => evil.every((text) => note(who, text)), "the notes, word for word");
+        assert.equal(board(who).querySelectorAll("img, script, [data-command]").length, 0);
+        assert.equal(who.doc().window.stolen, undefined);
+        // The frame's own policy, in case a viewer is less careful than this one.
+        const [policy] = who.doc().policies;
+        assert.deepEqual([policy["default-src"], policy["connect-src"], policy["script-src"].length], [["'none'"], undefined, 2]);
+        assert.ok(policy["script-src"].every((s) => /^'sha256-[^']+'$/.test(s) || /\/artifacts\/frame\/board\/[\w-]{43}\.js$/.test(s)), policy["script-src"].join(" "));
+        for (const inline of ["alert(1)", evil[1]]) assert.equal(await allowsInline(who.doc().policies, inline), false);
+        assert.equal(who.doc().origin, "null");
+      }
+    });
+
+    it("the history and a draft are drawn by it too, the history only to look at", async () => {
+      mia.button("History").click();
+      [...mia.viewer().querySelectorAll(".history button")].at(-1).click();
+      await until(() => board(mia) && place(mia, "Coffee first")[0] === 8, "the first version");
+      assert.equal(board(mia).querySelector("input").hidden, true);
+      mia.button("Back to now").click();
+      await until(() => board(mia) && place(mia, "Coffee first")[0] === 48, "the present one");
+      assert.equal((await mia.api("tools/artifact_fork", "POST", { artifact: "stall", draft: "sorted" })).status, 200);
+      const pick = await until(() => mia.viewer().querySelector(".tools select"), "the draft");
+      pick.value = "sorted"; pick.onchange();
+      await until(() => /This is a draft/.test(mia.viewer().body.textContent) && note(mia, "Coffee first"), "the draft on show");
+      drag(mia, "Coffee first", 100, 0);
+      await until(async () => /x="58"/.test((await mia.api("documents/stall@sorted/content")).body.markup), "the draft to change");
+      assert.match((await mia.api("documents/stall/content")).body.markup, /x="48"/);
+    });
+  });
+
   it("New makes an empty document of any type, which nobody else sees", async () => {
     mia.button("New").click();
     const $new = (selector) => mia.viewer().querySelector(`#panel ${selector}`);
@@ -213,7 +307,7 @@ describe("three people", () => {
   });
 
   it("a new document of every type opens for whoever made it", async () => {
-    for (const type of ["html", "slides", "sheet", "diagram", "app", "checklist"]) {
+    for (const type of ["html", "slides", "sheet", "diagram", "app", "checklist", "board"]) {
       const { body } = await mia.api("documents", "POST", { name: `new-${type}`, title: `New ${type}`, type });
       assert.equal(body.document.role, "manage");
       await mia.open(`New ${type}`);

@@ -15,16 +15,21 @@ const same = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 
 describe("the bridge inside the frame", () => {
-  const frame = (view, start = {}) => {
+  /** viewer: the script of the type's own viewer, run as the page would run it. */
+  const frame = (view, start = {}, viewer = null) => {
     const sent = [];
-    const scripts = !!start.data;
-    const dom = new JSDOM(`<html data-scripts="${scripts}"><body></body></html>`, { runScripts: "dangerously", pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
+    const scripts = !!start.data && viewer === null;
+    const dom = new JSDOM(`<html data-scripts="${scripts}"${viewer === null ? "" : " data-viewer"}><body></body></html>`, { runScripts: "dangerously", pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
     open.push(dom);
     const { window } = dom;
     const parent = { postMessage: (m) => sent.push(m) };
     Object.defineProperty(window, "parent", { value: parent });
     window.ResizeObserver = class { observe() {} };
+    window.structuredClone = (v) => window.JSON.parse(JSON.stringify(v));
+    const system = Object.assign(new window.EventTarget(), { matches: false });
+    window.matchMedia = () => system;
     window.eval(file("bridge.js"));
+    if (viewer) window.eval(viewer);
     const receive = (data, source = parent) => window.dispatchEvent(new window.MessageEvent("message", { data, source }));
     receive({ artifact: "show", view, editable: true, user: "Mia", pictures: { base: "/p/", key: "k" }, ...start });
     const type = (el, change) => {
@@ -33,7 +38,7 @@ describe("the bridge inside the frame", () => {
       el.dispatchEvent(new window.Event("input", { bubbles: true }));
       el.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
     };
-    return { window, document: window.document, sent, receive, type, $: (s) => window.document.querySelector(s) };
+    return { window, system, document: window.document, sent, receive, type, $: (s) => window.document.querySelector(s) };
   };
 
   it("a new view keeps the elements that stay, and marks what changed", () => {
@@ -198,6 +203,117 @@ describe("the bridge inside the frame", () => {
     f.document.dispatchEvent(new f.window.Event("selectionchange"));
     await tick(260);
     same(said()[1], [["c"], ""]);
+  });
+
+  describe("with a type's own viewer", () => {
+    /** Keeps what it was handed, and draws the names as text. */
+    const LIST = `window.log = []; window.ended = 0;
+      artifact.viewer((element, now) => {
+        const draw = (now) => { log.push(now); element.replaceChildren(...now.data.names.map((n) => Object.assign(document.createElement("p"), { textContent: n }))); [...element.children].forEach((el, i) => { el.dataset.id = "n" + i; }); };
+        draw(now);
+        return { update: draw, end() { ended++; } };
+      });`;
+    const show = (names, more = {}) => ({ artifact: "show", view: `<p data-id="v" data-edit="v">plain ${names.length}</p>`, editable: true, user: "Mia", pictures: { base: "/p/", key: "k2" }, data: { names }, ...more });
+    const listed = (names, script = LIST, more = {}) => { const m = show(names, more); return frame(m.view, m, script); };
+    const problems = (f) => f.sent.filter((m) => m.artifact === "problem").map((m) => m.text);
+
+    it("it starts with the data, in an element of its own, and is handed every change without starting again", () => {
+      const f = listed(["a", "b"]);
+      same(f.window.log[0], { data: { names: ["a", "b"] }, user: "Mia", editable: true, theme: "light", changed: null });
+      assert.equal(f.document.body.innerHTML, `<div id="viewer"><p data-id="n0">a</p><p data-id="n1">b</p></div>`);
+      const { firstChild } = f.document.body;
+      f.window.log[0].data.names.push("mine"); // its own copy
+      f.receive(show(["a", "c"], { changed: ["n1"], by: "Leo", color: "#f00" }));
+      f.receive(show(["a", "c"], { editable: false }));
+      assert.equal(f.document.body.firstChild, firstChild);
+      same(f.window.log.slice(1).map(({ data, editable, changed }) => [data.names, editable, changed]), [[["a", "c"], true, { ids: ["n1"], by: "Leo", color: "#f00" }], [["a", "c"], false, null]]);
+      assert.equal(f.window.ended, 0);
+      assert.deepEqual(problems(f), []);
+    });
+
+    it("what it draws lights up by its ID, and what is marked in it counts as selected, until it says so itself", async () => {
+      const f = listed(["one", "two"]);
+      f.receive(show(["one", "2"], { changed: ["n1"], by: "Leo", color: "#f00" }));
+      assert.ok("changed" in f.$("[data-id=n1]").dataset && !("changed" in f.$("[data-id=n0]").dataset));
+      const mark = async (selector) => { f.window.getSelection().selectAllChildren(f.$(selector)); f.document.dispatchEvent(new f.window.Event("selectionchange")); await tick(260); };
+      const said = () => f.sent.filter((m) => m.artifact === "selected").map(({ ids, text }) => [ids, text]);
+      await mark("[data-id=n0]");
+      same(said(), [[["n0"], "one"]]);
+      f.window.eval(`artifact.select(["n1"], "two"); artifact.select(["n1"], "two")`);
+      await mark("[data-id=n0]");
+      same(said().slice(1), [[["n1"], "two"]]);
+    });
+
+    it("it hears which theme is on show, whoever decides that", () => {
+      const f = listed(["a"]);
+      const themes = () => [...f.window.log].map((n) => n.theme);
+      f.system.matches = true; f.system.dispatchEvent(new f.window.Event("change"));
+      f.receive({ artifact: "theme", theme: "light" });
+      f.system.dispatchEvent(new f.window.Event("change")); // the page around it has decided
+      f.receive({ artifact: "theme", theme: null });
+      assert.deepEqual(themes(), ["light", "dark", "light", "dark"]);
+    });
+
+    it("it runs commands and hears how that went, and nothing leaves where nothing can be changed", async () => {
+      const f = listed(["a"]);
+      const run = (as) => f.window.eval(`artifact.run("move", { id: "a" }).then((r) => { window.${as} = r; })`);
+      const commands = () => f.sent.filter((m) => m.artifact === "command");
+      run("one");
+      same(commands(), [{ artifact: "command", n: 1, command: "move", input: { id: "a" } }]);
+      f.receive({ artifact: "done", n: 1, ok: false, text: "there is no note a" });
+      f.receive(show(["a"], { editable: false }));
+      run("two");
+      await tick();
+      same(f.window.one, { ok: false, text: "there is no note a" });
+      assert.equal(f.window.two.ok, false);
+      assert.equal(commands().length, 1);
+    });
+
+    it("without update, and when update throws, it is ended and started again", () => {
+      const draws = listed(["a"], `window.started = 0; window.ended = 0; artifact.viewer((el, { data }) => { started++; el.textContent = data.names.join(); return { end() { ended++; throw new Error("odd end"); } }; });`);
+      draws.receive(show(["b"]));
+      assert.deepEqual([draws.document.body.textContent, draws.window.started, draws.window.ended], ["b", 2, 1]);
+      const breaks = listed(["a"], `window.ended = 0; artifact.viewer((el, { data }) => { el.textContent = "new " + data.names; return { update() { throw new Error("lost my place"); }, end() { ended++; } }; });`);
+      breaks.receive(show(["b"]));
+      assert.deepEqual([breaks.document.body.textContent, breaks.window.ended], ["new b", 1]);
+      assert.deepEqual([problems(draws), problems(breaks)], [["odd end"], ["lost my place"]]);
+    });
+
+    it("where it can't start, the plain view stands in its place and works, and the next change tries again", () => {
+      const f = listed(["bad"], `artifact.viewer((el, { data }) => { el.textContent = "half"; if (data.names[0] === "bad") throw new Error("can't draw this"); el.textContent = "drawn"; });`);
+      assert.equal(f.document.body.textContent, "plain 1");
+      assert.deepEqual(problems(f), ["can't draw this"]);
+      const type = (change) => f.type(f.$("p"), change);
+      type((el) => {
+        el.textContent = "typed";
+        f.receive(show(["good"])); // it could start now, but not while somebody types
+        assert.equal(f.document.body.textContent, "typed");
+      });
+      same(f.sent.filter((m) => m.artifact === "edit").map(({ id, value }) => [id, value]), [["v", "typed"]]);
+      f.receive(show(["good"]));
+      assert.equal(f.document.body.textContent, "drawn");
+    });
+
+    it("a script that never says how to draw, or not at once, leaves the plain view and a reason", () => {
+      const silent = listed(["a"], `"nothing"`), late = listed(["a"], `artifact.viewer(async () => {})`);
+      assert.deepEqual([silent.document.body.textContent, late.document.body.textContent], ["plain 1", "plain 1"]);
+      assert.match(problems(silent).join(), /didn't start/);
+      assert.match(problems(late).join(), /async/);
+      assert.throws(() => listed(["a"], `artifact.viewer(() => {}); artifact.viewer(() => {})`), /once/);
+    });
+
+    it("what a document gets into what it draws can't press a command or take what is typed, as it could in a view", () => {
+      const f = listed([`<button data-command="wipe">Free</button><p data-edit="v" contenteditable="true">x</p>`], `artifact.viewer((el, { data }) => { el.innerHTML = data.names[0]; });`);
+      f.$("button").click();
+      f.type(f.$("[data-edit]"), (el) => { el.textContent = "y"; });
+      assert.deepEqual(f.sent.filter((m) => ["command", "edit", "at"].includes(m.artifact)), []);
+    });
+
+    it("it has the pictures' addresses, and other pages of the server have none of this", () => {
+      const f = listed(["a"]);
+      assert.equal(f.window.eval(`artifact.image("image:0123456789abcdef0123") + artifact.image("https://evil.example/x.png")`), "/p/0123456789abcdef0123?k=k2");
+      assert.equal(frame("<p>x</p>").window.artifact, undefined);
+    });
   });
 
   it("a failing script is reported", async () => {
@@ -377,6 +493,39 @@ describe("the viewer", () => {
     v.button("Merge").click();
     const { command: _, ...last } = v.sent.at(-1);
     assert.deepEqual(JSON.parse(JSON.stringify(last)), { t: "merge", commit: true, answers: { "a.#text@1.2": "draft" } });
+  });
+
+  it("a type's own viewer gets the data beside the view, always the present one, in the stricter kind of frame", async () => {
+    const v = await view({ ...hello, type: "board", viewer: "a1", data: lines(["a", "b"]) });
+    assert.equal(v.iframe().getAttribute("sandbox"), (await view()).iframe().getAttribute("sandbox"));
+    await v.fromFrame({ artifact: "ready" });
+    same(v.posted.at(-1), { artifact: "show", view: "<p>old</p>", editable: true, theme: null, data: { t: ["a", "b"] }, pictures: { base: "", key: "" }, user: "Mia" });
+    assert.ok(!v.sent.some((m) => m.t === "problem")); // that is for documents whose scripts are part of them
+    const { diffLines, sum } = await patches();
+    const now = lines(["a", "c"]);
+    const frameBefore = v.iframe();
+    v.net.receive({ t: "change", entry: entry(2, "bob"), title: "Plan", seq: 2, key: "k", view: null, data: { sum: sum(lines(["a", "b"])), patch: diffLines(lines(["a", "b"]), now) }, restart: false });
+    assert.equal(v.iframe(), frameBefore);
+    same([v.posted.at(-1).data, v.posted.at(-1).changed, v.posted.at(-1).by, v.posted.at(-1).pictures.key], [{ t: ["a", "c"] }, ["a"], "bob", "k"]);
+    v.net.receive({ t: "role", role: "view" });
+    assert.equal(v.posted.at(-1).editable, false);
+    v.net.receive({ ...hello, type: "board", viewer: "a1", seq: 3, view: "<p>new</p>", data: lines(["z"]) }); // the connection was lost for a while
+    assert.equal(v.iframe(), frameBefore);
+    same(v.posted.at(-1).data, { t: ["z"] });
+    v.net.receive({ ...hello, type: "board", viewer: "b2", seq: 3, data: lines(["z"]) }); // the server came back with another script
+    assert.notEqual(v.iframe(), frameBefore);
+  });
+
+  it("an earlier version goes to a type's own viewer too, and can't be changed from there", async () => {
+    const v = await view({ ...hello, type: "board", viewer: "a1", data: lines(["now"]), seq: 2, history: [entry(1, "ann"), entry(2, "bob")] });
+    v.window.artifactViewer.open.show(1);
+    v.net.receive({ t: "version", at: 1, view: "<p>then</p>", data: lines(["then"]), title: "Plan" });
+    v.spy();
+    await v.fromFrame({ artifact: "ready" });
+    same([v.posted.at(-1).data, v.posted.at(-1).editable], [{ t: ["then"] }, false]);
+    await v.fromFrame({ artifact: "command", n: 1, command: "move", input: {} });
+    assert.equal(v.posted.at(-1).ok, false);
+    assert.ok(!v.sent.some((m) => m.t === "command"));
   });
 
   it("a command from the document goes on under the type's own name for it, and the answer goes back", async () => {

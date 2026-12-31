@@ -6,9 +6,10 @@ import { describe, expect, it, vi } from "vitest";
 import { checklist } from "../example/checklist";
 import { artifactWith } from "../src/artifact";
 import { command, defineType, EditError, escape, only } from "../src/contract";
-import type { DocType, Edit } from "../src/contract";
+import type { Doc, DocType, Edit } from "../src/contract";
 import { readInput } from "../src/core/input";
 import type { Input } from "../src/core/input";
+import { applyLines } from "../src/core/patch";
 import { Types } from "../src/registry";
 import { serveArtifacts } from "../src/serve";
 import { signPass } from "../src/pass";
@@ -400,6 +401,108 @@ describe("the server around it", () => {
   });
 });
 
+describe("a type's own viewer", () => {
+  const base = "https://x.example/docs";
+  const lines = (doc: Doc) => doc.nodes.get(doc.root)!.children.map((id) => ({ id, text: doc.nodes.get(id)!.props["#text"]! }));
+  const drawn = (script: string, more: Partial<DocType> = {}) => note({ viewer: { script, data: (doc) => ({ lines: lines(doc) }) }, ...more });
+  const serve = (type: DocType) => { const served = serveArtifacts({ path: "/docs", types: [...builtInTypes, type] }); return (path: string) => served.fetch(new Request(base + path), env as any); };
+  const policyOf = (r: Response) => Object.fromEntries(r.headers.get("content-security-policy")!.split("; ").map((d) => [d.split(" ")[0], d.split(" ").slice(1)]));
+  const print = async (text: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))));
+  const script = "artifact.viewer(() => {}); // </script><!--<script> é";
+
+  it("is the only script that the frame lets in besides our own, by its exact address, and it gets nothing else", async () => {
+    const get = serve(drawn(script));
+    const frame = await get("/frame/note"), policy = policyOf(frame), page = await frame.text();
+    const own = /<script>([\s\S]*?)<\/script>/.exec(page)![1]!;
+    const [, src, integrity] = /<script defer src="([^"]+)" integrity="([^"]+)" crossorigin="anonymous"><\/script>/.exec(page)!;
+    const address = new URL(src!, `${base}/frame/note`).href;
+    expect(policy["script-src"]).toEqual([`'sha256-${await print(own)}'`, address]);
+    expect(integrity).toBe(`sha256-${await print(script)}`);
+    expect(new URL(address).pathname).toMatch(/^\/docs\/frame\/note\/[\w-]{43}\.js$/); // not a folder, which would let in all that is under it
+    // Everything else is as strict as for a type without one.
+    const { "script-src": _, ...rest } = policy, { "script-src": __, ...plain } = policyOf(await get("/frame/html"));
+    expect(rest).toEqual(plain);
+    expect(JSON.stringify(policy)).not.toMatch(/unsafe-inline'[^\]]*sha|unsafe-eval|strict-dynamic|same-origin/);
+    expect(policy["script-src"]).not.toContain("'unsafe-inline'");
+  });
+
+  it("comes from that address as it is, to be kept for good, and nothing comes from any other", async () => {
+    const large = `${script}\n${"x".repeat(1_500_000)}`;
+    for (const text of [script, large]) {
+      const get = serve(drawn(text));
+      const src = /<script defer src="([^"]+)"/.exec(await (await get("/frame/note")).text())![1]!;
+      const response = await get(`/frame/${src}`);
+      expect(await response.text() === text).toBe(true);
+      expect(Object.fromEntries(response.headers)).toMatchObject({ "content-type": "text/javascript; charset=utf-8", "x-content-type-options": "nosniff", "access-control-allow-origin": "*", "cache-control": expect.stringContaining("immutable") });
+      for (const other of ["/frame/note/x.js", "/frame/note/", `/frame/${src}/x`, `/frame/${src.replace("note", "html")}`, `/frame/${src.replace("note", "nope")}`, "/frame/html/viewer.js"]) {
+        const refused = await get(other);
+        expect([other, refused.status, refused.headers.get("cache-control")]).toEqual([other, 404, null]);
+      }
+    }
+    const [a, b] = await Promise.all(["1", "2"].map(async (text) => /src="([^"]+)"/.exec(await (await serve(drawn(text))("/frame/note")).text())![1]));
+    expect(a).not.toBe(b);
+  });
+
+  /** What a viewer is sent, as text, by a document that is open in it. */
+  const watch = async (o: any, draft = "main") => {
+    const socket: WebSocket = (await o.fetch(new Request(`http://x/?draft=${draft}`, { headers: { upgrade: "websocket", "x-artifact-caller": JSON.stringify(mia) } }))).webSocket;
+    const got: any[] = [];
+    socket.addEventListener("message", (e) => got.push(JSON.parse(e.data as string)));
+    socket.accept();
+    await until(() => got.length > 0);
+    return got;
+  };
+
+  it("gets its data when a document is opened, then what changed, and an earlier version or a draft as that was", () => on(fresh("drawn"), [drawn(script)], async (o) => {
+    const evil = "</script><img src=x onerror=alert(1)>";
+    await o.create(ann, "x", "note", "N", `<note title="N">${Array.from({ length: 200 }, (_, i) => `<line>line ${i}</line>`).join("")}<line>${escape(evil)}</line></note>`);
+    const got = await watch(o);
+    expect(got[0]).toMatchObject({ t: "hello", viewer: expect.any(String) });
+    const { lines: all } = JSON.parse(got[0].data);
+    expect([all.length, all[200].text]).toEqual([201, evil]); // as it is: nothing in the script may take it for markup
+    expect(got[0].view).not.toContain("<img");
+    o.edit(ann, "main", [{ old_string: ">line 7<", new_string: ">line seven<" }]);
+    await until(() => got.some((m) => m.t === "change"));
+    const { data, restart } = got.find((m) => m.t === "change");
+    expect(restart).toBe(false);
+    expect(JSON.parse(applyLines(got[0].data, data.patch)).lines[7].text).toBe("line seven");
+    expect(JSON.stringify(data).length).toBeLessThan(150);
+    expect(JSON.parse(o.version("main", 1).data).lines[7].text).toBe("line 7");
+    o.fork(ann, "d");
+    o.read(ann, "d");
+    o.edit(ann, "d", [{ old_string: ">line 8<", new_string: ">draft<" }]);
+    expect(JSON.parse((await watch(o, "d"))[0].data).lines[8].text).toBe("draft");
+    expect((await watch(o))[0].data).not.toContain("draft");
+  }));
+
+  it("says when its script is another one, and that a type without one has none", async () => {
+    const doc = fresh("drawn"), seen: unknown[] = [];
+    for (const type of [drawn("1"), drawn("1"), drawn("2"), note()]) await on(doc, [type], async (o) => { await o.create(ann, doc.name, "note", "N"); seen.push((await watch(o))[0].viewer); });
+    expect(seen).toEqual([seen[0], seen[0], expect.any(String), null]);
+    expect(seen[2]).not.toBe(seen[0]);
+  });
+
+  it("its data goes wrong like anything else of a type: refused, with the reason, and nothing is written", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    const doc = fresh("drawn");
+    await on(doc, [drawn(script)], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`); });
+    const round: any = {}; round.round = round;
+    for (const [data, why] of [[() => { throw new Error("oops"); }, "oops"], [() => round, "isn't JSON"], [() => ({ n: 1n }), "isn't JSON"]] as const) await on(doc, [note({ viewer: { script, data } })], async (o) => {
+      expect((await watch(o))[0]).toMatchObject({ t: "bye", code: 4404, reason: expect.stringContaining(why) });
+      expect(o.read(ann, "main").ok).toBe(true);
+    });
+    let broken = false;
+    await on(doc, [note({ viewer: { script, data: () => { if (broken) throw new Error("oops"); return 1; } } })], async (o) => {
+      await watch(o);
+      broken = true;
+      expect(o.edit(ann, "main", [{ old_string: ">a<", new_string: ">b<" }])).toMatchObject({ ok: false, code: "type_failed" });
+      expect(markup(o)).toContain(">a<");
+      expect(o.log(mia, "main")).toHaveLength(1);
+    });
+    quiet.mockRestore();
+  });
+});
+
 describe("what a contract has to be", () => {
   const say = command({ description: "x", input: { type: "object" }, run() {} });
   it.each<[string, Partial<DocType>, string]>([
@@ -408,6 +511,8 @@ describe("what a contract has to be", () => {
     ["a root that isn't there", { schema: { root: "x", elements: {} } }, "root"], ["a child that isn't there", { schema: { root: "note", elements: { note: { children: ["x"] } } } }, "<x>"], ["children and text", { schema: { root: "note", elements: { note: { children: [], text: "plain" } } } }, "both"],
     ["a version without its step", { version: 2 }, "no step to version 2"], ["a step too many", { upgrades: { 2: () => {} } }, "step to version 2"], ["half a version", { version: 1.5 }, "whole number"],
     ["read without commands", { read: () => "" }, "no commands"], ["a command's name", { commands: { "do-it": say } }, "not a name for a command"], ["a command that takes artifact", { commands: { go: { ...say, input: { type: "object", properties: { artifact: { type: "string" } } } } } }, "artifact"],
+    ["a viewer without its script", { viewer: { script: " ", data: () => 1 } }, "no script"], ["a function in place of the script", { viewer: { script: (() => {}) as never, data: () => 1 } }, "not a function"], ["a viewer without data", { viewer: { script: "1" } as never }, "no data"],
+    ["a viewer beside documents that bring scripts", { viewer: { script: "1", data: () => 1 }, data: () => ({}) }, "both data and a viewer"], ["a viewer beside presents", { viewer: { script: "1", data: () => 1 }, presents: true }, "both presents and a viewer"],
     ["a rule that nothing checks", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", format: "email" } as Input } } } } }, `"format"`], ["input that isn't an object", { commands: { go: { ...say, input: { type: "string" } as never } } }, `type "object"`],
     ["a rule beside anyOf", { commands: { go: { ...say, input: { type: "object", properties: {}, anyOf: [{ type: "object" }] } } } }, "beside anyOf"], ["a rule with a value that means nothing", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "number", minimum: "3" } as never } } } } }, `"minimum"`],
     ["a pattern that isn't one", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", pattern: "(" } } } } } }, "regular expression"],
