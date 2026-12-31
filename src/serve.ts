@@ -1,5 +1,5 @@
 // Routes. Everything that reads or changes a document needs a pass. What doesn't is either the same for everybody
-// (the viewer's own files, the empty frame) or carries a key of its own (pictures, uploads).
+// (the viewer's own files, the empty frame, a type's viewer) or carries a key of its own (pictures, uploads).
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { accessChange, callerOf, cutOffNames, NAME, objectName } from "./access";
@@ -9,7 +9,7 @@ import type { ErrorCode, ToolResult } from "./core/types";
 import type { ArtifactsEnv } from "./env";
 import { Artifact, artifactWith } from "./artifact";
 import type { DocType } from "./contract";
-import { framePage } from "./frame";
+import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
 import { openPass, PassError } from "./pass";
@@ -57,7 +57,9 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list }: 
       try {
         if (request.method === "GET" || request.method === "HEAD") {
           if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types);
-          if (root === "frame" && rest[0] && types.get(rest[0])) return framePage(types.get(rest[0])!, base, FILES["bridge.js"]!);
+          const framed = root === "frame" ? types.get(rest[0] ?? "") : null;
+          if (framed && rest.length === 1) return await framePage(framed, base, FILES["bridge.js"]!);
+          if (framed && rest.length === 2) return await viewerScript(framed, rest[1]!);
           if (root === "files") return picture(env, rest, url.searchParams.get("k") ?? "");
           if (Object.hasOwn(PUBLIC, root) && !rest.length) return ownFile(root);
         }

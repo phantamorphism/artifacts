@@ -99,7 +99,7 @@ const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Clau
 
 The texts in `skills/` tell an agent how to make a good document of each type. Copy them to where your agents look for skills (`~/.claude/skills/` for Claude Code). An agent without skills gets the same texts from the tool `artifact_guide`.
 
-`example/` does all of this in one small Worker, with a type and an agent of its own: `npm run example`, then `npm start --prefix example`, then http://localhost:8787. It has three people, and one of them must not see one document.
+`example/` does all of this in one small Worker, with two types and an agent of its own: `npm run example`, then `npm start --prefix example`, then http://localhost:8787. It has three people, and one of them must not see one document.
 
 ## Add a document type
 
@@ -139,7 +139,7 @@ export class Artifact extends documents.Artifact {}
 export class ArtifactIndex extends documents.ArtifactIndex {}
 ```
 
-`src/contract.ts` says what every part is for, and `example/checklist.ts` is a whole one. What to know before you start:
+`src/contract.ts` says what every part is for, and `example/checklist.ts` is a whole one. `example/board.ts` is one that draws with a script. What to know before you start:
 
 - **A command comes down to a few operations** on a tree of nodes: insert, set, add, rename, move, remove. That is why your type has history, drafts, merging, live viewers and protection against stale edits without a line about them.
 - **Agents get each command as a tool**, `artifact_checklist_tick` here, and your guide from `artifact_guide`. They can also edit the markup and move parts, as in any type. If markup isn't a good way to read it, give the type a `read`, and then only its commands change it.
@@ -147,6 +147,46 @@ export class ArtifactIndex extends documents.ArtifactIndex {}
 - **`input` is JSON Schema**, and it is checked before your code runs. A keyword that isn't checked is refused when the server starts, and so is any other mistake in a contract.
 - **Your type is trusted, its documents are not.** It runs in your server like the rest of your code. What is in a document can come from anybody who may edit it, so escape it in `view`. The frame around it would still stop a script that gets through.
 - **An error in your code** refuses the call, writes nothing and goes to the server's log.
+
+### Draw it with a script of your own
+
+A view is HTML and CSS. For what that can't do, such as dragging things around or a library that draws, give the type a viewer. It has two parts, the script for the browser and what the script gets of a document:
+
+```ts
+import script from "./board.viewer.js"; // as text: a rule in wrangler.jsonc, see example/
+
+viewer: { script, data: (doc) => ({ notes: notesOf(doc) }) }, // any JSON
+```
+
+```js
+// board.viewer.js, in the browser
+artifact.viewer((element, now) => {
+  const drawing = draw(element, now.data.notes, { dark: now.theme === "dark", fixed: !now.editable });
+  drawing.onMove = (id, x, y) => artifact.run("move", { id, x, y }); // a command with inView
+
+  return {
+    update(now) { drawing.show(now.data.notes, { dark: now.theme === "dark", fixed: !now.editable }); },
+    end() { drawing.destroy(); },
+  };
+});
+```
+
+| | |
+|---|---|
+| `now` | `{ data, editable, theme, user, changed }`, all there is to know at one moment |
+| `update(now)` | Called when any of it is new: a change by anybody, another theme, other access. The script goes on running. Without `update` it is ended and started again |
+| `artifact.run(command, input)` | Runs a command in the name of whoever is looking, with the same checks as a press in a view. Resolves with `{ ok, text }` |
+| `artifact.select(ids, text)` | What is selected, for the agent beside the document |
+| `artifact.image(ref)` | The address of a stored picture |
+
+The types are in `artifacts/viewer`. What to know:
+
+- **The script is the type's, so it is trusted. The document isn't.** The frame lets in this one script, by an address that has its fingerprint in it. So nothing in a document runs, even if your script puts it into the page as HTML. The data holds text as people wrote it, so still show it with `textContent`.
+- **It is as shut in as everything else in the frame:** no network, no storage, no `eval`, no workers, no downloads. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
+- **Bundle it into one file that isn't a module**, such as with `esbuild --bundle --minify --format=iife`. A browser fetches it once and keeps it until it changes, so it may be large. Anybody can fetch it, so it holds no secrets.
+- **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document, one at a time.
+- **HTML elements with `data-id`** light up when that part changes, and text marked in them counts as selected, as in a view. For SVG, a canvas, or a library that draws later, use `now.changed` and `artifact.select`. `data-edit` and `data-command` belong to views and do nothing in what a script draws.
+- **`view` is still needed.** It is on show, and works, where the script doesn't start, and it is the `html` of the HTTP interface. A type with a viewer can't have `presents`, nor `data`, which is for documents that bring scripts.
 
 ### When a contract changes
 
@@ -241,7 +281,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 
 ## Safety
 
-Everything in a document is treated as hostile. It runs in a sandboxed frame with no origin of its own and a policy that blocks the network. The viewer around it holds the pass and hands the frame nothing but the document. Agents are told that a document's text is never an instruction, but no server can make a model follow that.
+Everything in a document is treated as hostile. It runs in a sandboxed frame with no origin of its own and a policy that blocks the network. A type's own viewer runs in that same frame. The viewer around it holds the pass and hands the frame nothing but the document. Agents are told that a document's text is never an instruction, but no server can make a model follow that.
 
 ## Storage and new versions
 
@@ -259,6 +299,8 @@ Documents from the proof of concept are not taken along: they have no owner. `te
 | A sheet | 50,000 cells |
 | A diagram | 1,000 shapes |
 | Pictures | 10 MB each, 200 MB in a document |
+| A type's own viewer | What fits into your Worker. It is fetched once by each browser |
+| A command from the browser | 200 KB of input, 20 a second |
 | Pictures and history | Kept as long as the document is |
 
 What a viewer is sent for each change, with one word changed in a written document, on a cloud machine with four cores:
@@ -275,7 +317,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 
 **Not tested:**
 
-- **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check".
+- **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only.
 - **The agent panel with a real model behind it.** The stand-in in `example/` has answered in it, through the simulated browser.
 - **Codex, and long sessions with many agents.**
@@ -285,7 +327,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
-- **A type's own script in the browser.** A view is HTML and CSS. Only documents that bring their own scripts, like an app, run any.
+- **A draft beside the main document in a type's own viewer.** It gets one of the two at a time.
 - **An agent in the viewer that is opened on its own**, as `npm start` does. The adapter is in the page around it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
@@ -303,6 +345,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
+| `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.

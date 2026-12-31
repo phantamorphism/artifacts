@@ -62,7 +62,7 @@ export interface Command<T = any> {
   /** JSON Schema. Whatever arrives is checked against it before run is called, whoever sent it. */
   input: Input & { type: "object" };
   /**
-   * Also possible from inside the document: a click on an element with data-command, or the document's own script.
+   * Also possible from inside the document: a click on an element with data-command, the type's viewer, or the document's own script.
    * That is done in the name of whoever is looking, if they may edit. So allow it only for what is fine to do by one click.
    */
   inView?: boolean;
@@ -74,6 +74,27 @@ export interface CommandContext {
   by: Actor;
   /** Whether this document has ever used an ID, for types that name things themselves. A name that is used again would bring back the old thing's history. */
   issued(id: string): boolean;
+}
+
+/**
+ * A type's own viewer. It runs in the same sandboxed frame as everything else, so it has no network, no storage and no
+ * eval. It is the only script there besides the server's: what a document holds can't run, even if the viewer puts it
+ * into the page as it is.
+ *
+ * The view stays. It is on show where the script doesn't run or fails, and it is the HTML of the HTTP interface.
+ * What the script finds in the browser is described in "artifacts/viewer".
+ */
+export interface Viewer {
+  /**
+   * The whole script as text, bundled into one file that isn't a module, such as esbuild makes with --format=iife. It
+   * calls artifact.viewer(start). Anybody can fetch it without a pass, so it holds no secrets.
+   */
+  script: string;
+  /**
+   * What the script gets of a document, as JSON: when it starts, and again after every change. Only the lines of it that
+   * changed go over the wire, and every small part has a line of its own. So a list of parts is better than one long text.
+   */
+  data(doc: DocView): unknown;
 }
 
 export interface DocType {
@@ -133,6 +154,8 @@ export interface DocType {
    */
   view(doc: DocView): string;
   css?: string;
+  /** A script of the type's own that draws the document in the browser, for what HTML and CSS can't do. */
+  viewer?: Viewer;
   /** People can show it one part at a time on the whole screen. */
   presents?: boolean;
   /**
@@ -169,6 +192,12 @@ function contractProblem(type: DocType): string | null {
   for (const key of ["title", "view"] as const) if (typeof type[key] !== "function") return `it has no ${key}`;
   if (!type.start === !type.build) return "it needs either start or build";
   if (/<\/style/i.test(type.css ?? "")) return "its css closes the style element";
+  if (type.viewer !== undefined) {
+    if (typeof type.viewer?.script !== "string" || !type.viewer.script.trim()) return "its viewer has no script, which is the text of one, not a function or an address";
+    if (typeof type.viewer.data !== "function") return "its viewer has no data, which says what the script gets";
+    if (type.data) return "it has both data and a viewer. With data the documents bring scripts, and then the type's own can't be kept apart from them";
+    if (type.presents) return "it has both presents and a viewer. What is presented are the parts of the view, and the viewer takes its place";
+  }
 
   const { root, elements, inline = {} } = type.schema ?? {};
   if (!elements || !Object.hasOwn(elements, root)) return "its schema doesn't have the element that it calls root";

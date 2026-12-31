@@ -38,6 +38,9 @@
     "./agent": {
       "types": "./dist/agent.d.ts"
     },
+    "./viewer": {
+      "types": "./dist/viewer.d.ts"
+    },
     "./embed": {
       "types": "./dist/embed.d.ts",
       "default": "./dist/embed.js"

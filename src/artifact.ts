@@ -7,7 +7,7 @@ import { finder } from "./core/find";
 import { merge } from "./core/merge";
 import type { Answers, Conflict, Merge } from "./core/merge";
 import { diff, Edit, emptyDoc } from "./core/ops";
-import { diffLines, sum } from "./core/patch";
+import { diffLines, jsonLines, sum } from "./core/patch";
 import { element, nodeProblem } from "./core/schema";
 import { isWithin, line as lineText, parse, parseText, render, subtree, validText } from "./core/text";
 import { build, translate } from "./core/translate";
@@ -967,7 +967,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   /** What a browser gets to see. Pictures are named in the document, and here they get an address. */
   private look(type: DocType, doc: Doc): Shown {
     const data = type.data?.(doc);
-    return { view: this.withPictures(type.view(doc)), data: data ? asLines(data) : null };
+    return { view: this.withPictures(type.view(doc)), data: data ? asLines(data) : type.viewer ? forViewer(type, doc) : null };
   }
   private withPictures(html: string): string {
     if (!html.includes("image:")) return html;
@@ -982,9 +982,12 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const { doc, merged } = this.line(draft);
     const shown = this.look(type, doc);
     this.shown.set(draft, shown);
-    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), draft, merged, seq: this.store.seq, role, me: caller.actor.name, left: caller.until - Date.now(),
+    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
       ...shown, pictures: this.pictures(), drafts: this.draftList(), ...this.entries(draft) };
   }
+  /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
+  private script: string | null = null;
+  private drawnBy({ viewer }: DocType): string | null { return viewer ? (this.script ??= sum(viewer.script).toString(36)) : null; }
   private entries(draft: string, before?: number): { history: ReturnType<typeof entry>[]; more: boolean } {
     const list = this.store.recent(draft, HISTORY + 1, before);
     return { history: list.slice(-HISTORY).map(entry), more: list.length > HISTORY };
@@ -1136,6 +1139,13 @@ const signed = ({ name, for: person }: { name: string; for?: string | null }) =>
 const signature = ({ id, name, kind, for: person }: Actor) => ({ who: id, name, kind, for: person ?? null });
 
 const asLines = (data: Data) => `{${Object.entries(data).map(([name, records]) => `${JSON.stringify(name)}:[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]`).join(",")}}`;
+/** Whatever the type returned that isn't JSON is the type's mistake, and refused as one. */
+function forViewer(type: DocType, doc: Doc): string {
+  try { return jsonLines(type.viewer!.data(doc)); } catch (e) {
+    if (e instanceof EditError) throw e;
+    throw new EditError("type_failed", `the document type "${type.name}" gave its viewer something that isn't JSON: ${String((e as Error).message).slice(0, 300)}`);
+  }
+}
 /** Only the lines that changed, or everything when that is shorter. Null when nothing did. */
 function difference(had: string, now: string): { sum: number; patch: ReturnType<typeof diffLines> } | { full: string } | null {
   if (had === now) return null;

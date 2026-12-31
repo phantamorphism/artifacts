@@ -10,6 +10,19 @@ export function diffLines(before: string, after: string): Patch {
   return patch;
 }
 
+/** JSON with a line of its own for every small part, so that a change to one part is a change to one line. */
+export function jsonLines(value: unknown): string {
+  const lay = (v: unknown): string => {
+    if (v === null || typeof v !== "object") return JSON.stringify(v);
+    const list = Array.isArray(v);
+    const parts = list ? v.map(lay) : Object.entries(v).map(([key, each]) => `${JSON.stringify(key)}:${lay(each)}`);
+    const short = parts.reduce((n, part) => n + part.length, 0) < 120 && !parts.some((part) => part.includes("\n"));
+    const inside = short ? parts.join(",") : `\n${parts.join(",\n")}\n`;
+    return list ? `[${inside}]` : `{${inside}}`;
+  };
+  return lay(JSON.parse(JSON.stringify(value) ?? "null")); // first as JSON sees it: dates as text, nothing undefined
+}
+
 /** Also in web/viewer.js, which can't import this. */
 export function applyLines(before: string, patch: Patch): string {
   const lines = before.split("\n");

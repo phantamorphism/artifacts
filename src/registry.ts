@@ -68,7 +68,7 @@ function contained(type: DocType): DocType {
   // The schema's own checks run on whatever anybody writes, so they are held in the same way.
   const elements = <E extends Element>(all: Record<string, E>) => Object.fromEntries(Object.entries(all).map(([kind, element]) => [kind, element.attribute ? { ...element, attribute: guard(`the attributes of <${kind}>`, element.attribute, element) } : element]));
   return {
-    ...type, ...own, schema: { ...type.schema, elements: elements(type.schema.elements), ...(type.schema.inline && { inline: elements(type.schema.inline) }) },
+    ...type, ...own, ...(type.viewer && { viewer: { ...type.viewer, data: guard("the data for its viewer", type.viewer.data, type.viewer) } }), schema: { ...type.schema, elements: elements(type.schema.elements), ...(type.schema.inline && { inline: elements(type.schema.inline) }) },
     ...(type.upgrades && { upgrades: guards("the upgrade to version", type.upgrades) }),
     ...(type.commands && { commands: Object.fromEntries(Object.entries(type.commands).map(([name, command]) => [name, { ...command, run: guard(`the command ${name}`, command.run, command) }])) }),
   };
