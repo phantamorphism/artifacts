@@ -655,7 +655,7 @@ class OpenDocument {
     chats.look();
     const isDraft = this.draft !== "main";
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
-    const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
+    const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || (!p.done && Date.now() - p.at < 60000))).map((p) => [p.name, p])).values()];
     const chip = (p) => {
       const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
       const el = h("span", { className: `chip ${p.kind}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("i"), h("b", { textContent: p.name }), h("small", { textContent: doing }));

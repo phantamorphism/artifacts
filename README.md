@@ -244,19 +244,35 @@ If you take a type away, its documents stay. They are in the list, can be shared
 
 ## The chat of this server
 
-**This is a trial.** `npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer. It floats over the document or stands beside it as a sidebar, and everybody has many chats, one of which can start, tell, read and stop the others. The package still has the chat described under [The chat](#the-chat), and hosts that use it notice nothing.
+`npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer. It floats over the document or stands beside it as a sidebar. Everybody has many chats, can search and delete them, and has one that starts, tells, reads and stops the others and goes on by itself when they are done.
 
 - **Chats belong to a person,** not to a document. They are kept on the server, and what is open goes along with each message. So give each person an ID of their own: whoever shares one shares the chats.
-- **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more.
+- **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more, and the main chat stops going on by itself.
+- **Others see it at work** in a document only until its answer is done.
 - **A pass for one document** has chats of its own, and a pass that is only good for looking has none.
 - **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code` or `workers-ai`, or `off`. Without it, people pick in the chat. `codex` isn't there. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another.
 - **A page that brings an agent of its own** has the panel for that, as before.
 
-`chats/index.ts` is all that stands between the two, and `serveArtifacts({ chats: "/chat" })` tells the viewer where the component is. It needs the bindings `CHATS` and `CHAT_DESKS`, see `wrangler.jsonc`.
+A host of its own takes it from `artifacts/chats`:
+
+```ts
+import { serveChats } from "artifacts/chats";
+
+const documents = serveArtifacts({ path: "/artifacts", chats: "/chat" }); // tells the viewer where the chat is
+const chats = serveChats({ path: "/chat", mount: "/artifacts", documents: (request, env) => documents.fetch(request, env) });
+export class Chat extends chats.Chat {}
+export class ChatDesk extends chats.Desk {}
+
+// in fetch: if the path starts with /chat/, return chats.fetch(request, env)
+```
+
+The viewer needs both on one origin. The Worker needs the bindings `CHATS` for `Chat` and `CHAT_DESKS` for `ChatDesk`, both in a migration under `new_sqlite_classes`, as in `wrangler.jsonc`. For Claude Code, start the helper of `chat-component/helper` beside the server and give the Worker its address as `CHAT_HELPER` and the secret between them as `CHAT_HELPER_SECRET`, as in `scripts/start.mjs`. That one is a package of its own, because it brings programs along.
 
 To run it beside another server of this kind, in a folder of its own: `npm start -- --port 8802`.
 
-## The chat
+## The earlier chat
+
+The chat that was in the viewer before. This server no longer uses it. It is still in the package for hosts that do, and nothing about it has changed. It needs no storage, remembers nothing after a reload, and knows Codex, which the other one doesn't.
 
 A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. The same chat makes new documents, under **New**.
 
@@ -487,7 +503,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
-- **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
+- **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, the merge panel says it in words.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
@@ -508,7 +524,8 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `src/chat.ts`, `types/chat.d.ts` | The server's side of the chat, and what a plugin is |
-| `chat/` | The plugins, public as `artifacts/chat`, and the helper, public as `artifacts/helper` |
+| `chats/` | The chat component in the viewer, public as `artifacts/chats` |
+| `chat/` | The plugins of the earlier chat, public as `artifacts/chat`, and its helper, public as `artifacts/helper` |
 | `src/standalone.ts` | The server of `npm start`. Not in the package |
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |

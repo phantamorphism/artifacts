@@ -119,6 +119,37 @@ describe("what an agent may do in it", () => {
     expect((await page.answer("failed")).error).toContain("Your access has ended.");
     expect(sent.length).toBe(2);
   });
+  it("the main chat has the same limits when it goes on by itself", async () => {
+    const { space, artifacts } = place();
+    for (const name of ["mine", "other"]) await artifacts.create({ name, type: "html", title: name, access: { members: { "user:mia": "manage" } } });
+    const page = await connect(await passOf({ space, doc: "mine" })), alone = () => page.messages.find((m) => m.alone);
+    const sent = await scripted(`${space}|doc:mine|mia`, [turn([{ tool: "chat_start", input: { name: "Helper", text: "Look" } }]), turn([{ text: "Started." }]),
+      turn(["mine", "other"].flatMap((artifact) => [{ tool: "artifact_read", input: { artifact } }, { tool: "artifact_edit", input: { artifact, old_string: `>${artifact}`, new_string: `>x${artifact}` } }, { tool: "artifact_delete", input: { artifact } }])), turn([{ text: "Changed." }])]);
+    page.ask("Have it looked at, and then change both");
+    await vi.waitFor(() => expect(alone()?.state).toBe("done"), 8000);
+    expect(sent[3].messages.at(-1).content.filter((b: any) => b.type === "tool_result").map((r: any) => !r.is_error)).toEqual([true, true, false, false, false, false]);
+    expect((await artifacts.changes("mine")).at(-1)).toMatchObject({ kind: "agent", for: "Mia" });
+    expect((await artifacts.changes("other")).length).toBe(1);
+  });
+  it("and does nothing by itself for somebody who was cut off", async () => {
+    const { space, artifacts } = place(), page = await connect(await passOf({ space }));
+    const sent = await scripted(`${space}||mia`, [turn([{ tool: "chat_start", input: { name: "Helper", text: "Look" } }]), async () => { await artifacts.cutOff({ user: "mia" }); return turn([{ text: "Started." }]); }]);
+    page.ask("Have it looked at");
+    await page.answer();
+    await vi.waitFor(() => expect(page.messages.find((m) => m.alone)?.error).toContain("Your access has ended."), 8000);
+    expect(sent.length).toBe(2);
+  });
+  it("it says in the document when it has finished, so nobody sees it at work after its answer", async () => {
+    const { space, artifacts } = place();
+    await artifacts.create({ name: "plan", type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>We start in May.</p></article>", access: { members: { "user:mia": "edit" } } });
+    const page = await connect(await passOf({ space })), here: any[] = [];
+    const look = async () => JSON.stringify((await artifacts.as({ agent: "other", name: "Other", for: { id: "mia" } }).call("artifact_wait", { artifact: "plan", seconds: 1 })).text);
+    await scripted(`${space}||mia`, [turn([{ tool: "artifact_read", input: { artifact: "plan" } }, { tool: "artifact_edit", input: { artifact: "plan", old_string: "in May", new_string: "in June" } }]), async () => { here.push(await look()); return turn([{ text: "Done." }]); }]);
+    page.ask("Make it June");
+    await page.answer();
+    expect(here[0]).toMatch(/Claude \(last call/);
+    await vi.waitFor(async () => expect(await look()).toMatch(/Claude \(says its part is done/), 6000);
+  }, 10_000);
   it("a chat that the main one starts has the same limits", async () => {
     const { space, artifacts } = place();
     for (const name of ["mine", "other"]) await artifacts.create({ name, type: "html", title: name, access: { members: { "user:mia": "manage" } } });
@@ -146,6 +177,24 @@ describe("what stays apart", () => {
     const sees = async (claims: object) => JSON.stringify((await connect(await passOf({ space, ...claims }))).messages);
     expect(await sees({})).toContain("A secret"); // she finds it again, also on another machine
     for (const other of [{ sub: "leo" }, { space: `${space}x` }, { doc: "plan" }, { grant: { plan: "edit" } }, { sub: "doc:plan|mia" }]) expect(await sees(other), JSON.stringify(other)).toBe("[]");
+  });
+  it("a search finds only what the same person said here, and a deleted chat is gone from it", async () => {
+    const { space } = place(), pass = await passOf({ space }), page = await connect(pass), list = await connect(pass, "");
+    await scripted(`${space}||mia`, [turn([{ text: "The **unicorn** walks at dawn" }])]);
+    page.ask("Tell me about it");
+    await page.answer();
+    const find = async (from: typeof list, text = "unicorn") => { const id = crypto.randomUUID(); from.say({ t: "find", id, text }); return vi.waitFor(() => { const found = from.heard.find((m) => m.t === "found" && m.id === id); expect(found).toBeTruthy(); return found.hits as any[]; }); };
+    expect((await find(list)).map((h) => [h.chat, h.text.join("")])).toEqual([["main", "The unicorn walks at dawn"]]);
+    for (const claims of [{ sub: "leo" }, { space: `${space}x` }, { doc: "plan" }]) expect(await find(await connect(await passOf({ space, ...claims }), "")), JSON.stringify(claims)).toEqual([]);
+    list.say({ t: "new", id: "c-unicorns", name: "Unicorns" });
+    await vi.waitFor(() => expect(list.heard.some((m) => m.t === "chat" && m.chat.name === "Unicorns")).toBe(true));
+    const { id } = list.heard.find((m) => m.t === "chat" && m.chat.name === "Unicorns").chat, other = await connect(pass, `/${id}`);
+    other.ask("Where is the pegasus?");
+    await vi.waitFor(async () => expect((await find(list, "pegasus")).length).toBe(1));
+    list.say({ t: "delete", id });
+    await vi.waitFor(() => expect(list.heard.some((m) => m.t === "gone" && m.id === id)).toBe(true));
+    expect(await find(list, "pegasus")).toEqual([]);
+    expect((await connect(pass, `/${id}`)).status).not.toBe(101);
   });
   it("a connection ends with its pass, takes nothing more, and a new pass goes on with the same chat", async () => {
     const { space } = place(), pass = await passOf({ space }, 3, Date.now()), page = await connect(pass);

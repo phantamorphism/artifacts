@@ -426,11 +426,11 @@ describe("the viewer", () => {
 
   it("passes changes on to the frame, and shows who is working", async () => {
     const v = await view();
-    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
+    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "dan", kind: "agent", draft: "main", tool: "artifact_wait", at: Date.now(), done: true }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
     same({ ...v.posted.at(-1), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "" });
     assert.match(v.document.querySelector(".bar").textContent, /Plan 2.*annworking.*catworking/);
-    assert.doesNotMatch(v.document.querySelector(".people").textContent, /bob/);
+    assert.doesNotMatch(v.document.querySelector(".people").textContent, /bob|dan/);
   });
 
   it("puts patches together, and asks again when it has missed one", async () => {
