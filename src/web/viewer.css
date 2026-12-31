@@ -33,6 +33,9 @@ small { font-size: 13px; color: var(--soft); font-weight: 400; }
 #list footer { margin-top: auto; padding: 12px 18px 16px; display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
 input, textarea { width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); font-size: 16px; }
 
+#fold { position: fixed; top: 12px; inset-inline-start: 12px; z-index: 1; padding: 0 7px; border-color: transparent; background: none; display: flex; align-items: center; } #fold:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); } #fold .icon { color: var(--soft); }
+@media (min-width: 761px) { .listed #list header { padding-block-start: 12px; padding-inline-start: 58px; } .folded #list { display: none; } .folded .bar { padding-inline-start: 60px; } }
+
 #stage { flex: 1; display: flex; flex-direction: column; }
 .bar { display: flex; align-items: center; gap: 8px 14px; padding: 10px 18px; border-bottom: 1px solid var(--line); }
 .bar .title { flex: 1 1 120px; } .bar .title small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .bar h2 { font-size: 16px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -77,7 +80,7 @@ button, input, select, textarea { font-family: inherit; }
 
 @media (max-width: 1100px) { #panel { position: fixed; inset: 0 0 0 auto; width: min(360px, 100vw); box-shadow: 0 0 40px #0004; z-index: 2; } .chip small { display: none; } }
 @media (max-width: 760px) {
-  #list { width: 100%; } #stage { display: none; } .reading #stage { display: flex; } .reading #list { display: none; }
+  #fold { display: none; } #list { width: 100%; } #stage { display: none; } .reading #stage { display: flex; } .reading #list { display: none; }
   .back { display: block; } .bar { flex-wrap: wrap; padding: 8px 12px; } .bar .title { flex: 1 1 60%; } .people { order: 3; } .tools { order: 4; flex: 1 1 100%; overflow-x: auto; }
   .tools > * { flex: none; } button, select { min-height: 44px; } #panel { width: 100vw; border: 0; } #list footer { padding-bottom: 28px; }
 }
