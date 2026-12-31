@@ -251,6 +251,7 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 | `share(name, { everyone, members })` | Members are `user:<id>`, `agent:<id>` or `group:<id>`. `null` takes somebody off |
 | `delete(name)`, `restore(name, version?)` | A deleted document can be brought back for 30 days |
 | `addImage(name, bytes)`, `changes(name, after)` | |
+| `verify(name, head?)` | Checks the chain of changes, see below |
 | `tools()`, `call(tool, input, callId?)` | For a model |
 | `passFor(who, limits)`, `link(who, limits)`, `mcp(agent, limits)` | A pass, a link that opens by itself, the settings for an MCP client |
 | `cutOff({ user })` | Ends every pass they had, and their agents' passes |
@@ -265,6 +266,28 @@ If you would rather decide yourself, put it in the pass: `passFor(user, { grant:
 ### What agents may merge
 
 An agent merges drafts by itself, except when a person's change is part of a conflict. Then a person decides in the viewer. Change it for an agent with `merge: "none"` or `"any"`.
+
+### Undo
+
+**Undo** in the viewer and `artifact_undo` for agents take back your own last change, and again the one before it. To take back an earlier one, pick it in the history, or give its number. An undo is a change of its own, so nothing leaves the history.
+
+- **Others' work stays.** What somebody has changed since is left as it is, and the answer says who. If that is all of it, nothing is written.
+- **Your own means yours.** Two runs of one agent, or an agent and the person it works for, don't undo each other. For somebody else's change there is going back to an earlier version.
+- **A merge** can be taken back by whoever merged, if nobody else had changed anything in the draft. The draft stays closed.
+- **There is no redo.** Right after an undo, going back to the version before it does the same. A number that a record's `add` counted up, such as votes, counts as changed by whoever added last.
+
+### The chain of changes
+
+Every change carries the hash of the one before it on its line. A draft's first change follows the one where it left main, and a merge follows both main and the draft. Nothing is rewritten: a merge is one new change, and the draft keeps its own.
+
+```ts
+const { head } = await artifacts.get("launch-plan");              // keep it somewhere else
+const { ok, problem } = await artifacts.verify("launch-plan", head); // later
+```
+
+`verify` fetches the history and works out every hash again where you call it. **What that proves:** without a kept `head`, only that nothing was damaged or changed clumsily. Whoever controls the storage can make the whole chain anew, or cut off its end. A `head` that they can't reach shows both. It proves nothing about who somebody was: that is what the server took from their pass.
+
+A hash is the SHA-256 of the change as JSON with sorted keys and no spaces: `v` (1), `seq`, `draft`, `id`, `who`, `name`, `for`, `kind`, `ts`, `tool`, `summary`, `ops`, `parents` and `call`. All of that is in `/log`. `call` is itself a hash, of the call as it was made and what its author had read, which not every reader may see. Outside the chain are who has access, who made a draft and when, and the pictures themselves, though a change names a picture by a part of its own SHA-256. Changes from before there was a chain got their hashes when the document was next opened, so for them it starts there.
 
 ### Without the client
 
@@ -338,7 +361,8 @@ What a viewer is sent for each change, with one word changed in a written docume
 
 | | |
 |---|---|
-| `src/core/` | Nodes, operations, the parser, merging, patches. No Cloudflare in here |
+| `src/core/` | Nodes, operations, the parser, merging, patches, the chain of hashes. No Cloudflare in here |
+| `src/links.ts` | That chain in a document's tables |
 | `src/contract.ts`, `src/prose.ts` | What a document type is. Public as `artifacts/type` |
 | `src/types/` | The five types, made with that and nothing else |
 | `src/registry.ts` | The types that one server knows, and how a document gets to a new version of one |

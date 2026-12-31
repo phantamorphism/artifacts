@@ -6,6 +6,8 @@
 //   const pass = await artifacts.passFor({ id: "42", name: "Mia" });          // for her browser
 //   const claude = artifacts.as({ agent: "claude", for: { id: "42", name: "Mia" } });
 //   await claude.call("artifact_read", { artifact: "launch-plan" });      // as her agent
+import { ChainCheck } from "./core/chain";
+import type { Link } from "./core/chain";
 import { signPass } from "./pass";
 import type { Pass, Role } from "./pass";
 
@@ -80,6 +82,8 @@ export interface Document {
 export interface DocumentInfo extends Document {
   /** The number of the last change. */
   seq: number;
+  /** The hash of the last change to the main document. It stands for the whole history up to there: keep it somewhere else, and `verify` can tell later whether that history is still the same. */
+  head: string;
   /** Who it is shared with. Only for those who manage it. */
   access: { everyone: Role | null; members: Record<string, Role> } | null;
 }
@@ -91,6 +95,15 @@ export interface Content {
   html: string; css: string;
   /** The records of an app. */
   data: Record<string, Record<string, string | number | boolean | null>[]> | null;
+}
+/** One change. The hash is made of everything in it, see src/core/chain.ts. */
+export interface Change {
+  seq: number; draft: string; id: string; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[];
+  /** The change before it, by hash. A merge has two: the one before it, and the last one of the draft. */
+  parents: string[];
+  hash: string;
+  /** Stands for what is stored with a change and isn't shown: the call as it was made, and what its author had read. */
+  call: string;
 }
 export interface Result { ok: boolean; code: string; text: string; note: string | null }
 
@@ -119,8 +132,24 @@ export class Session {
   delete = async (name: string, { forever = false } = {}): Promise<void> => { await this.request("DELETE", `${path(name)}${forever ? "?forever=true" : ""}`); };
   /** Brings back something deleted, or with a version puts the document back to how it was then. */
   restore = async (name: string, version?: number): Promise<void> => { await this.request("POST", `${path(name)}/restore`, { version }); };
-  /** Every change after a number, with its operations. */
-  changes = async (name: string, after = 0): Promise<{ seq: number; who: string; name: string; for: string | null; kind: string; ts: number; tool: string; summary: string; ops: unknown[] }[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
+  /** Every change after a number, with its operations, its hash and those of the changes it follows. */
+  changes = async (name: string, after = 0): Promise<Change[]> => (await this.request("GET", `${path(name)}/log?after=${after}`)).changes;
+  /**
+   * Works out every hash again, here, from what the server sends of the document and its drafts. By itself that finds
+   * damage, and changes made past the server. Whoever controls the storage could have made all the hashes anew, and
+   * only a `head` that was kept somewhere else shows that.
+   */
+  verify = async (name: string, head?: string): Promise<{ ok: boolean; /** What is wrong. */ problem: string | null; head: string | null; changes: number }> => {
+    const chain = new ChainCheck();
+    for (let after = 0; ;) {
+      const { changes } = await this.request("GET", `${path(name)}/log?drafts=true&after=${after}`) as { changes: Link[] };
+      changes.forEach((change) => chain.add(change));
+      if (!changes.length || chain.problem) break;
+      after = changes.at(-1)!.seq;
+    }
+    const problem = chain.problem ?? (head !== undefined && !chain.has(head) ? "the history doesn't hold the change that was kept" : null);
+    return { ok: problem === null, problem, head: chain.head("main"), changes: chain.changes };
+  };
   /** Stores a picture. The answer is what to put in src, such as "image:0a1b...". */
   addImage = async (name: string, bytes: ArrayBuffer | Uint8Array | Blob): Promise<string> => /image:[0-9a-f]+/.exec((await this.request("POST", `${path(name)}/images`, bytes)).text)![0];
 

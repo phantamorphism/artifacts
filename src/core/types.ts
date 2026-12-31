@@ -59,6 +59,9 @@ export interface Command {
   summary: string;
   /** What the history shows of it, as JSON. */
   detail: string;
+  /** The hash of the change before it on its line. A merge also has that of the draft's last change. See chain.ts. */
+  parents: string[];
+  hash: string;
 }
 
 export type ErrorCode =

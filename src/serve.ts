@@ -215,7 +215,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     return !content ? nothing() : "refused" in content ? answer(content.refused) : Response.json(content);
   }
   if (part === "log" && method === "GET") {
-    const changes = await stub.log(caller, to.draft, Number(url.searchParams.get("after")) || 0);
+    const changes = await stub.log(caller, to.draft, Number(url.searchParams.get("after")) || 0, url.searchParams.get("drafts") === "true");
     return changes ? Response.json({ changes }) : nothing();
   }
   if (part === "restore" && method === "POST") {

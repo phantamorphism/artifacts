@@ -6,7 +6,7 @@ import type { Answers } from "./core/merge";
 
 /** What the viewer may send. Everything arrives from a browser, so nothing in it is trusted. */
 export interface ClientMessage {
-  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "delete" | "picture";
+  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "undo" | "delete" | "picture";
   image?: string;
   /** Made up by the client, so that a message sent twice counts once. */
   command: string;

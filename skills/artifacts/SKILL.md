@@ -63,6 +63,7 @@ A merge brings together two versions that never saw each other. Read the main do
 
 ## Going back, and deleting
 
+- `artifact_undo` takes back your own last change, and what others did since stays. Call it again to go further back, or give the number of one of your changes. Use this for your own mistakes.
 - `artifact_history` lists the changes with their numbers. `artifact_restore` with a `version` puts the document back to how it was after that change. It undoes what everybody did since, so do it only when asked to.
 - Delete an artifact or a draft only when asked to. `artifact_restore` without a version brings it back for 30 days.
 - An artifact that you may only read says so. Don't look for a way around it. Say what you would change instead.

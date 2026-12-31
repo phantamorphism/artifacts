@@ -234,6 +234,22 @@ describe("a new version of a type", () => {
     quiet.mockRestore();
   });
 
+  it("somebody can take back what they did before the step, and it comes back in its present shape", async () => {
+    const doc = fresh("note");
+    await on(doc, [one], async (o) => {
+      await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line><line>b</line></note>`);
+      const line = markup(o).split("\n").find((l: string) => l.includes(">b<"))!;
+      expect(o.edit(ann, "main", [{ old_string: line, new_string: "" }])).toMatchObject({ ok: true });
+    });
+    await on(doc, [two], (o) => {
+      expect(markup(o)).not.toContain(">b<");
+      expect(o.undo(ann, "main")).toMatchObject({ ok: true });
+      expect(markup(o)).toMatch(/<line [^>]*mark="low"[^>]*>b</);
+      expect(markup(o).match(/The end/g)).toHaveLength(1);
+      expect(o.sound("main")).toBe(true);
+    });
+  });
+
   it("a deleted draft takes the steps when it comes back", async () => {
     const doc = fresh("note");
     await on(doc, [one], async (o) => { await o.create(ann, doc.name, "note", "N", `<note title="N"><line>a</line></note>`); o.fork(ann, "d"); await o.remove(mia, "d"); });

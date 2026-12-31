@@ -378,6 +378,12 @@ class OpenDocument {
     if (at === null) this.load(); else this.socket.send({ t: "version", at, command: newId() });
     this.drawBar(); this.drawPanel();
   }
+  /** Takes back the reader's own last change, or one of theirs by its number. The server knows which are theirs. */
+  async undo(at) {
+    const done = await this.ask({ t: "undo", at });
+    const said = done.text.split("\n").at(-1);
+    toast(done.ok && !said.startsWith("Taken back, except") ? "Taken back." : said, !done.ok);
+  }
   /** Slides, one at a time, on the whole screen where the browser and the page around this one allow it. */
   presentation(on) {
     document.body.classList.toggle("presenting", on);
@@ -420,13 +426,16 @@ class OpenDocument {
         i && agentName && h("button", { className: "main", textContent: `Ask ${agentName}`, ariaPressed: this.talking, onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.askAgent(); } }),
         typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
         this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
+        this.canEdit && h("button", { textContent: "Undo", title: "Take back your own last change", onclick: () => this.undo() }),
         i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
         i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
         i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
         i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && h("button", { textContent: "Delete…", ariaPressed: panel === "delete", onclick: () => togglePanel("delete") }))].filter(Boolean));
     const say = [];
+    let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
-    if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(`An earlier version: after ${e.who}'s change on ${when(e.ts)}.`); }
+    if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(`An earlier version: after ${e.who}'s change on ${when(e.ts)}.`);
+      mine = e.who === me && !e.for && e.tool !== "artifact_create" && e.undone === undefined && !i.history.some((x) => x.undone === e.seq); }
     else if (isDraft && i) say.push(i.merged ? "This draft has been merged. It can't be changed any more." : "This is a draft. Nothing here is in the main document until you merge it.");
     this.notice.hidden = !say.length;
     const back = async () => {
@@ -435,7 +444,7 @@ class OpenDocument {
       const done = await this.ask({ t: "restore", at });
       toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok);
     };
-    this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [h("button", { textContent: "Restore this version", onclick: back })] : [])]));
+    this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [mine && h("button", { textContent: "Undo this change", onclick: async () => { const { at } = this; this.show(null); await this.undo(at); } }), h("button", { textContent: "Restore this version", onclick: back })].filter(Boolean) : [])]));
   }
 
   /** The conversation about this document. It goes on while the panel is closed, and starts anew when the page does. */
@@ -459,7 +468,7 @@ class OpenDocument {
     const last = this.info.history.at(-1)?.seq;
     const rows = [...this.info.history].reverse().map((e) => {
       const dot = h("i"); dot.style.setProperty("--who", colorOf(e.who));
-      const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}": ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
+      const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}"${e.what && `: ${e.what}`}` : e.undone !== undefined ? `Took back an earlier change: ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
       const current = this.at === null ? e.seq === last : e.seq === this.at;
       return h("li", {}, h("button", { ariaCurrent: String(current), onclick: () => this.show(e.seq === last ? null : e.seq) }, dot,
         h("span", {}, h("b", { textContent: e.for ? `${e.who} for ${e.for}` : e.who }), h("span", { textContent: what }), h("small", { textContent: when(e.ts) }))));
