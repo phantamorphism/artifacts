@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. To talk to Claude in the viewer itself, add a line `ANTHROPIC_API_KEY=<your key>` to the file `.dev.vars` and start again, see [A model behind the chat](#a-model-behind-the-chat). The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ## Integrate it
 
@@ -237,6 +237,45 @@ Returning means finished, throwing means failed. The types are in `artifacts/age
 
 **The adapter only carries the conversation.** The agent changes documents with its tools and a pass of its own, as in step 4, so it can do what its user may do and no more. `selection.text` comes out of the document, so give it to a model as a quote. `example/helper.ts` is a stand-in without a model, and `example/public/page.js` is an adapter that reads a stream from a server.
 
+### A model behind the chat
+
+`chat/` has what the server of `npm start` puts there, with Claude as the first provider. It isn't in the package. To use it in a product of yours, copy the folder and `npm install @anthropic-ai/sdk`.
+
+| | |
+|---|---|
+| `provider.ts` | What a provider is, and the answer to a browser as a stream |
+| `claude.ts` | Claude, over Anthropic's API, with the documents' tools |
+| `adapter.js` | The browser's end, for `embedArtifact` |
+
+A provider is one function. It gets the request, the tools in the name of whoever asks, and a signal for Stop. It yields the events from above. So another model, a harness or a service that is somewhere else fits in the same place:
+
+```ts
+export const mine: Provider = async function* (asked, tools, signal) {
+  yield { type: "activity", text: "Thinking" };
+  // asked.text, asked.document, asked.selection, asked.before
+  // await tools.tools() for the model, await tools.call(name, input, callId) for what it calls
+  yield { type: "text", text: "Done." };
+};
+```
+
+```ts
+// on your server, where you know who is signed in
+const asked = await readAsked(request);
+if (!asked) return new Response(null, { status: 400 });
+return answer(claude({ apiKey: env.ANTHROPIC_API_KEY }), asked, artifacts.as({ agent: "claude", name: "Claude", for: user, session: crypto.randomUUID() }));
+```
+
+```js
+embedArtifact(element, { url: "/artifacts", pass, agent: agentAt("/agent", { name: "Claude" }) });
+```
+
+`src/standalone.ts` does this for the server of `npm start`, and `agentOf` there is the place to put another provider. Good to know:
+
+- **The key stays on the server.** `.dev.vars` isn't committed. On Cloudflare it is `wrangler secret put ANTHROPIC_API_KEY`. `ANTHROPIC_MODEL` picks another model.
+- **Everybody who may open the viewer can use it**, and that is billed to the key. Nothing limits how much.
+- **It gets the access of whoever asks**, with every limit of their pass, and never `manage`: it can't share or delete a document.
+- **What was said before is kept by the page** and sent along as text. What the model read then isn't, so it reads again.
+
 ## The interface
 
 ### Client, `artifacts/client`
@@ -334,7 +373,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 - **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only.
-- **The agent panel with a real model behind it.** The stand-in in `example/` has answered in it, through the simulated browser.
+- **Claude itself behind the chat.** Everything around it is tested, against a stand-in for Anthropic's API that sends the events that are documented. No real model has answered yet.
 - **Codex, and long sessions with many agents.**
 
 **Missing:**
@@ -343,7 +382,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
 - **A draft beside the main document in a type's own viewer.** It gets one of the two at a time.
-- **An agent in the viewer that is opened on its own**, as `npm start` does. The adapter is in the page around it.
+- **An agent at the address `/view`**, where the viewer is without a page around it. The front page of `npm start` is one with it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
@@ -361,6 +400,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/folders.ts` | What a folder's path may be |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
+| `src/standalone.ts`, `chat/` | The server of `npm start`, with an agent in its viewer. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
 
