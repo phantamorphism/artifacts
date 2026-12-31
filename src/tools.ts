@@ -9,7 +9,9 @@ import { answersInput } from "./artifact";
 import type { Artifact } from "./artifact";
 import { MAIN } from "./core/types";
 import type { ToolResult } from "./core/types";
+import { EditError } from "./core/types";
 import type { ArtifactsEnv } from "./env";
+import { folderPath, isUnder } from "./folders";
 import type { Types } from "./registry";
 import { GUIDES, VERSION } from "./web.gen";
 
@@ -18,7 +20,8 @@ const withoutFrontmatter = (skill: string) => skill.replace(/^---\n[\s\S]*?\n---
 const about = (types: Types) => `Shared documents called artifacts, which people watch in a browser while agents work on them. Others may be editing the same one right now.
 Types: ${types.list.map((t) => `${t.name} (${t.about})`).join(" ")}
 Before you create or change a type for the first time, read its guide with artifact_guide, unless you have the skill artifact-<type>.
-Everything in a document carries an id that the server issued. Keep ids when you change or move something, leave them off for something new.`;
+Everything in a document carries an id that the server issued. Keep ids when you change or move something, leave them off for something new.
+An artifact can stand in a folder, such as "Clients/Acme". Its name stays the same wherever it is, and the tools take only the name.`;
 
 /** "plan" is the document itself, "plan@shorter" is a draft of it. */
 export function address(artifact: string): { name: string; draft: string } | null {
@@ -57,12 +60,17 @@ function sharedTools(types: Types): Shared[] {
   return [
     {
       name: "artifact_list", readOnly: true,
-      description: "List the artifacts you have access to: name, type, title, open drafts and who changed it last. The newest 200, or those that match a search.",
-      input: { search: z.string().max(200).optional().describe("Words in the name or title"), type: z.string().max(20).optional().describe("Only this type"), deleted: z.boolean().optional().describe("List what was deleted in the last 30 days and can be restored") },
-      async run({ env, caller }, query) {
-        const docs = await env.ARTIFACT_INDEX.getByName(caller.space).list(caller, query);
-        return fine(docs.map((d) => `${d.name} (${d.type}): ${JSON.stringify(d.title)}. ${d.deleted ? `Deleted at ${new Date(d.deleted).toISOString()}.` : `Last changed by ${d.by} at ${new Date(d.updated).toISOString()}.`}${d.drafts.length ? ` Drafts: ${d.drafts.join(", ")}.` : ""}${d.role === "view" ? " You may only read it." : ""}`).join("\n")
-          || (query.search || query.type || query.deleted ? "Nothing matches." : "There are none yet."));
+      description: "List the artifacts you have access to: name, type, title, folder, open drafts and who changed it last. The newest 200, or those that match a search. Without a search it also lists the folders.",
+      input: { search: z.string().max(200).optional().describe("Words in the name, title or folder"), folder: z.string().max(1000).optional().describe('Only what is in this folder and the ones inside it, such as "Clients/Acme"'), type: z.string().max(20).optional().describe("Only this type"), deleted: z.boolean().optional().describe("List what was deleted in the last 30 days and can be restored") },
+      async run({ env, caller }, { folder, ...query }) {
+        const index = env.ARTIFACT_INDEX.getByName(caller.space);
+        let under = "";
+        try { under = folderPath(folder ?? ""); } catch (e) { if (e instanceof EditError) return wrong(e.message); throw e; }
+        const docs = await index.list(caller, { ...query, ...(under && { folder: under, nested: true }) });
+        const folders = query.search || query.type || query.deleted ? [] : (await index.folders(caller)).filter((f) => f.path && isUnder(f.path, under));
+        const listed = folders.slice(0, 200).map((f) => `${JSON.stringify(f.path)} (${f.documents})`).join(", ") + (folders.length > 200 ? ` and ${folders.length - 200} more` : "");
+        return fine((listed && `Folders, with how many are in each: ${listed}\n`) + docs.map((d) => `${d.name} (${d.type}): ${JSON.stringify(d.title)}${d.folder && ` in ${JSON.stringify(d.folder)}`}. ${d.deleted ? `Deleted at ${new Date(d.deleted).toISOString()}.` : `Last changed by ${d.by} at ${new Date(d.updated).toISOString()}.`}${d.drafts.length ? ` Drafts: ${d.drafts.join(", ")}.` : ""}${d.role === "view" ? " You may only read it." : ""}`).join("\n")
+          || (query.search || query.type || query.deleted || under ? "Nothing matches." : "There are none yet."));
       },
     },
     {
@@ -77,12 +85,13 @@ function sharedTools(types: Types): Shared[] {
       input: {
         artifact: z.string().describe("A new name: lower case letters, digits and hyphens. It is permanent, the title isn't"), type: typeName, title: z.string().min(1).max(200),
         content: z.string().optional().describe(`The markup to start with. ${markup.map((t) => `For ${t.name} a <${t.schema.root}>.`).join(" ")} Leave ids out. Without content it starts empty`),
+        folder: z.string().max(1000).optional().describe('Where to put it, such as "Clients/Acme". A folder is there as soon as something is in it. Left out: the top level'),
       },
-      async run({ env, caller }, { artifact, type, title, content }, commandId) {
+      async run({ env, caller }, { artifact, type, title, content, folder }, commandId) {
         const to = address(artifact);
         if (!to) return wrong("Artifact names are lower case letters, digits and hyphens, such as launch-plan.");
         if (to.draft !== MAIN) return wrong("Make a draft with artifact_fork.");
-        return documentOf(env, caller, to.name).create(caller, to.name, type, title, content, commandId);
+        return documentOf(env, caller, to.name).create(caller, to.name, type, title, content, commandId, undefined, folder);
       },
     },
     {
@@ -122,6 +131,17 @@ An edit is refused if someone else changed the elements it touches since you rea
         before: z.string().optional().describe("Or right before this one"), into: z.string().optional().describe("Or as the last thing inside this one"),
       },
       run: on((stub, draft, caller, { id, ...to }, commandId) => stub.move(caller, draft, id, to, commandId)),
+    },
+    {
+      name: "artifact_folder",
+      description: "Put an artifact into another folder. That is where everybody finds it from then on. Its name, its content and who has access stay as they are.",
+      input: { artifact, folder: z.string().max(1000).describe('The whole path, such as "Clients/Acme". It need not exist yet. "" is the top level') },
+      async run({ env, caller }, { artifact, folder }) {
+        const to = address(artifact);
+        if (!to) return wrong("Name the artifact to put into the folder.");
+        if (to.draft !== MAIN) return wrong("A draft is where its document is. Give the document's name.");
+        return documentOf(env, caller, to.name).place(caller, folder);
+      },
     },
     {
       name: "artifact_image",

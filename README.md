@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. To talk to Claude in the viewer itself, add a line `ANTHROPIC_API_KEY=<your key>` to the file `.dev.vars` and start again, see [A model behind the chat](#a-model-behind-the-chat). The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ## Integrate it
 
@@ -83,7 +83,7 @@ import { embedArtifact } from "artifacts/embed"; // without a bundler: "/artifac
 embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/artifact-pass").then((r) => r.text()) });
 ```
 
-Leave out `document` and it shows a list of everything that person has access to. The element needs a height, or set `fit: true`.
+Leave out `document` and it shows everything that person has access to, in its folders, with a search. The element needs a height, or set `fit: true`.
 
 ### 4. Let agents in
 
@@ -237,6 +237,45 @@ Returning means finished, throwing means failed. The types are in `artifacts/age
 
 **The adapter only carries the conversation.** The agent changes documents with its tools and a pass of its own, as in step 4, so it can do what its user may do and no more. `selection.text` comes out of the document, so give it to a model as a quote. `example/helper.ts` is a stand-in without a model, and `example/public/page.js` is an adapter that reads a stream from a server.
 
+### A model behind the chat
+
+`chat/` has what the server of `npm start` puts there, with Claude as the first provider. It isn't in the package. To use it in a product of yours, copy the folder and `npm install @anthropic-ai/sdk`.
+
+| | |
+|---|---|
+| `provider.ts` | What a provider is, and the answer to a browser as a stream |
+| `claude.ts` | Claude, over Anthropic's API, with the documents' tools |
+| `adapter.js` | The browser's end, for `embedArtifact` |
+
+A provider is one function. It gets the request, the tools in the name of whoever asks, and a signal for Stop. It yields the events from above. So another model, a harness or a service that is somewhere else fits in the same place:
+
+```ts
+export const mine: Provider = async function* (asked, tools, signal) {
+  yield { type: "activity", text: "Thinking" };
+  // asked.text, asked.document, asked.selection, asked.before
+  // await tools.tools() for the model, await tools.call(name, input, callId) for what it calls
+  yield { type: "text", text: "Done." };
+};
+```
+
+```ts
+// on your server, where you know who is signed in
+const asked = await readAsked(request);
+if (!asked) return new Response(null, { status: 400 });
+return answer(claude({ apiKey: env.ANTHROPIC_API_KEY }), asked, artifacts.as({ agent: "claude", name: "Claude", for: user, session: crypto.randomUUID() }));
+```
+
+```js
+embedArtifact(element, { url: "/artifacts", pass, agent: agentAt("/agent", { name: "Claude" }) });
+```
+
+`src/standalone.ts` does this for the server of `npm start`, and `agentOf` there is the place to put another provider. Good to know:
+
+- **The key stays on the server.** `.dev.vars` isn't committed. On Cloudflare it is `wrangler secret put ANTHROPIC_API_KEY`. `ANTHROPIC_MODEL` picks another model.
+- **Everybody who may open the viewer can use it**, and that is billed to the key. Nothing limits how much.
+- **It gets the access of whoever asks**, with every limit of their pass, and never `manage`: it can't share or delete a document.
+- **What was said before is kept by the page** and sent along as text. What the model read then isn't, so it reads again.
+
 ## The interface
 
 ### Client, `artifacts/client`
@@ -245,8 +284,9 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 
 | | |
 |---|---|
-| `create({ name, type, title, content, access })` | The name is permanent, so your own ID for it will do |
-| `list({ search, type, deleted })`, `get(name)`, `content(name, version?)` | |
+| `create({ name, type, title, content, access, folder })` | The name is permanent, so your own ID for it will do |
+| `list({ search, type, folder, nested, deleted })`, `get(name)`, `content(name, version?)` | |
+| `place(name, folder)`, `folders()`, `moveFolder(from, to)` | See Folders |
 | `types()` | The document types, with their commands |
 | `share(name, { everyone, members })` | Members are `user:<id>`, `agent:<id>` or `group:<id>`. `null` takes somebody off |
 | `delete(name)`, `restore(name, version?)` | A deleted document can be brought back for 30 days |
@@ -262,6 +302,16 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 `view` reads. `edit` also changes, drafts and merges. `manage` also shares and deletes. Whoever makes a document manages it, and nobody else sees it until it is shared. A document that somebody may not see doesn't exist for them, except that they can't use its name. If names could give something away, use random ones.
 
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
+
+### Folders
+
+A document stands in a folder, a path such as `Clients/Acme/2027`, or at the top level, which is `""`. The path is a property of the document like its title, and not part of its name. So moving something breaks no link, no pass and no agent's work.
+
+- **A folder is there while a document is in it.** There is nothing to make first, and an empty one is gone.
+- **It is one place for everybody.** Putting a document elsewhere takes `edit`. Moving or renaming a folder moves each document in it that this person may change. The others stay, and the answer says so.
+- **A folder gives no access.** Who a document is shared with is still up to the document. Somebody sees only the folders in which there is something for them, but of those the whole path. If a folder's name could give something away, mind what you share from it.
+
+The viewer asks for what is in a folder when somebody opens it, a hundred documents at a time.
 
 ### What agents may merge
 
@@ -296,6 +346,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | | |
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
+| `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
 | `/v1/types` | The document types, with their commands as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
@@ -325,6 +376,7 @@ Documents from the proof of concept are not taken along: they have no owner. `te
 | A type's own viewer | What fits into your Worker. It is fetched once by each browser |
 | A command from the browser | 200 KB of input, 20 a second |
 | Pictures and history | Kept as long as the document is |
+| Folders | 10 deep, 60 characters each |
 
 What a viewer is sent for each change, with one word changed in a written document, on a cloud machine with four cores:
 
@@ -334,6 +386,8 @@ What a viewer is sent for each change, with one word changed in a written docume
 | 2,000 | 236 KB | 0.4 KB | 39 ms |
 | 10,000 | 1.2 MB | 0.4 KB | 138 ms |
 
+For the list, with 10,000 documents in 200 folders on the same machine, the server needs 15 ms for the folders when somebody opens it, under 1 ms for what is in one, and 22 ms for a search.
+
 ## Before real users touch it
 
 **Tested:** every rule above and the refusals, over real HTTP and WebSockets on workerd, through both frames, with a simulated browser that applies the content policies. Two agents built a seven-slide deck together with these tools.
@@ -342,7 +396,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 
 - **A real browser.** I had none that could reach this machine. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only.
-- **The agent panel with a real model behind it.** The stand-in in `example/` has answered in it, through the simulated browser.
+- **Claude itself behind the chat.** Everything around it is tested, against a stand-in for Anthropic's API that sends the events that are documented. No real model has answered yet.
 - **Codex, and long sessions with many agents.**
 
 **Missing:**
@@ -351,7 +405,7 @@ What a viewer is sent for each change, with one word changed in a written docume
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. Your adapter can keep them, by `conversation`.
 - **A draft beside the main document in a type's own viewer.** It gets one of the two at a time.
-- **An agent in the viewer that is opened on its own**, as `npm start` does. The adapter is in the page around it.
+- **An agent at the address `/view`**, where the viewer is without a page around it. The front page of `npm start` is one with it.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
@@ -367,8 +421,10 @@ What a viewer is sent for each change, with one word changed in a written docume
 | `src/types/` | The five types, made with that and nothing else |
 | `src/registry.ts` | The types that one server knows, and how a document gets to a new version of one |
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
+| `src/folders.ts` | What a folder's path may be |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
+| `src/standalone.ts`, `chat/` | The server of `npm start`, with an agent in its viewer. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the place to talk to an agent, and `embedArtifact` |
 

@@ -16,6 +16,7 @@ import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/ty
 import { blend } from "./core/words";
 import type { Link } from "./core/chain";
 import type { ArtifactsEnv } from "./env";
+import { folderPath } from "./folders";
 import { IMAGE_REF, imageType, MAX_IMAGE, MAX_IMAGES } from "./images";
 import type { Listed } from "./index-object";
 import { CLOSE, hangUp, Live } from "./live";
@@ -166,9 +167,9 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   // ---- Tools for agents ---------------------------------------------------------------------------
 
-  async create(caller: Caller, name: string, typeName: string, title: string, content?: string, commandId: string = crypto.randomUUID(), share?: AccessChange): Promise<ToolResult> {
+  async create(caller: Caller, name: string, typeName: string, title: string, content?: string, commandId: string = crypto.randomUUID(), share?: AccessChange, folder?: string): Promise<ToolResult> {
     const who = caller.actor;
-    const request = { type: typeName, title, content, share };
+    const request = { type: typeName, title, content, share, folder };
     const result = this.guarded(() => {
       if (this.role(caller)) {
         const again = this.repeated(commandId, who, request);
@@ -196,6 +197,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       for (const [key, value] of Object.entries({ type: typeName, name, space: caller.space, access: JSON.stringify(firstAccess(caller)) })) this.store.set(key, value);
       if (versionOf(type) > 1) this.store.set(`versions:${MAIN}`, JSON.stringify([[0, versionOf(type)]]));
       if (share) this.setAccess(caller, share);
+      if (folder) this.store.set("folder", folderPath(folder) || null);
       const line = this.store.line(MAIN);
       const command = this.store.commit(line, { id: commandId, ...signature(who), tool: "artifact_create", request, read: {}, ops: edit.ops, summary: "Created.", ...detail("artifact_create", edit.ops) });
       if (who.kind === "agent") {
@@ -596,6 +598,23 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     this.store.set("access", JSON.stringify(access));
     return access;
   }
+
+  /** Puts the document into a folder, "" for the top level. That is the same place for everybody, so it takes "edit". Nothing in the document changes. */
+  async place(caller: Caller, folder: string): Promise<ToolResult> {
+    const result = this.guarded(() => {
+      this.enter(caller, "edit");
+      const path = folderPath(folder);
+      if (path === this.folder) throw new EditError("no_change", path ? `It is already in ${JSON.stringify(path)}.` : "It is already at the top level.");
+      this.store.set("folder", path || null);
+      this.unlisted();
+      return path ? `It is in ${JSON.stringify(path)} now. Its name is still ${this.store.get("name")}.` : `It is at the top level now. Its name is still ${this.store.get("name")}.`;
+    });
+    if (!result.ok) return result;
+    this.live.tell(null, () => ({ t: "place", folder: this.folder }));
+    await this.report();
+    return result;
+  }
+  private get folder(): string { return this.store.get("folder") ?? ""; }
 
   hangUp(sub: string): void { this.live.hangUp(sub); }
 
@@ -1066,7 +1085,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const { doc, merged } = this.line(draft);
     const shown = this.look(type, doc);
     this.shown.set(draft, shown);
-    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
+    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
       ...shown, pictures: this.pictures(), drafts: this.draftList(), ...this.entries(draft) };
   }
   /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
@@ -1113,7 +1132,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private entry(): Listed {
     const last = this.store.recent(MAIN, 1)[0]!;
     const deleted = this.store.get("deleted");
-    return { name: this.store.get("name")!, type: this.store.get("type")!, title: this.title(), drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
+    return { name: this.store.get("name")!, type: this.store.get("type")!, title: this.title(), folder: this.folder, drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
       updated: last.ts, by: signed(last), deleted: deleted ? Number(deleted) : null };
   }
 

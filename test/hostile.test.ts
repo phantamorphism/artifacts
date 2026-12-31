@@ -159,7 +159,7 @@ it("cutting somebody off reaches every document, however many there are", async 
   const stub = env.ARTIFACTS.getByName(`crowd/${doc.name}`) as any;
   await stub.create(caller("mia"), doc.name, "html", "P");
   const index = env.ARTIFACT_INDEX.getByName("crowd") as any;
-  await inside(index, (_o, s) => { for (let i = 0; i < 450; i++) s.storage.sql.exec(`INSERT INTO docs VALUES (?, 'html', 't', '[]', 1, 'x', '{"everyone":null,"members":{}}', NULL, 1)`, `f${i}`); });
+  await inside(index, (_o, s) => { for (let i = 0; i < 450; i++) s.storage.sql.exec(`INSERT INTO docs (name, type, title, drafts, updated, by, access, deleted, rev) VALUES (?, 'html', 't', '[]', 1, 'x', '{"everyone":null,"members":{}}', NULL, 1)`, `f${i}`); });
   const leo = await listen(await connectTo(stub, caller("leo")));
   await index.cutOff("crowd", "user:leo");
   for (let i = 0; i < 4; i++) await inside(index, (o) => o.alarm());

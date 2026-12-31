@@ -4,8 +4,9 @@ import { artifacts } from "./dev.mjs";
 const everyone = { share: "manage" }; // whoever opens this server's own viewer may change the examples
 const seed = artifacts.as({ agent: "examples", name: "Examples" }, { ...everyone, max: "manage" });
 if (process.argv.includes("--if-empty") && (await artifacts.list({ limit: 1 })).length) process.exit(0);
+const FOLDERS = { "order-flow": "Saturday market/How we work", "sandbox-check": "" };
 const made = async (artifact, type, title, content) => {
-  const { ok, code, text } = await seed.call("artifact_create", { artifact, type, title, ...(content && { content }) });
+  const { ok, code, text } = await seed.call("artifact_create", { artifact, type, title, folder: FOLDERS[artifact] ?? "Saturday market", ...(content && { content }) });
   if (!ok && code !== "exists") throw new Error(`${artifact}: ${text}`);
   return ok;
 };

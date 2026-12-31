@@ -14,11 +14,13 @@ const h = (tag, props = {}, ...children) => {
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
 const PAGE = "M6 4h9l4 4v12H6zM15 4v4h4";
-const icon = (type) => {
+const FOLDER = "M3 6.5h6.5l2 2.5H21v10.5H3z";
+const icon = (type) => drawing(typeOf(type)?.icon ?? PAGE);
+const drawing = (d) => {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v); svg.classList.add("icon");
   const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", typeOf(type)?.icon ?? PAGE);
+  path.setAttribute("d", d);
   svg.append(path);
   return svg;
 };
@@ -135,10 +137,13 @@ const live = {
   list(onMessage, onEnd) { return this.connect(null, onMessage, (up) => document.body.classList.toggle("offline", !up), onEnd); },
   open(address, onMessage, onState, onEnd) { return this.connect(address, onMessage, onState, onEnd); },
   frame: (type) => `${base}/frame/${type}`,
-  async create(document) {
-    const response = await fetch(`${base}/v1/documents`, { method: "POST", body: JSON.stringify(document), headers: { authorization: `Bearer ${await passes.get()}`, "content-type": "application/json" } });
+  async call(method, path, body) {
+    const response = await fetch(`${base}/v1/${path}`, { method, body: JSON.stringify(body), headers: { authorization: `Bearer ${await passes.get()}`, "content-type": "application/json" } });
     return { ok: response.ok, ...await response.json() };
   },
+  create(document) { return this.call("POST", "documents", document); },
+  place(name, folder) { return this.call("PATCH", `documents/${name}`, { folder }); },
+  moveFolder(from, to, after) { return this.call("POST", "folders/move", { from, to, after }); },
   async upload(name, file) {
     const response = await fetch(`${base}/v1/documents/${name}/images`, { method: "POST", body: file, headers: { authorization: `Bearer ${await passes.get()}` } });
     return response.json();
@@ -147,25 +152,178 @@ const live = {
 const net = window.artifactRecording ?? live;
 
 let me = "";
-let docs = null;
 let mayCreate = false;
 let open = null; // the document on the stage
 
-// ---- The list ----
+// ---- The list: folders, and what is in those that are open ----
+// The server says which folders there are and how much is in each. What is in one it only sends when somebody opens it,
+// a page at a time, so it makes no difference how many documents there are.
+const shelf = {
+  line: null, // the connection, which also takes questions
+  ready: false,
+  /** Path to how many documents are right in it, for the folders that hold any. "" is the top level. */
+  counts: new Map(),
+  /** Path to { docs: name to document, more, asked }, for what has been asked for. */
+  inside: new Map(),
+  open: new Set(),
+  /** The folder that a new document goes into unless somebody says otherwise. */
+  at: "",
+  words: "", found: null,
+
+  ask(path, more = false) {
+    const known = this.inside.get(path);
+    if (known?.asked) return;
+    const last = more && known ? known.last : null;
+    this.inside.set(path, { docs: new Map(), more: false, ...known, asked: !!this.line?.send({ t: "folder", folder: path, ...(last && { after: last }) }) });
+  },
+  search(more = false) {
+    clearTimeout(this.later);
+    if (!this.words) { this.found = null; drawList(); return; }
+    if (more && this.found.asked) return;
+    const sent = this.line?.send({ t: "search", search: this.words, ...(more && { after: this.found.last }) });
+    if (more) this.found.asked = !!sent;
+  },
+  /** Something changed while a search is on show. What matches is for the server to say, but not at every keystroke of others. */
+  searchLater(ms) { clearTimeout(this.later); this.later = setTimeout(() => this.search(), ms); },
+  toggle(path, on = !this.open.has(path)) {
+    if (on) { this.open.add(path); if (!this.inside.has(path)) this.ask(path); } else this.open.delete(path);
+    this.at = on ? path : parentOf(path);
+  },
+  /** Opens every folder on the way to a document. */
+  reveal(path) { for (let p = path; p; p = parentOf(p)) this.toggle(p, true); this.at = path; },
+
+  hear(m) {
+    if (m.t === "list") {
+      this.ready = true;
+      this.counts = new Map(m.folders.map(({ path, documents }) => [path, documents]));
+      this.take("", m, true);
+      // After a lost connection: what is on show is asked for again, and stays until the answer is here.
+      for (const [path, known] of [...this.inside]) if (path) { if (this.open.has(path)) { known.asked = false; this.ask(path); } else this.inside.delete(path); }
+      if (this.words) this.search();
+    } else if (m.t === "folder") this.take(m.folder, m, m.first);
+    else if (m.t === "found") {
+      if (m.search === this.words) this.found = { docs: new Map([...(m.first || !this.found ? [] : this.found.docs), ...m.docs.map((d) => [d.name, d])]), more: m.more, last: lastOf(m.docs) };
+    } else if (m.t === "doc" || m.t === "gone") {
+      const { doc, was = null } = m;
+      if (was !== null) { this.count(was, -1); this.inside.get(was)?.docs.delete(doc?.name ?? m.name); }
+      if (doc) { this.count(doc.folder, 1); this.inside.get(doc.folder)?.docs.set(doc.name, doc); }
+      if (this.words) this.searchLater(600);
+    }
+  },
+  take(path, { docs, more }, first) {
+    const known = this.inside.get(path);
+    this.inside.set(path, { docs: new Map([...(first || !known ? [] : known.docs), ...docs.map((d) => [d.name, d])]), more: !!more, last: lastOf(docs) ?? known?.last, asked: false });
+  },
+  count(path, by) { const n = (this.counts.get(path) ?? 0) + by; if (n > 0) this.counts.set(path, n); else this.counts.delete(path); },
+
+  /** Each folder with the ones right in it and with how much there is in all of it. Those that hold only folders are there too. */
+  tree() {
+    const all = new Map([["", { folders: [], total: 0 }]]);
+    const at = (path) => {
+      if (!all.has(path)) { all.set(path, { folders: [], total: 0 }); at(parentOf(path)).folders.push(path); }
+      return all.get(path);
+    };
+    for (const [path, n] of this.counts) for (let p = path; ; p = parentOf(p)) { at(p).total += n; if (!p) break; }
+    for (const { folders } of all.values()) folders.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+    return all;
+  },
+};
+const parentOf = (path) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const leafOf = (path) => path.slice(path.lastIndexOf("/") + 1);
+const spaced = (path) => path.replaceAll("/", " / ");
+const lastOf = (docs) => (docs.length ? [docs.at(-1).updated, docs.at(-1).name] : undefined);
+
+/** The parts of the list that stay when what is in it is drawn again. Somebody may be typing in one of them. */
+let pane = null;
+function drawPane() {
+  const make = h("button", { textContent: "New", label: "New document", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } });
+  const search = h("input", { type: "search", label: "Search documents", placeholder: "Search", autocomplete: "off", oninput: () => { shelf.words = search.value.trim(); shelf.searchLater(200); } });
+  pane = { title: h("header", {}, h("h1", { textContent: "Artifacts" })), make, find: h("div", { className: "find" }, search), body: h("div", { className: "shelf" }), foot: h("footer") };
+  $("list").replaceChildren(pane.title, pane.find, pane.body, pane.foot);
+}
+/** Loads the next page when its button comes into view, where the browser can tell. */
+const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { root: $("list"), rootMargin: "300px" }) : null;
+
 function drawList() {
   if (single) return;
-  const items = (docs ?? []).filter((d) => !d.deleted).sort((a, b) => b.updated - a.updated).map((d) => {
-    const here = open?.name === d.name;
-    const link = (address, ...inside) => h("a", { href: "#", className: open?.address === address ? "on" : "", onclick: (e) => { e.preventDefault(); go(address); } }, inside);
-    return h("li", { className: here ? "here" : "" },
-      link(d.name, icon(d.type), h("span", {}, h("b", { textContent: d.title || d.name }), h("small", { textContent: `${d.by}, ${ago(d.updated)}` }))),
-      d.drafts.map((draft) => h("div", { className: "draft" }, link(`${d.name}@${draft}`, h("span", { textContent: `Draft: ${draft}` })))));
-  });
+  if (!pane) drawPane();
+  nearing?.disconnect();
+  const link = (address, ...inside) => h("a", { href: "#", className: open?.address === address ? "on" : "", data: { key: `d:${address}` }, onclick: (e) => { e.preventDefault(); go(address); } }, inside);
+  const row = (d, where) => h("li", { className: open?.name === d.name ? "here" : "" },
+    link(d.name, icon(d.type), h("span", {}, h("b", { textContent: d.title || d.name }), where && d.folder && h("small", { textContent: spaced(d.folder) }), h("small", { textContent: `${d.by}, ${ago(d.updated)}` }))),
+    d.drafts.map((draft) => h("div", { className: "draft" }, link(`${d.name}@${draft}`, h("span", { textContent: `Draft: ${draft}` })))));
+  const rows = ({ docs }, where) => [...docs.values()].sort((a, b) => b.updated - a.updated).map((d) => row(d, where));
+  const next = (key, ask) => { const button = h("button", { textContent: "Show more", data: { key }, onclick: ask }); nearing?.observe(button); return h("li", { className: "more" }, button); };
+  const tree = shelf.words ? null : shelf.tree();
+  const folder = (path) => {
+    const on = shelf.open.has(path), here = shelf.inside.get(path);
+    return h("li", { className: "folder" },
+      h("div", {},
+        h("button", { ariaExpanded: String(on), data: { key: `f:${path}` }, onclick: () => { shelf.toggle(path); drawList(); } }, drawing(FOLDER), h("b", { textContent: leafOf(path) }), h("small", { textContent: String(tree.get(path).total) })),
+        mayCreate && h("button", { className: "edit", label: `Move or rename ${spaced(path)}`, title: "Move or rename", textContent: "⋯", data: { key: `e:${path}` }, onclick: () => drawMoveFolder(path) })),
+      on && h("ul", {}, level(path), !here?.docs.size && here?.asked && h("li", { className: "hint", textContent: "Loading…" })));
+  };
+  const level = (path) => { const here = shelf.inside.get(path); return [...tree.get(path).folders.map(folder), ...(here ? rows(here) : []), here?.more && next(`m:${path}`, () => { shelf.ask(path, true); })]; };
+
+  const { found, words } = shelf;
+  const some = !shelf.ready ? "Connecting…" : words ? (!found ? "Searching…" : found.docs.size ? null : "Nothing matches.") : shelf.counts.size ? null : mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one.";
+  // Whoever goes through the list with the keyboard stays where they are.
+  const key = pane.body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  pane.body.replaceChildren(some ? h("p", { className: "hint", textContent: some }) : h("ul", {}, words ? [...rows(found, true), found.more && next("m", () => shelf.search(true))] : level("")));
+  if (key) [...pane.body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
+  if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.title.append(pane.make);
+  pane.make.ariaPressed = String(panel === "new");
+  pane.find.hidden = !shelf.ready || (!shelf.counts.size && !words);
+  pane.foot.hidden = !me;
+  pane.foot.textContent = me && `You are ${me}`;
   $("list").hidden = false;
-  $("list").replaceChildren(
-    h("header", {}, h("h1", { textContent: "Artifacts" }), mayCreate && h("button", { textContent: "New", label: "New document", ariaPressed: panel === "new", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } })),
-    docs === null ? h("p", { className: "hint", textContent: "Connecting…" }) : items.length ? h("ul", {}, items) : h("p", { className: "hint", textContent: mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one." }),
-    me && h("footer", {}, `You are ${me}`));
+}
+/** For news from the server, which can come a hundred at a time: at once, and then not again for a moment. */
+let drawn = 0, drawTimer = 0;
+function drawListSoon() {
+  clearTimeout(drawTimer);
+  const wait = drawn + 100 - Date.now();
+  if (wait > 0) { drawTimer = setTimeout(drawListSoon, wait); return; }
+  drawList();
+  drawn = Date.now();
+}
+
+/** A field for a folder's path, which offers the ones there are. */
+function folderField(id, value) {
+  const paths = [...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
+  return [h("input", { id, value, maxLength: 600, autocomplete: "off", placeholder: "Clients/Acme" }), h("datalist", { id: `${id}-all` }, paths.map((path) => h("option", { value: path })))];
+}
+/** The browser only offers the paths once the field knows the list, and that is an attribute. */
+const offer = (field) => { field.setAttribute("list", `${field.id}-all`); return field; };
+
+function drawMoveFolder(from) {
+  open?.leavePanel();
+  panel = "folder";
+  const [field, all] = folderField("folderpath", from);
+  const button = h("button", { className: "main", textContent: "Move" });
+  const form = h("form", { onsubmit: async (e) => {
+    e.preventDefault();
+    button.disabled = true;
+    const sum = { moved: 0, stayed: 0, why: null };
+    let failed = null;
+    for (let after = ""; after !== null && !failed;) {
+      const part = await net.moveFolder(from, field.value, after).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
+      if (!part.ok) { failed = part.text; break; }
+      sum.moved += part.moved; sum.stayed += part.stayed; sum.why ??= part.why;
+      after = part.next;
+    }
+    button.disabled = false;
+    if (failed) return toast(failed, true);
+    const count = (n) => (n === 1 ? "1 document" : `${n} documents`);
+    toast(`Moved ${count(sum.moved)}.${sum.stayed ? ` ${sum.stayed === 1 ? "1 stayed" : `${sum.stayed} stayed`}: ${sum.why}` : ""}`, sum.stayed > 0);
+    const to = field.value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+    if (sum.moved) { shelf.open.delete(from); shelf.reveal(to); }
+    if (panel === "folder") closePanel();
+    drawList();
+  } }, h("label", { htmlFor: "folderpath", textContent: "Its whole path" }), offer(field), all, button);
+  fillPanel(`Move or rename “${leafOf(from)}”`, h("p", { textContent: "Change the last part to rename it, or the parts before that to put it elsewhere. A folder that is there already takes in what is moved. Everybody finds it in the new place." }), form);
+  field.focus();
+  drawList();
 }
 
 // ---- One document ----
@@ -188,9 +346,9 @@ const nameFor = (title, type, again) => {
   const plain = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60).replace(/-+$/, "");
   return !plain || again ? `${plain || type}-${newId().slice(0, 6)}` : plain;
 };
-async function create(type, title) {
+async function create(type, title, folder) {
   for (const again of [false, true]) {
-    const made = await net.create({ name: nameFor(title, type, again), type, title }).catch(() => ({ ok: false, text: "The document could not be made. Try again in a moment." }));
+    const made = await net.create({ name: nameFor(title, type, again), type, title, ...(folder && { folder }) }).catch(() => ({ ok: false, text: "The document could not be made. Try again in a moment." }));
     if (made.ok || made.code !== "exists" || again) return made;
   }
 }
@@ -199,14 +357,15 @@ function drawNew() {
   panel = "new";
   const title = h("input", { id: "newtitle", required: true, maxLength: 200, autocomplete: "off" });
   const picks = TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "newtype", value: t.name, checked: i === 0 }), h("span", {}, h("b", { textContent: t.label }), h("span", { textContent: t.about }))));
+  const [folder, all] = folderField("newfolder", shelf.at);
   const button = h("button", { className: "main", textContent: "Make an empty one" });
   const form = h("form", { onsubmit: async (e) => {
     e.preventDefault();
     button.disabled = true;
-    const made = await create(form.querySelector("[name=newtype]:checked").value, title.value.trim());
+    const made = await create(form.querySelector("[name=newtype]:checked").value, title.value.trim(), folder.value.trim());
     button.disabled = false;
     if (made.ok) go(made.document.name); else toast(made.text, true);
-  } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
+  } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("label", { htmlFor: "newfolder", textContent: "Folder" }), offer(folder), all, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
   if (!agentName) fillPanel("New document", form);
   else {
     const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
@@ -262,6 +421,7 @@ class OpenDocument {
       this.info = m;
       me = m.me ?? me;
       document.title = m.title || m.name;
+      if (!before && !single) { shelf.reveal(m.folder ?? ""); drawList(); }
       this.tellEmbedder();
       // After a lost connection what is running goes on, unless its code has changed: an app's, or that of the type's own viewer.
       if (this.at === null) { if (before && this.frame && (this.scripted ? before.view === m.view : before.viewer === m.viewer)) this.refresh(); else this.load(); }
@@ -296,6 +456,11 @@ class OpenDocument {
     } else if (m.t === "presence") {
       const skew = Date.now() - m.now;
       this.present = m.present.map((p) => ({ ...p, at: p.at + skew }));
+      this.drawBar();
+    } else if (m.t === "place") {
+      if (!this.info) return;
+      this.info.folder = m.folder;
+      if (!single) { shelf.reveal(m.folder); drawListSoon(); }
       this.drawBar();
     } else if (m.t === "drafts") {
       if (!this.info) return;
@@ -420,7 +585,7 @@ class OpenDocument {
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (file.files[0]) this.addPicture(file.files[0]); } });
     this.bar.replaceChildren(...[
       !single && h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) }),
-      h("div", { className: "title" }, h("h2", { textContent: i ? i.title || this.name : this.name })),
+      h("div", { className: "title" }, !single && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
       h("div", { className: "people" }, people.map(chip)),
       h("div", { className: "tools" }, pick,
         i && agentName && h("button", { className: "main", textContent: `Ask ${agentName}`, ariaPressed: this.talking, onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.askAgent(); } }),
@@ -430,6 +595,7 @@ class OpenDocument {
         i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
         i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
         i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
+        i && !isDraft && !single && edits && h("button", { textContent: "Move…", ariaPressed: panel === "place", onclick: () => togglePanel("place") }),
         i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && h("button", { textContent: "Delete…", ariaPressed: panel === "delete", onclick: () => togglePanel("delete") }))].filter(Boolean));
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
@@ -461,6 +627,7 @@ class OpenDocument {
     if (panel === "history") this.drawHistory();
     else if (panel === "draft") this.drawNewDraft();
     else if (panel === "delete") this.drawDelete();
+    else if (panel === "place") this.drawPlace();
     else if (panel === "merge" && this.info.merged) closePanel();
   }
 
@@ -481,6 +648,19 @@ class OpenDocument {
     const what = this.draft === "main" ? "this document" : "this draft";
     fillPanel(`Delete ${what}`, h("p", { textContent: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.` }),
       h("button", { className: "main", textContent: `Delete ${what}`, onclick: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) toast(done.text, true); } }));
+  }
+
+  drawPlace() {
+    if ($("place")) return; // somebody is typing in it
+    const [field, all] = folderField("place", this.info.folder ?? "");
+    const form = h("form", { onsubmit: async (e) => {
+      e.preventDefault();
+      const done = await net.place(this.name, field.value).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
+      if (!done.ok) return toast(done.text, true);
+      if (open === this && panel === "place") { closePanel(); this.drawBar(); }
+    } }, h("label", { htmlFor: "place", textContent: "Folder" }), offer(field), all, h("button", { className: "main", textContent: "Move" }));
+    fillPanel("Move to a folder", h("p", { textContent: "Write its path, with / between a folder and one inside it. A folder that isn't there yet is made. Leave it empty for the top level. Everybody finds the document there, and links to it go on working." }), form);
+    field.focus();
   }
 
   drawNewDraft() {
@@ -658,7 +838,7 @@ function fillPanel(title, ...content) {
   $("panel").replaceChildren(h("header", {}, h("h3", { textContent: title }), h("button", { textContent: "Close", onclick: () => { closePanel(); open?.drawBar(); } })), ...content.flat().filter(Boolean));
   $("panel").scrollTop = scroll;
 }
-function closePanel() { const was = panel; panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new") drawList(); }
+function closePanel() { const was = panel; panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new" || was === "folder") drawList(); }
 
 let toastTimer = 0;
 function toast(text, bad = false) {
@@ -673,12 +853,11 @@ if (single) go(single);
 else {
   document.body.classList.add("listed");
   drawHome();
-  net.list((m) => {
-    if (m.t === "list") { docs = m.docs; me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (!open) drawHome(); } }
-    if (m.t === "doc") docs = [m.doc, ...(docs ?? []).filter((d) => d.name !== m.doc.name)];
-    if (m.t === "gone") docs = (docs ?? []).filter((d) => d.name !== m.name);
-    drawList();
-  }, (why) => { docs = []; say(why); });
+  shelf.line = net.list((m) => {
+    if (m.t === "list") { me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (!open) drawHome(); } }
+    shelf.hear(m);
+    if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();
+  }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map(), words: "", found: null }); drawList(); say(why); });
   drawList();
 }
 window.artifactViewer = { go, get open() { return open; } };

@@ -344,7 +344,10 @@ describe("the viewer", () => {
     window.Element.prototype.scrollIntoView = () => {};
     const sent = [];
     const net = { frames: [] };
-    net.list = (fn) => { net.toList = fn; };
+    net.asked = [];
+    net.list = (fn) => { net.toList = fn; return { send: (m) => { net.asked.push(structuredClone(m)); return true; } }; };
+    net.place = async (name, folder) => { net.placed = [name, folder]; return net.answers?.shift() ?? { ok: true }; };
+    net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
     net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
     net.fill = (frame, type) => net.frames.push({ frame, type });
     window.artifactRecording = net;
@@ -394,7 +397,7 @@ describe("the viewer", () => {
   it("titles and names are text, never markup", async () => {
     const evil = `<img src=x onerror=alert(1)>`;
     const v = await view({ ...hello, title: evil, history: [entry(1, evil)] });
-    v.net.toList({ t: "list", me: evil, docs: [{ name: "plan", type: evil, title: evil, drafts: [], updated: Date.now(), by: evil }] });
+    v.net.toList({ t: "list", me: evil, create: true, more: false, folders: [{ path: "", documents: 1 }, { path: evil, documents: 1 }], docs: [{ name: "plan", type: evil, title: evil, folder: "", drafts: [], updated: Date.now(), by: evil }] });
     v.net.receive({ t: "presence", now: Date.now(), present: [{ name: evil, kind: "agent", draft: "main", tool: evil, at: Date.now() }] });
     v.button("History").click();
     assert.equal(v.document.querySelector("img"), null);
@@ -567,8 +570,141 @@ describe("the viewer", () => {
     assert.deepEqual([await buttons("html"), await buttons("slides"), await buttons("checklist"), await buttons("unheard-of")], [[false, true], [true, true], [false, false], [false, false]]);
   });
 
+  describe("folders", () => {
+    const doc = (name, folder = "", updated = 1000) => ({ name, type: "html", title: name.toUpperCase(), folder, drafts: [], updated, by: "ann", deleted: null, role: "edit" });
+    const listed = async (folders, docs = [], more = false, create = true) => {
+      const v = await view({ ...hello, folder: "Clients/Acme" }, { list: true });
+      v.net.toList({ t: "list", me: "Mia", create, more, docs, folders: Object.entries(folders).map(([path, documents]) => ({ path, documents })) });
+      const folder = (name) => [...v.document.querySelectorAll("#list [aria-expanded]")].find((b) => b.querySelector("b").textContent === name);
+      const shown = () => [...v.document.querySelectorAll("#list .shelf b")].map((b) => b.textContent);
+      return { ...v, folder, shown, count: (name) => folder(name)?.querySelector("small").textContent };
+    };
+    it("are a tree. What is in one is asked for when it is opened, once", async () => {
+      const v = await listed({ "": 1, "Clients/Acme/2027": 2, "Clients/Bolt": 30, "a 10": 1, "a 2": 1 }, [doc("top")]);
+      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", "TOP"]);
+      assert.equal(v.count("Clients"), "32"); // everything below it
+      assert.deepEqual(v.net.asked, []);
+      v.folder("Clients").click();
+      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", "Acme", "Bolt", "TOP"]);
+      v.folder("Bolt").click();
+      assert.deepEqual(v.net.asked, [{ t: "folder", folder: "Clients" }, { t: "folder", folder: "Clients/Bolt" }]);
+      assert.match(v.text(), /Loading/);
+      v.net.toList({ t: "folder", folder: "Clients", first: true, docs: [], more: false });
+      v.net.toList({ t: "folder", folder: "Clients/Bolt", first: true, docs: [doc("b2", "Clients/Bolt", 9), doc("b1", "Clients/Bolt", 8)], more: true });
+      assert.deepEqual(v.shown().slice(3), ["Acme", "Bolt", "B2", "B1", "TOP"]);
+      v.button("Show more").click();
+      v.button("Show more").click(); // it is on its way already
+      assert.deepEqual(v.net.asked.slice(2), [{ t: "folder", folder: "Clients/Bolt", after: [8, "b1"] }]);
+      v.net.toList({ t: "folder", folder: "Clients/Bolt", first: false, docs: [doc("b0", "Clients/Bolt", 7)], more: false });
+      assert.deepEqual(v.shown().slice(5), ["B2", "B1", "B0", "TOP"]);
+      v.folder("Clients").click(); v.folder("Clients").click();
+      assert.deepEqual([v.net.asked.length, v.shown().length], [3, 9]);
+    });
+    it("follow the news: new, moved and gone documents, and folders that come and go with them", async () => {
+      const v = await listed({ "": 1, Old: 1 }, [doc("top")]);
+      const news = async (m) => { v.net.toList(m); await tick(120); };
+      await news({ t: "doc", doc: doc("n", "New/Deep", 5), was: null });
+      assert.deepEqual([v.shown(), v.count("New")], [["New", "Old", "TOP"], "1"]);
+      await news({ t: "doc", doc: doc("top", "New/Deep"), was: "" });
+      assert.deepEqual([v.shown(), v.count("New")], [["New", "Old"], "2"]);
+      await news({ t: "gone", name: "x", was: "Old" });
+      assert.deepEqual(v.shown(), ["New"]);
+      await news({ t: "doc", doc: { ...doc("n", "New/Deep"), title: "again" }, was: "New/Deep" });
+      assert.equal(v.count("New"), "2");
+    });
+    it("a hundred pieces of news at once are not a hundred drawings, and the last one is shown", async () => {
+      const v = await listed({ "": 1 }, [doc("top")]);
+      let drawings = 0;
+      new v.window.MutationObserver(() => drawings++).observe(v.document.querySelector(".shelf"), { childList: true });
+      for (let i = 0; i < 100; i++) { v.net.toList({ t: "doc", doc: doc(`d${i}`, "", 2000 + i), was: null }); await tick(); }
+      await tick(150);
+      assert.ok(drawings < 30, `${drawings} drawings`);
+      assert.equal(v.shown()[0], "D99");
+    });
+    it("open on the way to the document on show, and stay after a lost connection", async () => {
+      const v = await listed({ "Clients/Acme": 1 });
+      v.window.artifactViewer.go("plan");
+      await tick(5);
+      assert.deepEqual(v.shown(), ["Clients", "Acme"]);
+      assert.match(v.document.querySelector(".bar .title").textContent, /Clients \/ Acme/);
+      v.net.toList({ t: "folder", folder: "Clients/Acme", first: true, docs: [doc("plan", "Clients/Acme")], more: false });
+      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
+      v.net.asked.length = 0;
+      v.net.toList({ t: "list", me: "Mia", create: true, folders: [{ path: "Clients/Acme", documents: 2 }], docs: [], more: false });
+      assert.deepEqual(v.shown(), ["Clients", "Acme", "PLAN"]);
+      assert.deepEqual(v.net.asked.map((m) => m.folder).sort(), ["Clients", "Clients/Acme"]);
+      v.net.receive({ t: "place", folder: "" });
+      assert.doesNotMatch(v.document.querySelector(".bar .title").textContent, /Clients/);
+    });
+    it("a drawing leaves the keyboard where it was, and the words in the search", async () => {
+      const v = await listed({ "": 1, A: 1, B: 1 }, [doc("top")]);
+      v.folder("B").focus();
+      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
+      assert.equal(v.document.activeElement, v.folder("B"));
+      v.button("New").focus();
+      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
+      assert.equal(v.document.activeElement, v.button("New"));
+      const search = v.document.querySelector("[type=search]");
+      search.focus(); search.value = "acme";
+      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
+      assert.deepEqual([v.document.activeElement === search, search.value], [true, "acme"]);
+    });
+    it("a search goes to the server, says where things are, and ends when it is empty", async () => {
+      const v = await listed({ "": 1, A: 1 }, [doc("top")]);
+      const search = v.document.querySelector("[type=search]");
+      const write = async (text) => { search.value = text; search.dispatchEvent(new v.window.Event("input", { bubbles: true })); await tick(230); };
+      await write("bol");
+      assert.deepEqual(v.net.asked, [{ t: "search", search: "bol" }]);
+      v.net.toList({ t: "found", search: "bo", first: true, docs: [doc("late")], more: false }); // an answer to something else
+      assert.doesNotMatch(v.text(), /LATE/);
+      v.net.toList({ t: "found", search: "bol", first: true, docs: [doc("bolt", "Clients/Bolt")], more: true });
+      assert.deepEqual(v.shown(), ["BOLT"]);
+      assert.match(v.document.querySelector("#list a").textContent, /Clients \/ Bolt/);
+      v.button("Show more").click();
+      assert.deepEqual(v.net.asked.at(-1), { t: "search", search: "bol", after: [1000, "bolt"] });
+      await write("");
+      assert.deepEqual(v.shown(), ["A", "TOP"]);
+    });
+    it("a document is put into one from its bar, and only by those who may change it", async () => {
+      const v = await listed({ "": 1, "Clients/Acme": 3 }, [doc("plan")]);
+      v.window.artifactViewer.go("plan");
+      await tick(5);
+      v.button("Move…").click();
+      const field = v.document.querySelector("#place");
+      assert.deepEqual([field.value, field.getAttribute("list"), [...v.document.querySelectorAll("#place-all option")].map((o) => o.value)], ["Clients/Acme", "place-all", ["Clients", "Clients/Acme"]]);
+      v.type("#place", "Clients/Bolt");
+      v.net.answers = [{ ok: false, text: "you may not" }];
+      v.submit("#place"); await tick();
+      assert.match(v.text(), /you may not/);
+      v.submit("#place"); await tick();
+      assert.deepEqual([v.net.placed, v.document.querySelector("#panel").hidden], [["plan", "Clients/Bolt"], true]);
+      v.net.receive({ t: "role", role: "view" });
+      assert.equal(v.button("Move…"), undefined);
+    });
+    it("one is renamed with all that is in it, however many calls that takes, and what stayed is said", async () => {
+      const v = await listed({ "Clients/Acme": 150 });
+      v.folder("Clients").click();
+      v.document.querySelector("[aria-label='Move or rename Clients / Acme']").click();
+      assert.equal(v.document.querySelector("#folderpath").value, "Clients/Acme");
+      v.type("#folderpath", "Clients/Acme Ltd");
+      v.net.answers = [{ ok: true, moved: 100, stayed: 0, why: null, next: "m" }, { ok: true, moved: 48, stayed: 2, why: "you may only read them", next: null }];
+      v.submit("#folderpath"); await tick(5);
+      assert.deepEqual(v.net.moves, [["Clients/Acme", "Clients/Acme Ltd", ""], ["Clients/Acme", "Clients/Acme Ltd", "m"]]);
+      assert.match(v.document.querySelector("#toast").textContent, /Moved 148 documents\. 2 stayed: you may only read them/);
+      assert.equal((await listed({ A: 1 }, [], false, false)).document.querySelector(".edit"), null);
+    });
+    it("a new document goes into the one that was opened last", async () => {
+      const v = await listed({ "Clients/Acme": 1 });
+      v.folder("Clients").click();
+      v.button("New").click();
+      assert.equal(v.document.querySelector("#newfolder").value, "Clients");
+      v.type("#newtitle", "T"); v.submit("#newtitle"); await tick();
+      assert.equal(v.net.made[0].folder, "Clients");
+    });
+  });
+
   describe("a new document", () => {
-    const listed = async (create, options = {}) => { const v = await view(hello, { list: true, ...options }); v.net.toList({ t: "list", me: "Mia", docs: [], create }); return v; };
+    const listed = async (create, options = {}) => { const v = await view(hello, { list: true, ...options }); v.net.toList({ t: "list", me: "Mia", folders: [], docs: [], more: false, create }); return v; };
     it("is offered only to those who may make one", async () => {
       const [may, mayNot] = [await listed(true), await listed(false)];
       assert.ok(may.button("New"));
@@ -712,7 +848,7 @@ describe("the viewer", () => {
     });
     it("one that has no document yet is found again under New, with its question", async () => {
       const v = await view(hello, { list: true, agent: "Helper" });
-      v.net.toList({ t: "list", me: "Mia", docs: [], create: true });
+      v.net.toList({ t: "list", me: "Mia", folders: [], docs: [], more: false, create: true });
       v.button("New").click();
       v.type("#newwords", "Something nice"); v.submit("#newwords");
       const { run } = v.told.at(-1);
