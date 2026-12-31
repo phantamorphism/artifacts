@@ -95,7 +95,7 @@ describe("MCP", () => {
   it("offers the shared tools and one for each type that has its own", async () => {
     const { authorization } = await connect("lister");
     const { body } = await rpc("tools/list", {}, { authorization });
-    expect(body.result.tools.map((t: any) => t.name).sort()).toEqual(["artifact_app_data", "artifact_create", "artifact_delete", "artifact_diagram_edit", "artifact_edit", "artifact_fork",
+    expect(body.result.tools.map((t: any) => t.name).sort()).toEqual(["artifact_app_data", "artifact_create", "artifact_delete", "artifact_diagram_edit", "artifact_edit", "artifact_folder", "artifact_fork",
       "artifact_grep", "artifact_guide", "artifact_history", "artifact_image", "artifact_list", "artifact_merge", "artifact_move", "artifact_read", "artifact_restore", "artifact_sheet_edit", "artifact_wait"]);
   });
 

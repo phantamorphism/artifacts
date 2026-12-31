@@ -56,7 +56,7 @@ describe("every way in is closed to somebody without access", () => {
       read: () => stub.read(leo, "main"), grep: () => stub.grep(leo, "main", "raise"), edit: () => edit(leo, "raise", "cut"), move: () => stub.move(leo, "main", id, { into: id }),
       typeTool: () => stub.typeTool(leo, "main", "artifact_app_data", {}), wait: () => stub.wait(leo, "main", 1), history: () => stub.history(leo, "main"), fork: () => stub.fork(leo, "x"),
       preview: () => stub.merge(leo, "d", false), merge: () => stub.merge(leo, "d", true), version: () => stub.restoreVersion(leo, "main", 1), remove: () => stub.remove(leo, "main"), removeDraft: () => stub.remove(leo, "d"),
-      bringBack: () => stub.bringBack(leo, "main"), destroy: () => stub.destroy(leo), share: () => share(leo, { everyone: "view" }), image: () => stub.addImage(leo, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), ticket: () => stub.uploadTicket(leo),
+      bringBack: () => stub.bringBack(leo, "main"), destroy: () => stub.destroy(leo), share: () => share(leo, { everyone: "view" }), place: () => stub.place(leo, "x"), image: () => stub.addImage(leo, new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), ticket: () => stub.uploadTicket(leo),
     };
     const before = await stub.log(system, "main");
     for (const [name, run] of Object.entries(tries)) expect(await run(), name).toMatchObject({ ok: false, code: "no_such_artifact" });
@@ -69,7 +69,7 @@ describe("every way in is closed to somebody without access", () => {
 
   it("every tool, over HTTP", async () => {
     const authorization = `Bearer ${await signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "leo", kind: "person" }, 60)}`;
-    const args: Record<string, object> = { artifact_grep: { pattern: "a" }, artifact_edit: { old_string: "raise", new_string: "cut" }, artifact_move: { id: "x", into: "y" }, artifact_wait: { seconds: 1 }, artifact_fork: { draft: "x" }, artifact_image: {}, artifact_create: { type: "html", title: "Mine now" } };
+    const args: Record<string, object> = { artifact_grep: { pattern: "a" }, artifact_edit: { old_string: "raise", new_string: "cut" }, artifact_move: { id: "x", into: "y" }, artifact_wait: { seconds: 1 }, artifact_fork: { draft: "x" }, artifact_image: {}, artifact_folder: { folder: "x" }, artifact_create: { type: "html", title: "Mine now" } };
     for (const { name } of new Toolbox(builtIn).tools.filter((t) => Object.hasOwn(t.schema.properties as object, "artifact"))) {
       const response = await SELF.fetch(`${base}/v1/tools/${name}`, { method: "POST", headers: { authorization }, body: JSON.stringify({ artifact: name === "artifact_merge" ? `${doc.name}@d` : doc.name, ...args[name] }) });
       const answer = await response.json() as R;
@@ -311,7 +311,7 @@ describe("the list keeps up", () => {
   });
   it("a message that comes late doesn't undo a newer one", async () => {
     const index = env.ARTIFACT_INDEX.getByName("late");
-    const entry = { name: "x", type: "html", title: "New", drafts: [], updated: 5, by: "a", deleted: null };
+    const entry = { name: "x", type: "html", title: "New", folder: "", drafts: [], updated: 5, by: "a", deleted: null };
     const caller = callerFor({ space: "late", sub: "a" });
     await index.touch(entry, { everyone: "view", members: {} }, 5);
     await index.touch({ ...entry, title: "Old" }, { everyone: "manage", members: {} }, 4);

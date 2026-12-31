@@ -4,12 +4,21 @@ import { DurableObject } from "cloudflare:workers";
 import { atLeast, cutOffNames, mayCreate, objectName, roleIn } from "./access";
 import type { Access, Caller, Role } from "./access";
 import type { ArtifactsEnv } from "./env";
-import { CLOSE, hangUp } from "./live";
+import { folderPath, isUnder } from "./folders";
+import { Budget, CLOSE, hangUp } from "./live";
 import { INDEX_STEPS, isEmpty, takeSteps } from "./schema-steps";
 
-export interface Listed { name: string; type: string; title: string; drafts: string[]; updated: number; by: string; deleted: number | null }
+export interface Listed { name: string; type: string; title: string; /** "" is the top level. */ folder: string; drafts: string[]; updated: number; by: string; deleted: number | null }
 export interface Found extends Listed { role: Role }
-export interface Query { search?: string; type?: string; deleted?: boolean; limit?: number; before?: number }
+export interface Query {
+  search?: string; type?: string; deleted?: boolean; limit?: number; before?: number;
+  /** Only what is in this folder, "" for the top level. With nested, what is in the folders inside it too. */
+  folder?: string; nested?: boolean;
+}
+/** The last document that somebody has. The next ones come after it. */
+type After = [updated: number, name: string];
+/** How many documents a viewer gets at once. */
+const PAGE = 100;
 type Row = Omit<Listed, "drafts"> & { drafts: string; access: string; rev: number };
 
 export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
@@ -22,41 +31,72 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
   private open(): void { if (!this.ready) { takeSteps(this.ctx.storage, INDEX_STEPS); this.ready = true; } }
 
   /** A document says how it is now. rev counts its changes, so a late message can't undo a newer one. */
-  touch({ name, type, title, drafts, updated, by, deleted }: Listed, access: Access, rev: number): void {
+  touch({ name, type, title, folder, drafts, updated, by, deleted }: Listed, access: Access, rev: number): void {
     this.open();
     const old = this.sql.exec<Row>("SELECT * FROM docs WHERE name = ?", name).toArray()[0];
     if (old && old.rev >= rev) return;
-    this.sql.exec("INSERT OR REPLACE INTO docs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", name, type, title, JSON.stringify(drafts), updated, by, JSON.stringify(access), deleted, rev);
-    const now: Listed = { name, type, title, drafts, updated, by, deleted };
+    this.sql.exec("INSERT OR REPLACE INTO docs (name, type, title, folder, drafts, updated, by, access, deleted, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", name, type, title, folder, JSON.stringify(drafts), updated, by, JSON.stringify(access), deleted, rev);
+    const now: Listed = { name, type, title, folder, drafts, updated, by, deleted };
     const before = old && old.deleted === null ? JSON.parse(old.access) as Access : null;
     this.tell((caller) => {
       const role = deleted === null ? roleIn(caller, name, access) : null;
-      if (role) return { t: "doc", doc: { ...now, role } };
-      return before && roleIn(caller, name, before) ? { t: "gone", name } : null;
+      // was: the folder they have seen it in until now, so that they can count without asking.
+      const was = before && roleIn(caller, name, before) ? old!.folder : null;
+      if (role) return { t: "doc", doc: { ...now, role }, was };
+      return was === null ? null : { t: "gone", name, was };
     });
   }
   forget(name: string): void {
     if (!this.ready) return;
     const row = this.sql.exec<Row>("SELECT * FROM docs WHERE name = ?", name).toArray()[0];
     this.sql.exec("DELETE FROM docs WHERE name = ?", name);
-    if (row && row.deleted === null) this.tell((caller) => (roleIn(caller, name, JSON.parse(row.access)) ? { t: "gone", name } : null));
+    if (row && row.deleted === null) this.tell((caller) => (roleIn(caller, name, JSON.parse(row.access)) ? { t: "gone", name, was: row.folder } : null));
   }
 
   /** What this caller may see, newest first. */
-  list(caller: Caller, { search, type, deleted = false, limit = 200, before }: Query = {}): Found[] {
+  list(caller: Caller, { search, type, deleted = false, limit = 200, before, folder, nested = false }: Query = {}): Found[] {
+    return this.find(caller, { search, type, deleted, folder, nested }, Math.min(limit, 1000), before === undefined ? undefined : [before, ""]);
+  }
+  private find(caller: Caller, { search, type, deleted = false, folder, nested = false }: Query, limit: number, after: After = [Number.MAX_SAFE_INTEGER, ""]): Found[] {
     if (!this.ready) return [];
     const words = (search ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const exactly = folder !== undefined && !nested;
+    const rows = this.sql.exec<Row>(`SELECT * FROM docs WHERE deleted IS ${deleted ? "NOT NULL" : "NULL"} AND (updated < ? OR (updated = ? AND name < ?))${exactly ? " AND folder = ?" : ""} ORDER BY updated DESC, name DESC`,
+      after[0], after[0], after[1], ...(exactly ? [folder] : []));
     const found: Found[] = [];
-    for (const row of this.sql.exec<Row>(`SELECT * FROM docs WHERE deleted IS ${deleted ? "NOT NULL" : "NULL"} AND updated < ? ORDER BY updated DESC`, before ?? Number.MAX_SAFE_INTEGER)) {
-      const role = roleIn(caller, row.name, JSON.parse(row.access));
-      if (!role || (deleted && !atLeast(role, "manage")) || (type && row.type !== type)) continue;
-      const text = `${row.name} ${row.title}`.toLowerCase();
+    for (const row of rows) {
+      if (found.length >= limit) break;
+      if ((type && row.type !== type) || (nested && !isUnder(row.folder, folder ?? ""))) continue;
+      const text = `${row.name} ${row.title} ${row.folder}`.toLowerCase();
       if (!words.every((w) => text.includes(w))) continue;
+      const role = roleIn(caller, row.name, JSON.parse(row.access));
+      if (!role || (deleted && !atLeast(role, "manage"))) continue;
       const { access: _a, rev: _r, ...doc } = row;
       found.push({ ...doc, drafts: JSON.parse(row.drafts), role });
-      if (found.length >= Math.min(limit, 1000)) break;
     }
     return found;
+  }
+
+  /** The folders in which this caller may see a document, and how many. One that holds only other folders isn't among them: it is in their paths. */
+  folders(caller: Caller): { path: string; documents: number }[] {
+    if (!this.ready) return [];
+    const count = new Map<string, number>();
+    for (const row of this.sql.exec<Pick<Row, "name" | "folder" | "access">>("SELECT name, folder, access FROM docs WHERE deleted IS NULL ORDER BY folder")) {
+      if (roleIn(caller, row.name, JSON.parse(row.access))) count.set(row.folder, (count.get(row.folder) ?? 0) + 1);
+    }
+    return [...count].map(([path, documents]) => ({ path, documents }));
+  }
+
+  /** What is in a folder and those inside it, some at a time and by name, so that whoever moves it all comes to an end, whatever others do meanwhile. */
+  under(caller: Caller, folder: string, after: string, limit: number): { documents: { name: string; folder: string; role: Role }[]; next: string | null } {
+    const documents: { name: string; folder: string; role: Role }[] = [];
+    if (this.ready) for (const row of this.sql.exec<Pick<Row, "name" | "folder" | "access">>("SELECT name, folder, access FROM docs WHERE deleted IS NULL AND name > ? ORDER BY name", after)) {
+      const role = isUnder(row.folder, folder) ? roleIn(caller, row.name, JSON.parse(row.access)) : null;
+      if (!role) continue;
+      if (documents.length === limit) return { documents, next: documents.at(-1)!.name };
+      documents.push({ name: row.name, folder: row.folder, role });
+    }
+    return { documents, next: null };
   }
 
   /** Passes this user or agent got before now stop working, and what they have open closes. New ones work, so stop handing them out as well. */
@@ -89,10 +129,30 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(caller);
-    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), docs: this.list(caller) }));
+    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), folders: this.folders(caller), ...this.page(caller, { folder: "" }) }));
     return new Response(null, { status: 101, webSocket: client });
   }
-  webSocketMessage(): void { /* there is nothing to ask */ }
+  private page(caller: Caller, query: Query, after?: After): { docs: Found[]; more: boolean } {
+    const docs = this.find(caller, query, PAGE + 1, after);
+    return { docs: docs.slice(0, PAGE), more: docs.length > PAGE };
+  }
+  private readonly budget = new Budget();
+  /** The viewer asks for what is in a folder when somebody opens it, and for what matches a search. It only ever gets what the list would give this caller. */
+  webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
+    const caller = this.who(socket);
+    if (caller.until <= Date.now()) return hangUp(socket, CLOSE.expired, "The pass has run out.");
+    if (String(raw).length > 5000 || !this.budget.allow(socket)) return;
+    let m: { t?: unknown; folder?: unknown; search?: unknown; after?: unknown } | null;
+    try { m = JSON.parse(String(raw)); } catch { return; }
+    const after = Array.isArray(m?.after) && typeof m.after[0] === "number" && typeof m.after[1] === "string" ? m.after as After : undefined;
+    if (m?.t === "folder" && typeof m.folder === "string") {
+      let folder: string;
+      try { folder = folderPath(m.folder); } catch { return; }
+      socket.send(JSON.stringify({ t: "folder", folder, first: !after, ...this.page(caller, { folder }, after) }));
+    } else if (m?.t === "search" && typeof m.search === "string") {
+      socket.send(JSON.stringify({ t: "found", search: m.search, first: !after, ...this.page(caller, { search: m.search }, after) }));
+    }
+  }
 
   private who = (socket: WebSocket) => socket.deserializeAttachment() as Caller;
   private tell(message: (caller: Caller) => object | null): void {
