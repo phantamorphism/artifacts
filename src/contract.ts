@@ -69,6 +69,23 @@ export interface Command<T = any> {
   /** Makes the change. Throw an EditError to refuse. Returns what the author should hear besides what changed, such as computed values. */
   run(edit: Edit, input: T, context: CommandContext): string[] | void;
 }
+/**
+ * A question to a document of this type, for what reading or searching it doesn't answer: which way leads from one node
+ * of a graph to another, or what a plan comes to. Agents get it as the tool artifact_<type>_<query>, marked as one that
+ * only reads, so whoever may view the document can ask. A type that has just one calls it query: then the chat says that it
+ * is looking into the document, and not that it changes it.
+ */
+export interface Query<T = any> {
+  /** For the model that decides whether to use it. */
+  description: string;
+  /** JSON Schema, checked like a command's. */
+  input: Input & { type: "object" };
+  /**
+   * The answer, for an agent to read. With read: the nodes that it shows whole, each of which then counts as read, so that
+   * the agent may change it. Leave out what the answer only mentions. Throw an EditError when there is no answer.
+   */
+  run(doc: DocView, input: T): string | { text: string; read?: readonly string[] };
+}
 export interface CommandContext {
   /** Who does it, as their pass says. */
   by: Actor;
@@ -144,6 +161,8 @@ export interface DocType {
 
   /** What can be done to a document, besides changing its markup and moving its parts, which every type gets. By name: lower case letters, digits and _. */
   commands?: Record<string, Command>;
+  /** What can be asked of a document, besides reading and searching it. By name, like commands, and no name can be both. */
+  queries?: Record<string, Query>;
   /** What agents read instead of markup. A type with this is changed only by its commands. */
   read?(doc: DocView, id: string): string;
   /** With read: the kinds of element that a search looks at, one by one. All that have no children, if left out. */
@@ -179,6 +198,11 @@ export function command<const S extends Input & { type: "object" }>(command: Omi
   return command as unknown as Command<FromInput<S>>;
 }
 
+/** The same for a query. */
+export function query<const S extends Input & { type: "object" }>(query: Omit<Query, "input" | "run"> & { input: S; run(doc: DocView, input: FromInput<S>): ReturnType<Query["run"]> }): Query<FromInput<S>> {
+  return query as unknown as Query<FromInput<S>>;
+}
+
 /** Checks a contract and returns it. Throws, with the reason, when it couldn't be served. */
 export function defineType(type: DocType): DocType {
   const problem = contractProblem(type);
@@ -187,7 +211,7 @@ export function defineType(type: DocType): DocType {
 }
 
 export const versionOf = (type: DocType): number => type.version ?? 1;
-/** The tool that a command is for agents. No other type and command can come to the same, because a type's name has no _. */
+/** The tool that a command or a query is for agents. No other type and command can come to the same, because a type's name has no _. */
 export const toolName = (type: DocType, command: string): string => `artifact_${type.name}_${command}`;
 
 function contractProblem(type: DocType): string | null {
@@ -221,13 +245,14 @@ function contractProblem(type: DocType): string | null {
   for (const v of Object.keys(type.upgrades ?? {})) if (!(Number(v) >= 2 && Number(v) <= version)) return `upgrades has a step to version ${v}, but the version is ${version}`;
 
   if (type.read && !Object.keys(type.commands ?? {}).length) return "it has read, so it can't be changed as markup, and it has no commands either";
-  for (const [name, each] of Object.entries(type.commands ?? {})) {
-    if (!/^[a-z][a-z0-9_]{0,29}$/.test(name)) return `"${name}" is not a name for a command: lower case letters, digits and _, 30 at most`;
-    if (typeof each.run !== "function") return `the command ${name} has no run`;
-    if (typeof each.description !== "string" || !each.description.trim()) return `the command ${name} has no description`;
-    if (each.input?.type !== "object") return `the input of the command ${name} must have the type "object"`;
-    if (each.input.properties && Object.hasOwn(each.input.properties, "artifact")) return `the command ${name} can't take "artifact": that is where the tool takes the document's name`;
-    const wrong = inputProblem(each.input, `the input of the command ${name}`);
+  for (const [what, all] of [["command", type.commands], ["query", type.queries]] as const) for (const [name, each] of Object.entries(all ?? {})) {
+    if (!/^[a-z][a-z0-9_]{0,29}$/.test(name)) return `"${name}" is not a name for a ${what}: lower case letters, digits and _, 30 at most`;
+    if (what === "query" && Object.hasOwn(type.commands ?? {}, name)) return `${name} is both a command and a query`;
+    if (typeof each.run !== "function") return `the ${what} ${name} has no run`;
+    if (typeof each.description !== "string" || !each.description.trim()) return `the ${what} ${name} has no description`;
+    if (each.input?.type !== "object") return `the input of the ${what} ${name} must have the type "object"`;
+    if (each.input.properties && Object.hasOwn(each.input.properties, "artifact")) return `the ${what} ${name} can't take "artifact": that is where the tool takes the document's name`;
+    const wrong = inputProblem(each.input, `the input of the ${what} ${name}`);
     if (wrong) return wrong;
   }
   return null;

@@ -7,6 +7,7 @@ import { NAME, objectName } from "./access";
 import type { Caller } from "./access";
 import { answersInput } from "./artifact";
 import type { Artifact } from "./artifact";
+import type { Command } from "./contract";
 import { MAIN } from "./core/types";
 import type { ToolResult } from "./core/types";
 import { EditError } from "./core/types";
@@ -214,7 +215,7 @@ An edit is refused if someone else changed the elements it touches since you rea
   ];
 }
 
-/** What agents get from a server that knows these types: the shared tools, and one for each command of each type. */
+/** What agents get from a server that knows these types: the shared tools, and one for each command and each query of each type. */
 export class Toolbox {
   readonly tools: Tool[];
   constructor(private readonly types: Types) {
@@ -226,12 +227,17 @@ export class Toolbox {
         return read.success ? run(context, read.data, commandId) : wrong(read.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "));
       } };
     });
-    const own = types.commands.map(({ tool, command: { description, input } }): Tool => ({
-      name: tool, description, readOnly: false,
+    type Call = (stub: DurableObjectStub<Artifact>, draft: string, caller: Caller, input: unknown, commandId?: string) => Promise<ToolResult>;
+    const ownTool = (tool: string, { description, input }: Pick<Command, "description" | "input">, readOnly: boolean, run: Call): Tool => ({
+      name: tool, description, readOnly,
       schema: { ...input, properties: { artifact: { type: "string", description: artifact.description }, ...input.properties }, required: ["artifact", ...(input.required ?? [])] },
       // The document checks the rest, because it is what knows the contract that holds for it.
-      call: async (context, args, commandId) => (typeof args.artifact === "string" ? on((stub, draft, caller, input, id) => stub.typeTool(caller, draft, tool, input, id))(context, args, commandId) : wrong("artifact: name the document to change")),
-    }));
+      call: async (context, args, commandId) => (typeof args.artifact === "string" ? on(run)(context, args, commandId) : wrong(`artifact: name the document to ${readOnly ? "ask about" : "change"}`)),
+    });
+    const own = [
+      ...types.queries.map(({ tool, query }) => ownTool(tool, query, true, async (stub, draft, caller, input) => stub.ask(caller, draft, tool, input))),
+      ...types.commands.map(({ tool, command }) => ownTool(tool, command, false, async (stub, draft, caller, input, id) => stub.typeTool(caller, draft, tool, input, id))),
+    ];
     const at = shared.findIndex((t) => t.name === "artifact_move") + 1;
     this.tools = [...shared.slice(0, at), ...own, ...shared.slice(at)];
   }

@@ -24,6 +24,8 @@ export interface TypeInfo {
   presents: boolean; pictures: boolean;
   /** `tool` is the name to call it by. */
   commands: { name: string; tool: string; description: string; input: Record<string, unknown>; inView: boolean }[];
+  /** What can be asked of a document of this type without changing it. */
+  queries: { name: string; tool: string; description: string; input: Record<string, unknown> }[];
 }
 /** Keys are "user:<id>", "agent:<id>" or "group:<id>", with your own IDs. null takes somebody off. */
 export interface AccessChange { everyone?: Role | null; members?: Record<string, Role | null> }
