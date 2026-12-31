@@ -19,6 +19,7 @@ Before you push, run `npm test` and `npm run typecheck`. Run `npm run test:e2e` 
 ## Rules of the code
 
 - `src/web.gen.ts` and `dist/` are made by the scripts and not committed. Change `src/web/` or `skills/`, never the generated file. If an editor or `npm run test:server` misses it, run `npm run build`.
+- The viewer is made with [Palette](https://github.com/phantamorphism/palette). `scripts/web.mjs` puts it into `viewer.js` and `viewer.css`, and `package.json` names its commit. Read its `docs/use.md` before you change the viewer. What it has, the viewer takes from there, and `src/web/viewer.css` holds only what it lacks. A fix to one of its parts goes into its own repository.
 - The package has no runtime dependencies. `src/core/` has nothing of Cloudflare in it.
 - Tables change only by adding a step at the end of `src/schema-steps.ts`. Never edit a step that is there.
 - What a change's hash is made of, in `src/core/chain.ts`, never changes, because every hash that exists would be wrong. If a change gets a new field, raise `v` for the new ones and keep the old way for the old ones.

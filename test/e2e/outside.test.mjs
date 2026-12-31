@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { allowsInline, Browser, until } from "./browser.mjs";
 import { start } from "./server.mjs";
+import { buttonsOf, nameOf, tellIn } from "../page.mjs";
 
 let server;
 const browsers = [];
@@ -38,9 +39,9 @@ async function as(id) {
     api: async (path, method = "GET", body) => { const r = await fetch(`${server.base}/artifacts/v1/${path}`, { method, headers: { authorization: `Bearer ${await person.pass()}` }, ...(body && { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; },
     /** What the page's agent answers to a request, whatever document that names. */
     agent: async (address, text) => { const r = await browser.fetch(`${server.base}/agent`, { method: "POST", body: JSON.stringify({ conversation: "from-a-test", text, document: { address, type: "html", title: "", version: 1 }, selection: null, before: [] }) }); return (await r.text()).trim().split("\n").map((l) => JSON.parse(l)); },
-    button: (name) => [...person.viewer().querySelectorAll("button")].find((b) => b.textContent === name),
+    button: (name) => buttonsOf(person.viewer()).find((b) => nameOf(b) === name),
     /** Writes into the panel and sends it, as Enter does. */
-    tell(text) { const field = person.viewer().querySelector("#panel textarea"); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); },
+    tell: (text) => tellIn(person.viewer().querySelector("#panel textarea"), text),
     panel: () => person.viewer().querySelector("#panel").textContent,
   };
   await until(() => person.viewer()?.querySelector("#list li"), "the list");
@@ -72,8 +73,8 @@ describe("three people", () => {
     field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
     await until(() => /Trips/.test(leo.viewer().querySelector("#list").textContent), "Leo to see the folder");
     assert.ok(!leo.titles().includes("What to pack"));
-    press(leo, "[aria-expanded=false]");
-    press(leo, "[aria-expanded=false]");
+    press(leo, "details:not([open]) summary");
+    press(leo, "details:not([open]) summary");
     await until(() => leo.titles().includes("What to pack"), "what is in it");
     await until(() => /Trips \/ Spring/.test(mia.viewer().querySelector(".bar").textContent), "the path above the document");
     assert.equal((await kim.api("documents/packing", "PATCH", { folder: "Mine" })).status, 403); // she may only look
@@ -248,7 +249,7 @@ describe("three people", () => {
         leo.doc().window.eval(`window.answer = null; artifact.run(${JSON.stringify(name)}, ${JSON.stringify(input)}).then((r) => { window.answer = r; })`);
         const { ok, text } = await until(() => leo.doc().window.answer, name);
         assert.equal(ok, false);
-        assert.ok(leo.viewer().querySelector("#toast").textContent === text && text);
+        await until(() => text && [...leo.viewer().querySelectorAll(".ui-toast > span")].some((el) => el.textContent === text), "the reason");
       }
       assert.equal((await mia.api("documents/stall")).body.document.seq, seq);
     });

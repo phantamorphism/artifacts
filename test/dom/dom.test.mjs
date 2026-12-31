@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
+import { files } from "../../scripts/web.mjs";
+import { buttonsOf, complete, nameOf } from "../page.mjs";
 
 const file = (name) => readFileSync(new URL(`../../src/web/${name}`, import.meta.url), "utf8");
 const open = [];
@@ -345,9 +347,9 @@ describe("the viewer", () => {
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
    * chat: what the server says about its chat. What it is asked is in net.requests, and net.replies says what it answers.
-   * address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
+   * width: of the window. address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
    */
-  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat } = {}) => {
+  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat, width } = {}) => {
     const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
     const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
     open.push(dom);
@@ -355,7 +357,7 @@ describe("the viewer", () => {
     const told = [];
     const around = { postMessage: (m, origin) => told.push({ ...m, origin }) };
     if (inPage) Object.defineProperty(window, "parent", { value: around });
-    if (folded) window.localStorage.setItem("folded", "1");
+    if (folded) window.localStorage.setItem("ui-shell:artifacts", "1");
     window.Element.prototype.scrollIntoView = () => {};
     const sent = [];
     const net = { frames: [] };
@@ -373,7 +375,8 @@ describe("the viewer", () => {
     window.artifactRecording = net;
     window.structuredClone = structuredClone;
     net.create = async (document) => { net.made = [...net.made ?? [], document]; return net.answers?.shift() ?? { ok: true, document }; };
-    window.eval(file("viewer.js"));
+    complete(window, width);
+    window.eval(files["viewer.js"]);
     /** A message from the page around, or from anywhere else. */
     const fromHost = (data, source = around, origin = HOST) => window.dispatchEvent(new window.MessageEvent("message", { data, source, origin }));
     if (agent) fromHost({ artifacts: "theme", theme: null }); // from now on the viewer knows who is there
@@ -386,7 +389,13 @@ describe("the viewer", () => {
     const fromFrame = async (data, source = iframe().contentWindow) => { window.dispatchEvent(new window.MessageEvent("message", { data, source })); await tick(); };
     const type = (selector, value) => { window.document.querySelector(selector).value = value; };
     const submit = (selector) => window.document.querySelector(selector).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name) };
+    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => buttonsOf(window.document).find((b) => nameOf(b) === name),
+      /** What was said last in a message that goes away. */
+      toast: () => [...window.document.querySelectorAll(".ui-toast > span")].at(-1)?.textContent,
+      panel: () => window.document.getElementById("panel"),
+      /** What is in the chat, and as what. */
+      log: () => [...window.document.querySelectorAll(".talk p")].map((p) => [p.closest(".ui-mine") ? "mine" : p.closest(".ui-message") ? "theirs" : { "ui-working": "doing", "ui-soft": "note", "ui-bad": "failed" }[p.className], p.textContent]),
+      write: (text) => { type("#panel textarea", text); window.document.querySelector("ui-composer").send(); } };
   };
   const real = (sent) => sent.filter((m) => m.t !== "problem");
 
@@ -487,8 +496,8 @@ describe("the viewer", () => {
 
   it("undo asks the server, and says what stayed", async () => {
     const v = await view({ ...hello, history: [entry(1, "ann"), entry(2, "Mia"), entry(3, "Mia"), { ...entry(4, "Mia"), tool: "artifact_undo", undone: 3 }] });
-    const toast = () => v.document.getElementById("toast").textContent;
-    const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(); return JSON.parse(JSON.stringify(m)); };
+    const { toast } = v;
+    const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(5); return JSON.parse(JSON.stringify(m)); };
     assert.deepEqual(await undo(true, "Applied. Edited a.\nTaken back: change 2."), { t: "undo" });
     assert.equal(toast(), "Taken back.");
     await undo(true, "Applied.\nTaken back, except for what ben has changed since.");
@@ -506,6 +515,51 @@ describe("the viewer", () => {
     const before = v.sent.length;
     for (const m of [{ artifact: "undo" }, { t: "undo" }]) await v.fromFrame(m);
     assert.equal(v.sent.length, before);
+  });
+
+  it("what is done now and then is in a menu, which news from others doesn't close", async () => {
+    const v = await view();
+    const menu = v.document.querySelector(".bar ui-menu"), names = () => [...menu.querySelectorAll("button")].map((b) => b.textContent);
+    assert.deepEqual(names(), ["Add picture", "New draft", "Move…", "Delete…"]);
+    menu.show();
+    const items = [...menu.children];
+    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }] });
+    v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
+    assert.ok(menu.open && menu.isConnected && [...menu.children].every((el, i) => el === items[i]));
+    v.net.receive({ t: "role", role: "edit" });
+    assert.deepEqual(names(), ["Add picture", "New draft", "Move…"]);
+    v.net.receive({ t: "role", role: "view" });
+    assert.equal(v.button("More").hidden, true);
+  });
+
+  it("deleting is asked about, says what went wrong, and isn't asked any more when somebody else was first", async () => {
+    const v = await view();
+    const dialog = () => v.document.querySelector("dialog");
+    v.button("Delete…").click();
+    assert.match(dialog().textContent, /Delete “Plan”\?.*For 30 days/);
+    dialog().querySelector("footer button").click(); // Cancel
+    assert.deepEqual([dialog(), real(v.sent)], [null, []]);
+    v.button("Delete…").click();
+    v.submit("dialog h2");
+    const { command, t } = v.sent.at(-1);
+    assert.equal(t, "delete");
+    v.net.receive({ t: "done", command, ok: false, text: "Somebody is in it." });
+    await tick();
+    assert.match(dialog().textContent, /Somebody is in it\./);
+    v.net.onEnd("It has been deleted.");
+    assert.equal(dialog(), null);
+    assert.match(v.text(), /has been deleted/);
+  });
+
+  it("a panel closes with its button and with Escape, and the keyboard goes back to where it was", async () => {
+    const v = await view();
+    for (const close of [() => v.button("Close").click(), () => v.panel().dispatchEvent(new v.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))]) {
+      v.button("History").focus();
+      v.button("History").click();
+      assert.deepEqual([v.panel().open, v.button("History").getAttribute("aria-pressed"), v.document.activeElement === v.panel()], [true, "true", true]);
+      close();
+      assert.deepEqual([v.panel().open, v.button("History").getAttribute("aria-pressed"), v.document.activeElement === v.button("History")], [false, "false", true]);
+    }
   });
 
   it("somebody who may only read sees no way to change anything", async () => {
@@ -663,7 +717,7 @@ describe("the viewer", () => {
     const { command, ...sent } = v.sent.at(-1);
     same(sent, { t: "command", name: "tick", input: { id: "a" } });
     v.net.receive({ t: "done", command, ok: false, text: "there is no item a" });
-    await tick();
+    await tick(5);
     same(v.posted.at(-1), { artifact: "done", n: 7, ok: false, text: "there is no item a" });
     assert.match(v.text(), /there is no item a/);
   });
@@ -678,7 +732,7 @@ describe("the viewer", () => {
     const listed = async (folders, docs = [], more = false, create = true) => {
       const v = await view({ ...hello, folder: "Clients/Acme" }, { list: true });
       v.net.toList({ t: "list", me: "Mia", create, more, docs, folders: Object.entries(folders).map(([path, documents]) => ({ path, documents })) });
-      const folder = (name) => [...v.document.querySelectorAll("#list [aria-expanded]")].find((b) => b.querySelector("b").textContent === name);
+      const folder = (name) => [...v.document.querySelectorAll("#list summary")].find((b) => b.querySelector("b").textContent === name);
       const shown = () => [...v.document.querySelectorAll("#list .shelf b")].map((b) => b.textContent);
       return { ...v, folder, shown, count: (name) => folder(name)?.querySelector("small").textContent };
     };
@@ -731,7 +785,7 @@ describe("the viewer", () => {
       assert.deepEqual(v.shown(), ["Clients", "Acme"]);
       assert.match(v.document.querySelector(".bar .title").textContent, /Clients \/ Acme/);
       v.net.toList({ t: "folder", folder: "Clients/Acme", first: true, docs: [doc("plan", "Clients/Acme")], more: false });
-      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
+      assert.equal(v.document.querySelector("#list a[aria-current=true] b").textContent, "PLAN");
       v.net.asked.length = 0;
       v.net.toList({ t: "list", me: "Mia", create: true, folders: [{ path: "Clients/Acme", documents: 2 }], docs: [], more: false });
       assert.deepEqual(v.shown(), ["Clients", "Acme", "PLAN"]);
@@ -777,10 +831,10 @@ describe("the viewer", () => {
       assert.deepEqual([field.value, field.getAttribute("list"), [...v.document.querySelectorAll("#place-all option")].map((o) => o.value)], ["Clients/Acme", "place-all", ["Clients", "Clients/Acme"]]);
       v.type("#place", "Clients/Bolt");
       v.net.answers = [{ ok: false, text: "you may not" }];
-      v.submit("#place"); await tick();
+      v.submit("#place"); await tick(5);
       assert.match(v.text(), /you may not/);
       v.submit("#place"); await tick();
-      assert.deepEqual([v.net.placed, v.document.querySelector("#panel").hidden], [["plan", "Clients/Bolt"], true]);
+      assert.deepEqual([v.net.placed, !v.panel().open], [["plan", "Clients/Bolt"], true]);
       v.net.receive({ t: "role", role: "view" });
       assert.equal(v.button("Move…"), undefined);
     });
@@ -793,7 +847,7 @@ describe("the viewer", () => {
       v.net.answers = [{ ok: true, moved: 100, stayed: 0, why: null, next: "m" }, { ok: true, moved: 48, stayed: 2, why: "you may only read them", next: null }];
       v.submit("#folderpath"); await tick(5);
       assert.deepEqual(v.net.moves, [["Clients/Acme", "Clients/Acme Ltd", ""], ["Clients/Acme", "Clients/Acme Ltd", "m"]]);
-      assert.match(v.document.querySelector("#toast").textContent, /Moved 148 documents\. 2 stayed: you may only read them/);
+      assert.match(v.toast(), /Moved 148 documents\. 2 stayed: you may only read them/);
       assert.equal((await listed({ A: 1 }, [], false, false)).document.querySelector(".edit"), null);
     });
     it("a new document goes into the one that was opened last", async () => {
@@ -809,26 +863,38 @@ describe("the viewer", () => {
   describe("a document's own address", () => {
     const items = { t: "list", me: "Mia", create: true, more: false, folders: [{ path: "", documents: 2 }], docs: ["plan", "notes"].map((name, i) => ({ name, type: "html", title: name.toUpperCase(), folder: "", drafts: [], updated: 9 - i, by: "ann", deleted: null, role: "edit" })) };
     const passWith = (claims) => `x.${btoa(JSON.stringify({ exp: 4e9, ...claims }))}.x`;
-    const listed = (v) => !v.document.getElementById("list").hidden;
-    const button = (v) => v.document.getElementById("fold");
+    const listed = (v) => !!v.document.getElementById("list");
+    const button = (v) => v.document.querySelector("[data-ui-fold]");
     it("opened by somebody themselves has the list beside the document, and goes along to the next one", async () => {
       const v = await view(hello, { address: `doc=plan&pass=${passWith({})}` });
       v.net.toList(items);
       assert.deepEqual([v.net.address, listed(v), v.window.location.hash], ["plan", true, "#doc=plan"]);
-      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
+      assert.equal(v.document.querySelector("#list a[aria-current=true] b").textContent, "PLAN");
       assert.ok(v.button("Move…"));
       [...v.document.querySelectorAll("#list a")].find((a) => /NOTES/.test(a.textContent)).click();
       assert.deepEqual([v.net.address, v.window.location.hash], ["notes", "#doc=notes"]); // a reload stays with it
-      v.document.querySelector(".back").click();
+      v.window.artifactViewer.go(null);
       assert.equal(v.window.location.hash, "");
     });
     it("shows that document alone in a page around it, without the bar, and with a pass that is good for nothing else", async () => {
       for (const [what, options] of Object.entries({ framed: { address: "doc=plan", around: true }, "no bar": { address: "doc=plan&bar=0" }, limited: { address: `doc=plan&pass=${passWith({ doc: "plan" })}` } })) {
         const v = await view({ ...hello, folder: "Secret name" }, options);
-        assert.deepEqual([v.net.address, listed(v), button(v).hidden, v.net.toList], ["plan", false, true, undefined], what);
-        assert.equal(v.button("Move…") ?? v.document.querySelector(".back"), null, what);
+        assert.deepEqual([v.net.address, listed(v), button(v), v.net.toList], ["plan", false, null, undefined], what);
+        assert.equal(v.button("Move…"), undefined, what);
         assert.doesNotMatch(v.text(), /Secret name/, what);
       }
+    });
+    it("on a narrow screen the list comes first when no document is asked for, and lies over nothing else", async () => {
+      const side = (v) => v.document.getElementById("shell").dataset.side;
+      assert.equal(side(await view(hello, { address: "doc=plan", width: 390 })), "none");
+      const v = await view(hello, { list: true, width: 390 });
+      v.net.toList(items);
+      assert.equal(side(v), "open");
+      v.button("New").click(); // comes in the panel, which would be under the list
+      assert.deepEqual([side(v), v.panel().open], ["none", true]);
+      button(v).click();
+      v.document.querySelector("#list a").click();
+      assert.deepEqual([side(v), v.net.address], ["none", "plan"]);
     });
     it("one that can't be shown says why, and the list is there to go on from", async () => {
       const v = await view(hello, { address: "doc=gone" });
@@ -845,14 +911,14 @@ describe("the viewer", () => {
     });
     it("the list can be put away and brought back, and this browser remembers it", async () => {
       const v = await view(hello, { address: "doc=plan" });
-      const state = (v) => [v.document.body.classList.contains("folded"), button(v).getAttribute("aria-expanded") ?? button(v).ariaExpanded];
-      assert.deepEqual([button(v).hidden, state(v)], [false, [false, "true"]]);
+      const state = (v) => [v.document.getElementById("shell").folded, button(v).getAttribute("aria-expanded")];
+      assert.deepEqual(state(v), [false, "true"]);
       button(v).click();
-      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[true, "false"], "1"]);
+      assert.deepEqual([state(v), v.window.localStorage.getItem("ui-shell:artifacts")], [[true, "false"], "1"]);
       v.net.toList(items); // news doesn't bring it back
       assert.equal(state(v)[0], true);
       button(v).click();
-      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[false, "true"], ""]);
+      assert.deepEqual([state(v), v.window.localStorage.getItem("ui-shell:artifacts")], [[false, "true"], "0"]);
       assert.equal(state(await view(hello, { address: "doc=plan", folded: true }))[0], true);
       assert.equal(state(await view(hello, { list: true, folded: true }))[0], false); // with no document there is nothing else to look at
     });
@@ -887,7 +953,7 @@ describe("the viewer", () => {
       v.type("#newtitle", "計画");
       v.net.answers = [{ ok: false, code: "not_allowed", text: "your pass doesn't let you" }];
       v.submit("#newtitle");
-      await tick();
+      await tick(5);
       assert.match(v.net.made[0].name, /^html-[0-9a-f]{6}$/);
       assert.match(v.text(), /your pass doesn't let you/);
       assert.equal(v.net.address, undefined);
@@ -907,8 +973,7 @@ describe("the viewer", () => {
       v.fromHost({ artifacts: "agent", run, event: { type: "text", text: "Here it is." } });
       v.fromHost({ artifacts: "agent", run, end: true });
       assert.match(v.document.querySelector("#panel").textContent, /A packing list.*Here it is\./);
-      v.type("#panel textarea", "Add socks");
-      v.submit("#panel textarea");
+      v.write("Add socks");
       assert.deepEqual([v.told.at(-1).request.conversation, v.told.at(-1).request.document.address], [request.conversation, "packing"]);
     });
   });
@@ -917,8 +982,7 @@ describe("the viewer", () => {
     const talking = async (first = hello) => {
       const v = await view(first, { agent: "Helper" });
       v.button("Chat").click();
-      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
-      v.say = (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); return v.told.at(-1); };
+      v.say = (text) => { v.write(text); return v.told.at(-1); };
       v.event = (run, event) => v.fromHost({ artifacts: "agent", run, event });
       return v;
     };
@@ -927,7 +991,8 @@ describe("the viewer", () => {
       const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]"), { url: "http://localhost:8799/view#agent=Helper", runScripts: "outside-only" });
       open.push(dom);
       dom.window.artifactRecording = { list() {}, open: (_a, fn) => { fn(structuredClone(hello)); return { send() {}, close() {} }; }, fill() {} };
-      dom.window.eval(file("viewer.js"));
+      complete(dom.window);
+      dom.window.eval(files["viewer.js"]);
       dom.window.artifactViewer.go("plan");
       assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.textContent === "Chat"), false);
     });
@@ -967,12 +1032,12 @@ describe("the viewer", () => {
       same(v.told.at(-1), { artifacts: "agent-stop", run, origin: HOST });
       v.event(run, { type: "text", text: "Chapter 1" });
       assert.deepEqual(v.log().at(-1), ["note", "Stopped."]);
-      assert.equal(v.button("Send").hidden, false);
+      assert.equal(v.document.querySelector("ui-composer").busy, false);
     });
     it("a failure is said, and one can go on", async () => {
       const v = await talking();
       const { run } = v.say("x");
-      assert.equal(v.button("Send").hidden, true);
+      assert.equal(v.document.querySelector("ui-composer").busy, true);
       v.fromHost({ artifacts: "agent", run, end: true, error: "no credit" });
       assert.match(v.log().at(-1).join(), /^failed,.*no credit/);
       assert.ok(v.say("again").run !== run);
@@ -1010,7 +1075,8 @@ describe("the viewer", () => {
       v.button("Close").click();
       v.fromHost({ artifacts: "agent", run, event: { type: "question", text: "For whom?", options: ["Leo"] } });
       v.fromHost({ artifacts: "agent", run, end: true });
-      assert.match(v.document.querySelector("#toast").textContent, /Helper asks: For whom\?/);
+      await tick(5);
+      assert.match(v.toast(), /Helper asks: For whom\?/);
       v.button("New").click();
       v.button("Back to the chat").click();
       v.button("Leo").click();
@@ -1030,8 +1096,7 @@ describe("the viewer", () => {
   describe("the chat of the server", () => {
     const chatting = async (chat = { name: "Claude Code" }, first = hello) => {
       const v = await view(first, { chat });
-      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
-      v.say = async (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); await tick(5); };
+      v.say = async (text) => { v.write(text); await tick(5); };
       return v;
     };
     it("is there when the server has one, says who answers, and sends along what was said before", async () => {
@@ -1069,7 +1134,7 @@ describe("the viewer", () => {
       await v.say("About the plan");
       v.window.artifactViewer.go("other");
       await tick(5);
-      assert.equal(v.document.querySelector("#panel h3").textContent, "Chat");
+      assert.equal(v.panel().heading, "Chat");
       assert.equal(v.log().length, 1); // only who answers
       assert.notEqual(v.document.activeElement.tagName, "TEXTAREA");
       v.window.artifactViewer.go("plan");
@@ -1077,10 +1142,10 @@ describe("the viewer", () => {
       assert.deepEqual(v.log()[0], ["mine", "About the plan"]);
       narrow = true; // there it would lie on top of the document
       v.window.artifactViewer.go("other");
-      assert.equal(v.document.querySelector("#panel").hidden, true);
+      assert.equal(!v.panel().open, true);
       narrow = false;
       v.window.artifactViewer.go("plan");
-      assert.equal(v.document.querySelector("#panel").hidden, true); // it was closed
+      assert.equal(!v.panel().open, true); // it was closed
     });
     it("says what is wrong when the one that was asked for isn't there, and takes no words", async () => {
       const v = await chatting({ name: "Chat", problem: "ARTIFACTS_CHAT is codex. It needs the helper." });
@@ -1093,7 +1158,7 @@ describe("the viewer", () => {
       assert.equal((await view(hello, { chat: { name: "Claude Code" }, address: "doc=plan&chat=0" })).button("Chat"), undefined);
       const v = await view(hello, { chat: { name: "Claude Code" }, agent: "Helper" });
       v.button("Chat").click();
-      v.type("#panel textarea", "x"); v.submit("#panel textarea");
+      v.write("x");
       assert.deepEqual([v.net.requests.length, v.told.at(-1).request.text], [0, "x"]);
     });
     it("what it did for the reader can be undone by them in the history, and what it did for others can't", async () => {

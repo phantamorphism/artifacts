@@ -2,6 +2,7 @@
 // carries messages between them with their true sender and origin, and applies the parts of a content policy that decide
 // whether an embedded document works at all. It has no layout and draws nothing, so it can't replace a look in a real one.
 import { JSDOM, VirtualConsole } from "jsdom";
+import { complete } from "../page.mjs";
 
 export class Browser {
   /** Whether a page is still in the page around it, all the way up. */
@@ -47,6 +48,7 @@ export class Browser {
     window.matchMedia = () => Object.assign(new window.EventTarget(), { matches: false });
     window.TextDecoder ??= TextDecoder;
     window.Element.prototype.scrollIntoView ??= () => {};
+    complete(window);
     if (parent) Object.defineProperty(window, "parent", { value: { postMessage: (m, target) => deliver(parent.page, page, m, target) } });
     page.self = { postMessage: (m, target) => deliver(page, parent?.page, m, target), focus() {} }; // what the page around it holds
 

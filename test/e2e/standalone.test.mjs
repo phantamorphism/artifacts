@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { Artifacts, ArtifactsError } from "../../dist/client.js";
 import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
+import { buttonsOf, nameOf, tellIn } from "../page.mjs";
 import { turn } from "../model.mjs";
 import { start } from "./server.mjs";
 
@@ -118,7 +119,7 @@ describe("the client", () => {
     const frame = await until(() => browser.pages[1]?.window.document.querySelector("p") && browser.pages[1], "the document");
     assert.match(frame.window.document.body.textContent, /For guests/);
     assert.equal(frame.window.document.querySelector("[contenteditable]"), null);
-    assert.equal(view.window.document.getElementById("list").hidden, true); // there is nothing else for them
+    assert.equal(view.window.document.getElementById("list"), null); // there is nothing else for them
     assert.deepEqual([browser.blocked, browser.errors], [[], []]);
     browser.close();
   });
@@ -208,8 +209,8 @@ describe("the chat in the viewer", () => {
     const browser = new Browser();
     const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(who, { share: "manage" })}`);
     const viewer = () => page.window.document;
-    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name);
-    const tell = (selector, text) => { const field = viewer().querySelector(selector); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); };
+    const button = (name) => buttonsOf(viewer()).find((b) => nameOf(b) === name);
+    const tell = (selector, text) => tellIn(viewer().querySelector(selector), text);
     await until(() => viewer()?.querySelector("#list h1"), "the list");
     return { browser, page, viewer, button, tell, panel: () => viewer().querySelector("#panel").textContent, text: () => browser.pages.findLast((p) => p.url.pathname.startsWith("/frame/") && Browser.shown(p))?.window.document.body.textContent ?? "" };
   };

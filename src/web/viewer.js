@@ -1,5 +1,7 @@
 // The viewer: a list of documents, and one of them in a sandboxed frame with its people, history and drafts.
 // Everything it shows comes from documents or other users, so it only ever sets text, never markup.
+// Its parts are those of Palette. scripts/web.mjs puts the two in one file.
+import * as ui from "@phantamorphism/palette";
 
 {
 const $ = (id) => document.getElementById(id);
@@ -13,19 +15,20 @@ const h = (tag, props = {}, ...children) => {
 /** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
-const PAGE = "M6 4h9l4 4v12H6zM15 4v4h4";
-const FOLDER = "M3 6.5h6.5l2 2.5H21v10.5H3z";
-const icon = (type) => drawing(typeOf(type)?.icon ?? PAGE);
-const drawing = (d) => {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v); svg.classList.add("icon");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", d);
-  svg.append(path);
-  return svg;
+ui.defineIcons({ picture: "M4 5.5h16v13H4zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5h.01", ...Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])) });
+const icon = (type) => ui.icon(typeOf(type)?.icon ? `type-${type}` : "page");
+/** A button of Palette. kind: "main", "plain", "danger" or "only", or several. */
+const action = (text, kind = "", { icon: name, ...props } = {}) => {
+  const el = h("button", { type: "button", className: ["ui-button", ...kind.split(" ").filter(Boolean).map((k) => `ui-${k}`)].join(" "), ...props }, name && ui.icon(name), text);
+  if (props.label) el.title ||= props.label;
+  return el;
 };
-const COLORS = ["#d6336c", "#1c7ed6", "#e8590c", "#7048e8", "#0c8599", "#a16207", "#c2255c", "#2b8a3e"];
-const colorOf = (name) => COLORS[[...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
+/** A label, what it is for and a hint, tied together. */
+const field = (label, control, hint, ...more) => h("ui-field", {}, h("label", { textContent: label }), control, hint && h("small", { textContent: hint }), more);
+/** Puts these in it, in this order. What is there already isn't touched, so a menu stays open and the keyboard stays where it is. */
+const arrange = (el, ...wanted) => { const all = wanted.flat().filter(Boolean); if (all.length !== el.childNodes.length || all.some((c, i) => c !== el.childNodes[i])) el.replaceChildren(...all); };
+/** Somebody's color as a plain one: a frame has none of this page's tokens, and a type's viewer may draw on a canvas. */
+const inkOf = (name) => { const probe = h("i", { style: `color: ${ui.colorOf(name)}` }); document.body.append(probe); const { color } = getComputedStyle(probe); probe.remove(); return color; };
 const ago = (ts) => {
   const s = Math.max(0, (Date.now() - ts) / 1000);
   return s < 50 ? "just now" : s < 3000 ? `${Math.round(s / 60)} min ago` : s < 72000 ? `${Math.round(s / 3600)} h ago` : new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short" });
@@ -94,6 +97,13 @@ passes.first = passes.now;
  * or the pass is good for nothing else. Whoever opens a document's address themselves has the list too.
  */
 const alone = !!asked.get("doc") && (framed || asked.get("bar") === "0" || !!passes.read(passes.now).doc);
+
+/** The list, what is on show and the panel. It folds the list away, and remembers that. On a narrow screen the list and the panel come over the document. */
+const shell = $("shell");
+if (alone) $("list").remove();
+/** Stands at the start of the bar, whatever is on show. */
+const folds = action("", "plain only", { icon: "side", label: "Documents" });
+folds.setAttribute("data-ui-fold", ""); folds.setAttribute("aria-controls", "list");
 
 // ---- The connection. A recording can put its own in place of this one. ----
 const live = {
@@ -266,9 +276,9 @@ const lastOf = (docs) => (docs.length ? [docs.at(-1).updated, docs.at(-1).name] 
 /** The parts of the list that stay when what is in it is drawn again. Somebody may be typing in one of them. */
 let pane = null;
 function drawPane() {
-  const make = h("button", { textContent: "New", label: "New document", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } });
-  const search = h("input", { type: "search", label: "Search documents", placeholder: "Search", autocomplete: "off", oninput: () => { shelf.words = search.value.trim(); shelf.searchLater(200); } });
-  pane = { title: h("header", {}, h("h1", { textContent: "Artifacts" })), make, find: h("div", { className: "find" }, search), body: h("div", { className: "shelf" }), foot: h("footer") };
+  const make = action("New", "", { label: "New document", title: "", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } });
+  const search = h("input", { type: "search", className: "ui-input", label: "Search documents", placeholder: "Search", autocomplete: "off", oninput: () => { shelf.words = search.value.trim(); shelf.searchLater(200); } });
+  pane = { title: h("header", {}, h("h1", { className: "ui-title", textContent: "Artifacts" })), make, find: h("div", { className: "find" }, search), body: h("div", { className: "shelf" }), foot: h("footer", { className: "ui-soft ui-small" }) };
   $("list").replaceChildren(pane.title, pane.find, pane.body, pane.foot);
 }
 /** Loads the next page when its button comes into view, where the browser can tell. */
@@ -278,20 +288,21 @@ function drawList() {
   if (alone) return;
   if (!pane) drawPane();
   nearing?.disconnect();
-  const link = (address, ...inside) => h("a", { href: "#", className: open?.address === address ? "on" : "", data: { key: `d:${address}` }, onclick: (e) => { e.preventDefault(); go(address); } }, inside);
-  const row = (d, where) => h("li", { className: open?.name === d.name ? "here" : "" },
-    link(d.name, icon(d.type), h("span", {}, h("b", { textContent: d.title || d.name }), where && d.folder && h("small", { textContent: spaced(d.folder) }), h("small", { textContent: `${d.by}, ${ago(d.updated)}` }))),
-    d.drafts.map((draft) => h("div", { className: "draft" }, link(`${d.name}@${draft}`, h("span", { textContent: `Draft: ${draft}` })))));
+  const link = (address, ...inside) => h("a", { href: "#", className: "ui-item", ariaCurrent: String(open?.address === address), data: { key: `d:${address}` }, onclick: (e) => { e.preventDefault(); go(address); } }, inside);
+  const row = (d, where) => h("li", {},
+    link(d.name, icon(d.type), h("span", { className: "ui-item-text", title: d.title || d.name }, h("b", { textContent: d.title || d.name }), where && d.folder && h("small", { textContent: spaced(d.folder) }), h("small", { textContent: `${d.by}, ${ago(d.updated)}` }))),
+    d.drafts.map((draft) => h("div", { className: "draft" }, link(`${d.name}@${draft}`, h("span", { className: "ui-item-text", textContent: `Draft: ${draft}` })))));
   const rows = ({ docs }, where) => [...docs.values()].sort((a, b) => b.updated - a.updated).map((d) => row(d, where));
-  const next = (key, ask) => { const button = h("button", { textContent: "Show more", data: { key }, onclick: ask }); nearing?.observe(button); return h("li", { className: "more" }, button); };
+  const next = (key, ask) => { const button = action("Show more", "", { data: { key }, onclick: ask }); nearing?.observe(button); return h("li", { className: "more" }, button); };
   const tree = shelf.words ? null : shelf.tree();
   const folder = (path) => {
     const on = shelf.open.has(path), here = shelf.inside.get(path);
+    // What is open is kept in the shelf, so the browser doesn't open or close anything by itself.
     return h("li", { className: "folder" },
-      h("div", {},
-        h("button", { ariaExpanded: String(on), data: { key: `f:${path}` }, onclick: () => { shelf.toggle(path); drawList(); } }, drawing(FOLDER), h("b", { textContent: leafOf(path) }), h("small", { textContent: String(tree.get(path).total) })),
-        mayCreate && h("button", { className: "edit", label: `Move or rename ${spaced(path)}`, title: "Move or rename", textContent: "⋯", data: { key: `e:${path}` }, onclick: () => drawMoveFolder(path) })),
-      on && h("ul", {}, level(path), !here?.docs.size && here?.asked && h("li", { className: "hint", textContent: "Loading…" })));
+      mayCreate && action("", "plain only", { icon: "more", className: "ui-button ui-plain ui-only edit", label: `Move or rename ${spaced(path)}`, title: "Move or rename", data: { key: `e:${path}` }, onclick: () => drawMoveFolder(path) }),
+      h("details", { className: "ui-group", open: on },
+        h("summary", { className: "ui-item", data: { key: `f:${path}` }, onclick: (e) => { e.preventDefault(); shelf.toggle(path); drawList(); } }, ui.icon("folder"), h("b", { className: "ui-item-text", textContent: leafOf(path) }), h("small", { textContent: String(tree.get(path).total) })),
+        on && h("ul", { className: "ui-list" }, level(path), !here?.docs.size && here?.asked && h("li", { className: "ui-soft", textContent: "Loading…" }))));
   };
   const level = (path) => { const here = shelf.inside.get(path); return [...tree.get(path).folders.map(folder), ...(here ? rows(here) : []), here?.more && next(`m:${path}`, () => { shelf.ask(path, true); })]; };
 
@@ -299,7 +310,7 @@ function drawList() {
   const some = !shelf.ready ? "Connecting…" : words ? (!found ? "Searching…" : found.docs.size ? null : "Nothing matches.") : shelf.counts.size ? null : mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one.";
   // Whoever goes through the list with the keyboard stays where they are.
   const key = pane.body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  pane.body.replaceChildren(some ? h("p", { className: "hint", textContent: some }) : h("ul", {}, words ? [...rows(found, true), found.more && next("m", () => shelf.search(true))] : level("")));
+  pane.body.replaceChildren(some ? h("p", { className: "ui-soft", textContent: some }) : h("ul", { className: "ui-list" }, words ? [...rows(found, true), found.more && next("m", () => shelf.search(true))] : level("")));
   if (key) [...pane.body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
   if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.title.append(pane.make);
   pane.make.ariaPressed = String(panel === "new");
@@ -308,17 +319,6 @@ function drawList() {
   pane.foot.textContent = me && `You are ${me}`;
   $("list").hidden = false;
 }
-/** Whether the list is put away, to leave its room to the document. This browser remembers it. On a narrow screen the list and a document take turns instead. */
-let folded = false;
-function fold(on) {
-  folded = on;
-  document.body.classList.toggle("folded", on);
-  $("fold").hidden = false;
-  $("fold").ariaExpanded = String(!on);
-  $("fold").title = on ? "Show the documents" : "Hide the documents";
-}
-$("fold").append(drawing("M3.5 5h17v14h-17zM9.5 5v14"));
-$("fold").onclick = () => { fold(!folded); try { localStorage.setItem("folded", folded ? "1" : ""); } catch { /* then it is open again next time */ } };
 /** For news from the server, which can come a hundred at a time: at once, and then not again for a moment. */
 let drawn = 0, drawTimer = 0;
 function drawListSoon() {
@@ -332,7 +332,7 @@ function drawListSoon() {
 /** A field for a folder's path, which offers the ones there are. */
 function folderField(id, value) {
   const paths = [...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
-  return [h("input", { id, value, maxLength: 600, autocomplete: "off", placeholder: "Clients/Acme" }), h("datalist", { id: `${id}-all` }, paths.map((path) => h("option", { value: path })))];
+  return [h("input", { id, value, className: "ui-input", maxLength: 600, autocomplete: "off", placeholder: "Clients/Acme" }), h("datalist", { id: `${id}-all` }, paths.map((path) => h("option", { value: path })))];
 }
 /** The browser only offers the paths once the field knows the list, and that is an attribute. */
 const offer = (field) => { field.setAttribute("list", `${field.id}-all`); return field; };
@@ -340,15 +340,15 @@ const offer = (field) => { field.setAttribute("list", `${field.id}-all`); return
 function drawMoveFolder(from) {
   open?.leavePanel();
   panel = "folder";
-  const [field, all] = folderField("folderpath", from);
-  const button = h("button", { className: "main", textContent: "Move" });
-  const form = h("form", { onsubmit: async (e) => {
+  const [path, all] = folderField("folderpath", from);
+  const button = action("Move", "main", { type: "submit" });
+  const form = h("form", { className: "ui-stack", onsubmit: async (e) => {
     e.preventDefault();
     button.disabled = true;
     const sum = { moved: 0, stayed: 0, why: null };
     let failed = null;
     for (let after = ""; after !== null && !failed;) {
-      const part = await net.moveFolder(from, field.value, after).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
+      const part = await net.moveFolder(from, path.value, after).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
       if (!part.ok) { failed = part.text; break; }
       sum.moved += part.moved; sum.stayed += part.stayed; sum.why ??= part.why;
       after = part.next;
@@ -357,13 +357,13 @@ function drawMoveFolder(from) {
     if (failed) return toast(failed, true);
     const count = (n) => (n === 1 ? "1 document" : `${n} documents`);
     toast(`Moved ${count(sum.moved)}.${sum.stayed ? ` ${sum.stayed === 1 ? "1 stayed" : `${sum.stayed} stayed`}: ${sum.why}` : ""}`, sum.stayed > 0);
-    const to = field.value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+    const to = path.value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
     if (sum.moved) { shelf.open.delete(from); shelf.reveal(to); }
     if (panel === "folder") closePanel();
     drawList();
-  } }, h("label", { htmlFor: "folderpath", textContent: "Its whole path" }), offer(field), all, button);
+  } }, field("Its whole path", offer(path), null, all), h("div", {}, button));
   fillPanel(`Move or rename “${leafOf(from)}”`, h("p", { textContent: "Change the last part to rename it, or the parts before that to put it elsewhere. A folder that is there already takes in what is moved. Everybody finds it in the new place." }), form);
-  field.focus();
+  path.focus();
   drawList();
 }
 
@@ -371,12 +371,11 @@ function drawMoveFolder(from) {
 function go(address, again = false) {
   if (open?.address === address && !again) return;
   // The chat stays where it is, and goes on about the next document. Not where it would lie on top of that.
-  const chatting = panel === "agent" && !window.matchMedia?.("(max-width: 1100px)").matches;
+  const chatting = panel === "agent" && !window.matchMedia?.("(max-width: 1039px)").matches;
   open?.close();
   closePanel();
   open = address ? new OpenDocument(address) : null;
   if (open && chatting) open.chat(false);
-  document.body.classList.toggle("reading", !!open);
   // So that a reload, or a copy of the address, has the document that is on show.
   if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
   if (!open) { drawHome(); document.title = "Artifacts"; }
@@ -384,7 +383,7 @@ function go(address, again = false) {
 }
 
 let home = false; // whether the stage has nothing more to say than that there is a list
-const say = (title, text) => { home = false; $("stage").replaceChildren(h("div", { className: "home" }, h("h2", { textContent: title }), text && h("p", { textContent: text }))); };
+const say = (title, text) => { home = false; arrange($("stage"), !alone && h("header", { className: "ui-bar bar empty" }, folds), h("div", { className: "ui-empty" }, h("h2", { className: "ui-head", textContent: title }), text && h("p", { textContent: text }))); };
 function drawHome() { say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); home = true; }
 
 // ---- A new one ----
@@ -402,25 +401,25 @@ async function create(type, title, folder) {
 function drawNew() {
   open?.leavePanel();
   panel = "new";
-  const title = h("input", { id: "newtitle", required: true, maxLength: 200, autocomplete: "off" });
-  const picks = TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "newtype", value: t.name, checked: i === 0 }), h("span", {}, h("b", { textContent: t.label }), h("span", { textContent: t.about }))));
+  const title = h("input", { id: "newtitle", className: "ui-input", required: true, maxLength: 200, autocomplete: "off" });
+  const picks = TYPES.map((t, i) => h("label", { className: "ui-check" }, h("input", { type: "radio", name: "newtype", value: t.name, checked: i === 0 }), h("span", {}, h("b", { textContent: t.label }), h("small", { textContent: t.about }))));
   const [folder, all] = folderField("newfolder", shelf.at);
-  const button = h("button", { className: "main", textContent: "Make an empty one" });
-  const form = h("form", { onsubmit: async (e) => {
+  const button = action("Make an empty one", chat && !chat.problem ? "" : "main", { type: "submit" });
+  const form = h("form", { className: "ui-stack", onsubmit: async (e) => {
     e.preventDefault();
     button.disabled = true;
     const made = await create(form.querySelector("[name=newtype]:checked").value, title.value.trim(), folder.value.trim());
     button.disabled = false;
     if (made.ok) go(made.document.name); else toast(made.text, true);
-  } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("label", { htmlFor: "newfolder", textContent: "Folder" }), offer(folder), all, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
+  } }, field("Title", title), field("Folder", offer(folder), null, all), h("fieldset", { className: "ui-group-of" }, h("legend", { textContent: "Type" }), picks), h("div", {}, button));
   if (!chat || chat.problem) fillPanel("New document", form);
   else {
-    const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
-    const ask = h("form", { onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
-      h("label", { htmlFor: "newwords", textContent: "Say what to make" }), words, h("button", { className: "main", textContent: "Make it" }));
+    const words = h("textarea", { id: "newwords", className: "ui-input", rows: 3, required: true, placeholder: "A plan for the launch in May" });
+    const ask = h("form", { className: "ui-stack", onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
+      field("Say what to make", words), h("div", {}, action("Make it", "main", { type: "submit" })));
     // A conversation that hasn't come to a document yet has no other place to be found again.
-    const back = Talk.fresh && h("button", { type: "button", textContent: "Back to the chat", onclick: () => Talk.fresh.open() });
-    fillPanel("New document", back, ask, h("h4", { textContent: "Or start with an empty one" }), form);
+    const back = Talk.fresh && h("div", {}, action("Back to the chat", "", { icon: "chat", onclick: () => Talk.fresh.open() }));
+    fillPanel("New document", back, ask, h("h3", { className: "ui-title", textContent: "Or start with an empty one" }), form);
   }
   $("panel").querySelector("textarea, input").focus();
   drawList();
@@ -434,8 +433,9 @@ class OpenDocument {
     this.address = address;
     [this.name, this.draft = "main"] = address.split("@");
     this.info = null; this.present = []; this.at = null; this.old = null; this.comparing = false; this.both = null; this.effect = null; this.asked = new Map(); this.loads = 0;
-    this.bar = h("header", { className: "bar" });
-    this.notice = h("div", { className: "notice", hidden: true });
+    this.bar = h("header", { className: "ui-bar bar" });
+    this.parts = {};
+    this.notice = h("div", { className: "ui-notice notice", hidden: true });
     this.holder = h("div", { className: "holder" });
     $("stage").replaceChildren(this.bar, this.notice, this.holder);
     this.drawBar();
@@ -445,14 +445,13 @@ class OpenDocument {
   }
   /** The panel is about to show something that isn't about this document. */
   leavePanel() { panel = null; this.drawBar(); }
-  close() { removeEventListener("message", this.listen); this.socket.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
+  close() { removeEventListener("message", this.listen); this.socket.close(); document.querySelector("dialog.leaving")?.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
   /** Nothing more will come: it was deleted, or access has ended. What was shown goes too. */
   end(why) {
     if (open !== this) return;
     this.close();
     open = null;
     closePanel();
-    document.body.classList.remove("reading");
     say(why || "This document can't be shown.");
     if (this.draft !== "main" && !alone) go(this.name);
     embedder.tell({ artifacts: "closed", reason: why });
@@ -490,7 +489,7 @@ class OpenDocument {
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
-      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, colorOf(m.entry.who)); }
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, inkOf(m.entry.who)); }
       this.drawBar(); this.drawPanel();
     } else if (m.t === "compared") {
       if (!this.info || !this.comparing || this.at !== null) return;
@@ -502,7 +501,7 @@ class OpenDocument {
         this.both = { before, data };
       }
       this.effect = m;
-      this.refresh(m.entry?.ids, m.entry?.who, m.entry && colorOf(m.entry.who));
+      this.refresh(m.entry?.ids, m.entry?.who, m.entry && inkOf(m.entry.who));
       this.drawBar();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
@@ -555,7 +554,7 @@ class OpenDocument {
     frame.setAttribute("sandbox", this.scripted ? SANDBOX.scripts : SANDBOX.plain);
     frame.setAttribute("referrerpolicy", "no-referrer");
     // A document has no business going anywhere. The policy blocks other sites, this catches the rest.
-    frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { className: "hint", textContent: "This document tried to open another page in its place, so it was closed." })); this.frame = null; } });
+    frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { className: "ui-soft", textContent: "This document tried to open another page in its place, so it was closed." })); this.frame = null; } });
     this.frame = frame;
     if (net.fill) net.fill(frame, this.info.type); else frame.src = net.frame(this.info.type);
     this.holder.replaceChildren(frame);
@@ -650,30 +649,51 @@ class OpenDocument {
     const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
     const chip = (p) => {
       const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
-      const el = h("span", { className: `chip ${p.kind}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("i"), h("b", { textContent: p.name }), h("small", { textContent: doing }));
-      el.style.setProperty("--who", colorOf(p.name));
+      const el = h("span", { className: `ui-chip ui-${p.kind === "person" ? "person" : "agent"}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("b", { textContent: p.name }), h("small", { textContent: doing }));
+      el.style.setProperty("--who", ui.colorOf(p.name));
       return el;
     };
-    const pick = drafts.length ? h("select", { label: "Version", onchange: () => go(pick.value === "main" ? this.name : `${this.name}@${pick.value}`) },
-      h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
-    if (pick) pick.value = this.draft;
-    const edits = atLeast(i?.role, "edit");
-    const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (file.files[0]) this.addPicture(file.files[0]); } });
-    this.bar.replaceChildren(...[
-      !alone && h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) }),
-      h("div", { className: "title" }, !alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
-      h("div", { className: "people" }, people.map(chip)),
-      h("div", { className: "tools" }, pick,
-        i && chat && h("button", { className: "main", textContent: "Chat", ariaPressed: String(this.talking), onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); } }),
-        typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
-        this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
-        this.canEdit && h("button", { textContent: "Undo", title: "Take back your own last change", onclick: () => this.undo() }),
-        this.canCompare && h("button", { textContent: "What changed", ariaPressed: this.comparing, onclick: () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); } }),
-        i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
-        i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
-        i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
-        i && !isDraft && !alone && edits && h("button", { textContent: "Move…", ariaPressed: panel === "place", onclick: () => togglePanel("place") }),
-        i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && h("button", { textContent: "Delete…", ariaPressed: panel === "delete", onclick: () => togglePanel("delete") }))].filter(Boolean));
+    const edits = atLeast(i?.role, "edit"), { parts } = this;
+    const tool = (text, icon, onclick, { kind, pressed } = {}) => {
+      const el = parts[text] ??= action(text, kind, { icon, onclick });
+      if (pressed !== undefined) el.ariaPressed = String(pressed);
+      return el;
+    };
+    // The keyboard goes to the menu's button first, so that it comes back there and not to an item that is gone from sight.
+    const item = (text, icon, onclick, className = "") => parts[text] ??= h("button", { type: "button", className, onclick: () => { parts.more.focus(); onclick(); } }, ui.icon(icon), text);
+    // The versions to pick from. Drawn again only when there are others, because somebody may have it open.
+    const versions = drafts.map((d) => d.name).join(" ");
+    if (parts.versions !== versions) {
+      parts.versions = versions;
+      parts.pick = drafts.length ? h("select", { className: "ui-input", label: "Version", onchange: () => go(parts.pick.value === "main" ? this.name : `${this.name}@${parts.pick.value}`) },
+        h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
+      if (parts.pick) parts.pick.value = this.draft;
+    }
+    if (!parts.title) {
+      parts.title = h("div", { className: "title" }); parts.people = h("div", { className: "people" }); parts.tools = h("div", { className: "tools" });
+      parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: ({ target }) => { if (target.files[0]) this.addPicture(target.files[0]); target.value = ""; } });
+      parts.more = action("", "only", { icon: "more", label: "More" });
+      parts.menu = h("ui-menu", { align: "end" });
+      parts.menu.button = parts.more;
+    }
+    parts.title.replaceChildren(...[!alone && i?.folder && h("small", { className: "ui-soft ui-small", textContent: spaced(i.folder) }), h("h2", { className: "ui-title", textContent: i ? i.title || this.name : this.name })].filter(Boolean));
+    parts.people.replaceChildren(...people.map(chip));
+    arrange(parts.tools, parts.pick,
+      i && chat && tool("Chat", "chat", () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); }, { kind: "main", pressed: this.talking }),
+      typeOf(i?.type)?.presents && tool("Present", "play", () => this.presentation(true)),
+      this.canCompare && tool("What changed", null, () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); }, { pressed: this.comparing }),
+      this.canEdit && tool("Undo", "undo", () => this.undo()),
+      i && tool("History", "history", () => togglePanel("history"), { pressed: panel === "history" }),
+      i && isDraft && !i.merged && edits && tool("Merge…", null, () => togglePanel("merge"), { kind: "main", pressed: panel === "merge" }));
+    // What is done now and then doesn't stand in the bar.
+    const deletes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits));
+    const rest = [this.canEdit && typeOf(i.type)?.pictures && item("Add picture", "picture", () => parts.file.click()),
+      i && !isDraft && edits && item("New draft", "edit", () => togglePanel("draft")),
+      i && !isDraft && !alone && edits && item("Move…", "folder", () => togglePanel("place"))].filter(Boolean);
+    arrange(parts.menu, rest, deletes && [rest.length > 0 && (parts.line ??= h("hr")), item("Delete…", "trash", () => this.delete(), "ui-danger")]);
+    parts.more.hidden = !parts.menu.childElementCount;
+    if (parts["Undo"]) parts["Undo"].title = "Take back your own last change";
+    arrange(this.bar, !alone && folds, parts.title, parts.people, parts.tools, parts.more, parts.menu, parts.file);
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
@@ -682,13 +702,14 @@ class OpenDocument {
     else if (this.effect) say.push(...this.sayEffect());
     else if (isDraft && i) say.push(i.merged ? "This draft has been merged. It can't be changed any more." : "This is a draft. Nothing here is in the main document until you merge it.");
     this.notice.hidden = !say.length;
+    this.notice.classList.toggle("ui-is-wait", this.up === false);
     const back = async () => {
       const { at } = this;
       this.show(null);
       const done = await this.ask({ t: "restore", at });
       toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok);
     };
-    this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [mine && h("button", { textContent: "Undo this change", onclick: async () => { const { at } = this; this.show(null); await this.undo(at); } }), h("button", { textContent: "Restore this version", onclick: back })].filter(Boolean) : [])]));
+    this.notice.replaceChildren(ui.icon(this.up === false ? "refresh" : "info"), h("span", { className: "ui-grow", textContent: say.join(" ") }), ...(this.at === null ? [] : [action("Back to now", "", { onclick: () => this.show(null) }), ...(edits && !i.merged ? [mine && action("Undo this change", "", { onclick: async () => { const { at } = this; this.show(null); await this.undo(at); } }), action("Restore this version", "", { onclick: back })].filter(Boolean) : [])]));
   }
 
   /** What the comparison with main can't show by itself. */
@@ -713,7 +734,6 @@ class OpenDocument {
     if (!panel || !this.info) return;
     if (panel === "history") this.drawHistory();
     else if (panel === "draft") this.drawNewDraft();
-    else if (panel === "delete") this.drawDelete();
     else if (panel === "place") this.drawPlace();
     else if (panel === "merge" && this.info.merged) closePanel();
   }
@@ -721,55 +741,55 @@ class OpenDocument {
   drawHistory() {
     const last = this.info.history.at(-1)?.seq;
     const rows = [...this.info.history].reverse().map((e) => {
-      const dot = h("i"); dot.style.setProperty("--who", colorOf(e.who));
       const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}"${e.what && `: ${e.what}`}` : e.undone !== undefined ? `Took back an earlier change: ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
       const current = this.at === null ? e.seq === last : e.seq === this.at;
-      return h("li", {}, h("button", { ariaCurrent: String(current), onclick: () => this.show(e.seq === last ? null : e.seq) }, dot,
-        h("span", {}, h("b", { textContent: e.for ? `${e.who} for ${e.for}` : e.who }), h("span", { textContent: what }), h("small", { textContent: when(e.ts) }))));
+      return h("li", {}, h("button", { type: "button", className: "ui-item", ariaCurrent: String(current), onclick: () => this.show(e.seq === last ? null : e.seq) }, h("ui-avatar", { name: e.who, kind: e.kind === "agent" ? "agent" : "person" }),
+        h("span", { className: "ui-item-text" }, h("b", { textContent: e.for ? `${e.who} for ${e.for}` : e.who }), h("span", { textContent: what }), h("small", { textContent: when(e.ts) }))));
     });
-    fillPanel("History", h("p", { className: "hint", textContent: "Pick a change to see the document as it was right after it." }), h("ol", { className: "history" }, rows),
-      this.info.more && h("button", { textContent: "Show earlier changes", onclick: () => this.socket.send({ t: "history", at: this.info.history[0].seq, command: newId() }) }));
+    fillPanel("History", h("p", { className: "ui-soft", textContent: "Pick a change to see the document as it was right after it." }), h("ol", { className: "ui-list history" }, rows),
+      this.info.more && h("div", {}, action("Show earlier changes", "", { onclick: () => this.socket.send({ t: "history", at: this.info.history[0].seq, command: newId() }) })));
   }
 
-  drawDelete() {
-    const what = this.draft === "main" ? "this document" : "this draft";
-    fillPanel(`Delete ${what}`, h("p", { textContent: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.` }),
-      h("button", { className: "main", textContent: `Delete ${what}`, onclick: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) toast(done.text, true); } }));
+  /** Asks first. If somebody else deletes it meanwhile, the question goes too, see close(). */
+  delete() {
+    const main = this.draft === "main";
+    return ui.ask({ title: main ? `Delete “${this.info.title || this.name}”?` : `Delete the draft “${this.draft}”?`, text: `It disappears for everybody. For 30 days, ${main ? "somebody who manages it" : "you"} can ask an agent to bring it back.`, yes: "Delete", danger: true, className: "leaving",
+      run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } });
   }
 
   drawPlace() {
     if ($("place")) return; // somebody is typing in it
-    const [field, all] = folderField("place", this.info.folder ?? "");
-    const form = h("form", { onsubmit: async (e) => {
+    const [path, all] = folderField("place", this.info.folder ?? "");
+    const form = h("form", { className: "ui-stack", onsubmit: async (e) => {
       e.preventDefault();
-      const done = await net.place(this.name, field.value).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
+      const done = await net.place(this.name, path.value).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
       if (!done.ok) return toast(done.text, true);
       if (open === this && panel === "place") { closePanel(); this.drawBar(); }
-    } }, h("label", { htmlFor: "place", textContent: "Folder" }), offer(field), all, h("button", { className: "main", textContent: "Move" }));
+    } }, field("Folder", offer(path), null, all), h("div", {}, action("Move", "main", { type: "submit" })));
     fillPanel("Move to a folder", h("p", { textContent: "Write its path, with / between a folder and one inside it. A folder that isn't there yet is made. Leave it empty for the top level. Everybody finds the document there, and links to it go on working." }), form);
-    field.focus();
+    path.focus();
   }
 
   drawNewDraft() {
     if ($("draftname")) return;
-    const name = h("input", { id: "draftname", placeholder: "shorter-intro", pattern: "[a-z0-9][a-z0-9-]*", required: true, maxLength: 40 });
-    const form = h("form", { onsubmit: async (e) => {
+    const name = h("input", { id: "draftname", className: "ui-input", autocomplete: "off", placeholder: "shorter-intro", pattern: "[a-z0-9][a-z0-9-]*", required: true, maxLength: 40 });
+    const form = h("form", { className: "ui-stack", onsubmit: async (e) => {
       e.preventDefault();
       const done = await this.ask({ t: "fork", draft: name.value });
       if (done.ok) go(`${this.name}@${name.value}`); else toast(done.text, true);
-    } }, h("label", { htmlFor: "draftname", textContent: "Name, in lower case with hyphens" }), name, h("button", { className: "main", textContent: "Make the draft" }));
+    } }, field("Name", name, "In lower case, with hyphens."), h("div", {}, action("Make the draft", "main", { type: "submit" })));
     fillPanel("New draft", h("p", { textContent: "A draft is a copy to work on without touching this document. Agents reach it under its own name. Merge it when it is ready, or leave it." }), form);
     name.focus();
   }
 
   async drawMerge(answers = {}) {
-    fillPanel("Merge into the main document", h("p", { className: "hint", textContent: "Comparing…" }));
+    fillPanel("Merge into the main document", h("p", { className: "ui-working", textContent: "Comparing" }));
     const done = await this.ask({ t: "merge", commit: false });
     if (panel !== "merge") return;
     if (!done.merge) return fillPanel("Merge into the main document", h("p", { textContent: done.text }));
     const { changes, blended, conflicts, problem, recheck } = done.merge;
     const parts = [["edited", changes.set], ["added", changes.insert], ["moved", changes.move], ["deleted", changes.delete]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`);
-    const button = h("button", { className: "main", textContent: "Merge", onclick: async () => {
+    const button = action("Merge", "main", { onclick: async () => {
       button.disabled = true;
       const merged = await this.ask({ t: "merge", commit: true, answers });
       if (merged.ok) { toast("Merged."); go(this.name); } else { toast("Something changed in the meantime. Look again.", true); this.drawMerge(); }
@@ -779,18 +799,18 @@ class OpenDocument {
     const choice = (c, side, label) => {
       const id = `${side}-${c.key}`;
       const input = h("input", { type: "radio", name: c.key, id, checked: answers[c.key] === side, onchange: () => { answers[c.key] = side; ready(); } });
-      return h("label", { htmlFor: id }, input, h("span", {}, h("b", { textContent: label }), h("span", { textContent: c[side] === null ? "Deleted" : plain(c[side]) })));
+      return h("label", { className: "ui-check", htmlFor: id }, input, h("span", {}, h("b", { textContent: label }), h("span", { textContent: c[side] === null ? "Deleted" : plain(c[side]) })));
     };
     ready();
     fillPanel("Merge into the main document",
       h("p", { textContent: parts.length ? `Fits without a problem: ${parts.join(", ")}.` : conflicts.length ? "Nothing merges by itself." : "The draft changes nothing." }),
-      blended.length > 0 && h("section", {}, h("h4", { textContent: "Both changed, in different words. Read these:" }), blended.map((b) => h("blockquote", { textContent: plain(b.text) }))),
-      conflicts.length > 0 && h("section", {}, h("h4", { textContent: conflicts.length === 1 ? "One thing to decide" : `${conflicts.length} things to decide` }),
-        conflicts.map((c) => h("fieldset", {}, h("legend", { textContent: c.property === "place" ? "Moved to two places" : c.property === "deleted" ? "Deleted on one side, changed on the other" : c.property === "#text" ? "Both rewrote this" : `Both changed "${c.property}"${/^[A-Z]+\d+$/.test(c.node) ? ` of ${c.node}` : ""}` }),
-          c.base !== null && h("p", { className: "hint", textContent: `Before: ${plain(c.base)}` }), choice(c, "main", "Keep main"), choice(c, "draft", "Take the draft")))),
+      blended.length > 0 && h("section", { className: "ui-stack" }, h("h3", { className: "ui-title", textContent: "Both changed, in different words. Read these:" }), blended.map((b) => h("blockquote", { className: "quote", textContent: plain(b.text) }))),
+      conflicts.length > 0 && h("section", { className: "ui-stack" }, h("h3", { className: "ui-title", textContent: conflicts.length === 1 ? "One thing to decide" : `${conflicts.length} things to decide` }),
+        conflicts.map((c) => h("fieldset", { className: "ui-group-of" }, h("legend", { textContent: c.property === "place" ? "Moved to two places" : c.property === "deleted" ? "Deleted on one side, changed on the other" : c.property === "#text" ? "Both rewrote this" : `Both changed "${c.property}"${/^[A-Z]+\d+$/.test(c.node) ? ` of ${c.node}` : ""}` }),
+          c.base !== null && h("p", { className: "ui-soft", textContent: `Before: ${plain(c.base)}` }), choice(c, "main", "Keep main"), choice(c, "draft", "Take the draft")))),
       recheck.map((r) => h("p", { textContent: r })),
-      problem && h("p", { className: "bad", textContent: `It can't be merged as it is: ${problem}` }),
-      button);
+      problem && h("p", { className: "ui-bad", textContent: `It can't be merged as it is: ${problem}` }),
+      h("div", {}, button));
   }
 }
 
@@ -842,31 +862,36 @@ class Talk {
     /** What was said, for a server that keeps nothing. */
     this.before = [];
     this.answer = "";
-    this.log = h("div", { className: "talk" });
-    this.log.setAttribute("role", "log");
-    this.about = h("div", { className: "about", hidden: true });
-    this.words = h("textarea", { rows: 3, required: true, label: `Message to ${chat.name}`, placeholder: "What should change?",
-      onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(this.words.value); } } });
-    this.go = h("button", { className: "main", textContent: "Send" });
-    this.halt = h("button", { type: "button", textContent: "Stop", hidden: true, onclick: () => this.stop() });
-    this.form = h("form", { className: "write", onsubmit: (e) => { e.preventDefault(); this.send(this.words.value); } }, this.about, this.words, h("div", {}, this.go, this.halt));
+    this.log = h("ui-log", { className: "talk" });
+    this.log.label = "Chat";
+    this.about = h("div", { className: "about", slot: "about", hidden: true });
+    this.words = h("textarea", { label: `Message to ${chat.name}`, placeholder: "What should change?" });
+    // Enter, Shift and Enter, Send and Stop are the composer's.
+    this.write = h("ui-composer", { slot: "footer" }, this.about, this.words);
+    this.write.addEventListener("ui-send", (e) => this.send(e.detail.text));
+    this.write.addEventListener("ui-stop", () => this.stop());
   }
   /** The document this is about, when it is the one on show. */
   get here() { return open?.talk === this && open.info ? open : null; }
   open(focus = true) {
     panel = "agent";
     const { name, problem, own } = chat;
-    if (!this.log.childElementCount) this.log.append(this.hint = problem ? h("p", { className: "failed", textContent: problem })
-      : h("p", { className: "note", textContent: own ? `${name} answers here. What you ask for is changed in the document right away, and Undo takes it back.` : `${name} answers here.` }));
-    fillPanel("Chat", this.log, !problem && this.form);
+    if (!this.log.childElementCount) this.log.append(this.hint = problem ? h("p", { className: "ui-bad", textContent: problem })
+      : h("p", { className: "ui-soft", textContent: own ? `${name} answers here. What you ask for is changed in the document right away, and Undo takes it back.` : `${name} answers here.` }));
+    if (!focus) $("panel").open = true; // without the keyboard, which show() would take along
+    fillPanel("Chat", this.log, !problem && this.write);
+    $("panel").flush = true; // the log scrolls by itself, and follows its end until somebody goes up to read
     drawList();
     this.drawAbout();
-    this.down();
     if (focus) this.words.focus();
   }
   get showing() { return panel === "agent" && this.log.isConnected; }
-  down() { if (this.showing) $("panel").scrollTop = $("panel").scrollHeight; }
-  line(kind, text) { const el = h("p", { className: kind, textContent: text }); this.log.append(el); this.down(); return el; }
+  /** Adds something that was said or done, and returns the paragraph with its words. */
+  line(kind, text) {
+    const words = h("p", { className: { doing: "ui-working", note: "ui-soft", failed: "ui-bad" }[kind] ?? "", textContent: text });
+    this.log.append(["mine", "theirs"].includes(kind) ? h("article", { className: `ui-message${kind === "mine" ? " ui-mine" : ""}` }, words) : words);
+    return words;
+  }
 
   /** People see what goes along with their words, and can leave it out. */
   drawAbout() {
@@ -874,8 +899,8 @@ class Talk {
     this.about.hidden = !selection;
     if (!selection) return this.about.replaceChildren();
     const { ids, text } = selection;
-    this.about.replaceChildren(h("span", { textContent: text ? `About “${text.length > 80 ? `${text.slice(0, 80)}…` : text}”` : `About ${ids.length === 1 ? `the part you are in (${ids[0]})` : `${ids.length} parts`}` }),
-      h("button", { type: "button", textContent: "Leave out", onclick: () => { this.here.selection = null; this.drawAbout(); } }));
+    this.about.replaceChildren(h("span", { className: "ui-grow", textContent: text ? `About “${text.length > 80 ? `${text.slice(0, 80)}…` : text}”` : `About ${ids.length === 1 ? `the part you are in (${ids[0]})` : `${ids.length} parts`}` }),
+      action("Leave out", "plain", { onclick: () => { this.here.selection = null; this.drawAbout(); } }));
   }
 
   send(words) {
@@ -885,7 +910,7 @@ class Talk {
     this.options?.remove();
     this.hint?.remove(); this.hint = null;
     this.line("mine", text);
-    this.words.value = "";
+    this.log.toEnd();
     this.run = newId();
     this.said = null; this.quiet = true;
     Talk.runs.set(this.run, this);
@@ -897,7 +922,8 @@ class Talk {
       document: info ? { address: here.address, type: info.type, title: info.title, version: here.at ?? info.seq } : null,
       selection: here?.selection ?? null }, before);
   }
-  busy(on) { this.go.hidden = on; this.halt.hidden = !on; this.log.setAttribute("aria-busy", String(on)); }
+  /** While an answer comes in word by word, a screen reader waits for all of it. */
+  busy(on) { this.write.busy = on; if (!on) this.log.querySelectorAll("[aria-busy]").forEach((el) => el.removeAttribute("aria-busy")); }
   stop() {
     const { run } = this;
     if (!run) return;
@@ -923,10 +949,10 @@ class Talk {
         text = text.trimStart(); // a paragraph of its own already keeps its distance
         if (!text) return;
         this.said = this.line("theirs", "");
+        this.said.parentNode.setAttribute("aria-busy", "true");
       }
       this.said.append(text);
       if (this.doing) this.log.append(this.doing);
-      this.down();
     } else if (type === "activity" && typeof text === "string") {
       this.doing?.remove();
       this.doing = this.line("doing", text.slice(0, 200));
@@ -937,8 +963,8 @@ class Talk {
       this.answer += `\n\n${text}`;
       this.line("theirs", text);
       const picks = (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o).slice(0, 6);
-      if (picks.length) this.log.append(this.options = h("div", { className: "options" }, picks.map((o) => h("button", { type: "button", textContent: o, onclick: () => this.send(o) }))));
-      if (this.showing) this.down(); else toast(`${chat.name} asks: ${text.slice(0, 200)}`);
+      if (picks.length) this.log.append(this.options = h("div", { className: "ui-row" }, picks.map((o) => action(o, "", { onclick: () => this.send(o) }))));
+      if (!this.showing) toast(`${chat.name} asks: ${text.slice(0, 200)}`);
     } else if (type === "open" && typeof address === "string" && /^[a-z0-9-]+(@[a-z0-9-]+)?$/.test(address)) {
       const { showing } = this;
       if (Talk.fresh === this) Talk.fresh = null;
@@ -958,28 +984,28 @@ function togglePanel(name) {
   if (name === "merge") open.drawMerge(); else open.drawPanel();
   open.drawBar();
 }
+/** What is in it can come again while it is open. Then it stays where it was scrolled to, and the keyboard is left alone. */
 function fillPanel(title, ...content) {
-  const scroll = $("panel").scrollTop;
-  $("panel").hidden = false;
+  const box = $("panel");
   document.body.classList.add("paneled");
-  $("panel").replaceChildren(h("header", {}, h("h3", { textContent: title }), h("button", { textContent: "Close", onclick: () => { closePanel(); open?.drawBar(); } })), ...content.flat().filter(Boolean));
-  $("panel").scrollTop = scroll;
+  Object.assign(box, { heading: title, flush: false });
+  const all = content.flat().filter(Boolean);
+  // Whatever is in the chat's panel takes all the room there is, and the rest stands in one column.
+  if (all[0]?.localName === "ui-log") box.replaceChildren(...all); else box.replaceChildren(h("div", { className: "ui-stack" }, all));
+  // On a narrow screen the list lies over everything, also over this.
+  if (shell.narrow && shell.dataset.side === "open") shell.toggle();
+  if (!box.open) box.show();
 }
-function closePanel() { const was = panel; panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new" || was === "folder") drawList(); }
+/** The keyboard goes back to where it was before the panel opened. */
+function closePanel() { const was = panel; panel = null; $("panel").close(); $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new" || was === "folder") drawList(); }
+$("panel").addEventListener("ui-close", () => { if (panel) { closePanel(); open?.drawBar(); } }); // its own button, or Escape
 
-let toastTimer = 0;
-function toast(text, bad = false) {
-  $("toast").textContent = text;
-  $("toast").className = bad ? "show bad" : "show";
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").className = ""; }, 6000);
-}
+const toast = (text, bad = false) => { ui.toast(text, { tone: bad ? "bad" : undefined }); };
 
 setInterval(() => { drawList(); open?.drawBar(); }, 20_000);
 if (alone) go(asked.get("doc"));
 else {
-  document.body.classList.add("listed");
-  try { fold(!!asked.get("doc") && !!localStorage.getItem("folded")); } catch { fold(false); } // with no document there is only the list to look at
+  if (!asked.get("doc")) shell.folded = false; // then there is only the list to look at
   if (asked.get("doc")) go(asked.get("doc")); else drawHome();
   shelf.line = net.list((m) => {
     if (m.t === "list") { me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (home && !open) drawHome(); } }
@@ -987,6 +1013,7 @@ else {
     if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();
   }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map(), words: "", found: null }); drawList(); if (!open) say(why); });
   drawList();
+  if (!open && shell.narrow) shell.toggle();
 }
 window.artifactViewer = { go, get open() { return open; } };
 }

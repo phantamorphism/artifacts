@@ -498,6 +498,6 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/standalone.ts` | The server of `npm start`. Not in the package |
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
-| `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
+| `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact`. The parts and the look of the viewer are those of [Palette](https://github.com/phantamorphism/palette), which is built into it |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.

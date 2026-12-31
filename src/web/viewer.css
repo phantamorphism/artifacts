@@ -1,87 +1,39 @@
-:root { color-scheme: light dark;
-  --bg: light-dark(#fff, #14181b); --side: light-dark(#eef1f8, #0f1316); --ink: light-dark(#141a2e, #eef2f4); --soft: light-dark(#566079, #9fabb3);
-  --line: light-dark(#d7dce8, #2c353b); --accent: light-dark(#1b2a6b, #a9bcff); --on-accent: light-dark(#fff, #10183c); --pick: light-dark(#fff, #222a30); --bad: light-dark(#a3231a, #ff9a8f); }
-* { box-sizing: border-box; min-width: 0; }
-body { margin: 0; height: 100dvh; display: flex; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-[hidden] { display: none !important; }
-button, input, select { font: inherit; color: inherit; }
-button, select { min-height: 36px; padding: 0 13px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); cursor: pointer; font-weight: 550; white-space: nowrap; }
-button:hover, select:hover { border-color: var(--soft); }
-button[aria-pressed=true] { background: var(--side); border-color: var(--soft); }
-button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-button:disabled { opacity: .45; cursor: default; }
-:focus-visible { outline: 2px solid #2f7de1; outline-offset: 2px; }
-small { font-size: 13px; color: var(--soft); font-weight: 400; }
-.hint { color: var(--soft); } .bad { color: var(--bad); }
+/* What this viewer adds to Palette (github.com/phantamorphism/palette), which comes before this file and has the colors,
+   sizes and looks of everything whose class starts with ui-. See scripts/web.mjs. No color or size of its own where a token says the same. */
+html, body { height: 100% }
+body { height: 100dvh }
+[hidden] { display: none !important }
+#panel p, #panel h3, #panel blockquote { margin: 0; overflow-wrap: anywhere }
 
-#list { width: 272px; flex: none; background: var(--side); display: flex; flex-direction: column; overflow: auto; }
-#list header { padding: 18px 18px 8px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-#list h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
-#list .hint { padding: 4px 18px; }
-#list ul { list-style: none; margin: 0; padding: 4px 10px; } #list ul ul { padding: 0 0 4px; margin-inline-start: 14px; border-inline-start: 1px solid var(--line); padding-inline-start: 4px; }
-#list .find { padding: 2px 18px 6px; } .shelf { flex: 1; }
-.folder > div { display: flex; align-items: center; border-radius: 8px; } .folder > div:hover { background: color-mix(in srgb, var(--pick) 60%, transparent); }
-.folder > div button { border: 0; background: none; min-height: 40px; } .folder [aria-expanded] { flex: 1; display: flex; align-items: center; gap: 11px; padding: 0 9px; text-align: start; }
-.folder [aria-expanded] b { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; } .folder [aria-expanded=true] > .icon { fill: color-mix(in srgb, var(--accent) 22%, transparent); }
-.folder .edit { padding: 0 10px; color: var(--soft); } .more button { width: 100%; margin: 4px 0; }
-#list a { display: flex; gap: 11px; align-items: center; min-height: 52px; padding: 7px 9px; border-radius: 8px; color: inherit; text-decoration: none; }
-#list a:hover { background: color-mix(in srgb, var(--pick) 60%, transparent); }
-#list a.on { background: var(--pick); }
-#list a span { display: block; } #list a b { display: block; font-weight: 600; line-height: 1.3; }
-#list .draft a { min-height: 34px; padding-inline-start: 42px; font-size: 14px; }
-.icon { width: 22px; height: 22px; flex: none; color: var(--accent); }
-#list footer { margin-top: auto; padding: 12px 18px 16px; display: grid; gap: 4px; font-size: 13px; color: var(--soft); }
-input, textarea { width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink); font-size: 16px; }
+/* ---- The list ---- */
+#list { height: 100%; overflow: auto; display: flex; flex-direction: column }
+#list header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ui-space-2); padding: 9px var(--ui-space-3) var(--ui-space-2) var(--ui-space-4) }
+#list .find { padding: 0 var(--ui-space-3) var(--ui-space-2) }
+.shelf { flex: 1; padding: 0 var(--ui-space-2) } .shelf > p { margin: 0; padding: var(--ui-space-1) var(--ui-space-2) }
+#list footer { padding: var(--ui-space-3) var(--ui-space-4) }
+.offline #list header::after { content: "Not connected"; color: var(--ui-bad); font-size: var(--ui-size-small) }
+#list b { font-weight: inherit } #list .draft { padding-inline-start: 28px }
+/* What can be done with a folder lies over the end of its row, because a summary can't hold a button. */
+.folder { position: relative } .folder > .edit { position: absolute; z-index: 1; inset-block-start: 1px; inset-inline-end: 0 } .folder > .edit + details > summary { padding-inline-end: calc(var(--ui-size-control) + 4px) }
+.more .ui-button { width: 100%; margin: var(--ui-space-1) 0 }
 
-#fold { position: fixed; top: 12px; inset-inline-start: 12px; z-index: 1; padding: 0 7px; border-color: transparent; background: none; display: flex; align-items: center; } #fold:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); } #fold .icon { color: var(--soft); }
-@media (min-width: 761px) { .listed #list header { padding-block-start: 12px; padding-inline-start: 58px; } .folded #list { display: none; } .folded .bar { padding-inline-start: 60px; } }
+/* ---- A document ---- */
+#stage { display: flex; flex-direction: column; min-width: 0 }
+.bar { flex-wrap: wrap } .bar.empty { border: 0 }
+.bar .title { flex: 1 1 140px; min-width: 0 } .bar .title > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.people { display: flex; flex-wrap: wrap; gap: 6px; max-height: 28px; overflow: hidden } .people b { max-width: 150px; overflow: hidden; text-overflow: ellipsis; font-weight: var(--ui-weight-strong) }
+.tools { display: flex; flex-wrap: wrap; gap: var(--ui-space-2) } .tools > select { max-width: 190px }
+.notice { border-radius: 0; padding-inline: var(--ui-space-4) }
+.holder { flex: 1; display: flex; min-height: 0 } .holder > p { margin: auto; padding: var(--ui-space-5) }
+iframe { width: 100%; height: 100%; border: 0; background: var(--ui-page) }
 
-#stage { flex: 1; display: flex; flex-direction: column; }
-.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; border-bottom: 1px solid var(--line); }
-.bar .title { flex: 1 1 120px; } .bar .title small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .bar h2 { font-size: 16px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.back { display: none; font-size: 24px; line-height: 1; padding: 0 12px; }
-.people { display: flex; gap: 6px; overflow: hidden; flex-wrap: wrap; max-height: 30px; }
-.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px; border-radius: 99px; background: color-mix(in srgb, var(--who) 14%, var(--bg)); white-space: nowrap; font-size: 14px; }
-.chip b { flex: none; font-weight: 600; max-width: 150px; overflow: hidden; text-overflow: ellipsis; }
-.chip i, .history i { width: 9px; height: 9px; border-radius: 50%; background: var(--who); flex: none; } .chip.agent i { border-radius: 2px; }
-.tools { display: flex; flex-wrap: wrap; gap: 8px; } .tools > * { flex: none; } .tools select { max-width: 190px; }
-.notice { display: flex; gap: 14px; align-items: center; padding: 8px 18px; background: light-dark(#fff3c9, #3b310d); }
-.notice button { min-height: 32px; background: transparent; border-color: currentColor; }
-.holder { flex: 1; display: flex; } .holder .hint { margin: auto; padding: 24px; max-width: 34rem; }
-iframe { width: 100%; height: 100%; border: 0; background: var(--bg); }
-.home { max-width: 640px; margin: auto; padding: 32px 24px; } .home h2 { font-size: 27px; line-height: 1.15; margin: 0 0 12px; letter-spacing: -.015em; }
-pre { background: var(--side); padding: 14px 16px; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; }
+/* ---- The panel ---- */
+.history .ui-item { align-items: flex-start; padding-block: 8px } .history .ui-item-text { white-space: normal } .history .ui-item-text > * { display: block } .history b { font-weight: var(--ui-weight-strong) } .history .ui-item[aria-current=true] { font-weight: 400 }
+#panel fieldset { padding-block: var(--ui-space-1) } #panel .ui-check > span { min-width: 0; overflow-wrap: anywhere } #panel .ui-check b { display: block; font-weight: var(--ui-weight-control) }
+.quote { padding: var(--ui-space-2) var(--ui-space-3); border-radius: var(--ui-round); background: var(--ui-surface) }
+#panel .talk p { white-space: pre-wrap }
+.about { display: flex; align-items: center; gap: var(--ui-space-2); padding-inline-start: 3px; color: var(--ui-soft); font-size: var(--ui-size-small) }
 
-#panel { width: 340px; flex: none; border-inline-start: 1px solid var(--line); overflow: auto; padding: 0 18px 24px; background: var(--bg); }
-#panel header { display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; background: var(--bg); padding: 10px 0; gap: 12px; } #panel h3 { margin: 0; font-size: 16px; } #panel h4 { margin: 18px 0 8px; font-size: 15px; }
-#panel form { display: grid; gap: 10px; }
-.history { list-style: none; margin: 0; padding: 0; }
-.history button { white-space: normal; width: 100%; height: auto; display: flex; gap: 11px; text-align: start; padding: 9px 10px; border: 0; background: none; font-weight: 400; }
-.history button:hover { background: var(--side); } .history button[aria-current=true] { background: var(--side); }
-.history i { margin-top: 6px; } .history span > * { display: block; } .history b { font-weight: 600; }
-fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 12px; padding: 6px 12px 12px; } legend { font-weight: 600; padding: 0 4px; }
-fieldset label { display: flex; gap: 10px; padding: 8px 0; cursor: pointer; } fieldset label b { display: block; font-size: 14px; } fieldset label > span { overflow-wrap: anywhere; }
-input[type=radio] { width: 18px; min-height: 18px; height: 18px; flex: none; margin: 2px 0 0; accent-color: var(--accent); }
-blockquote { margin: 0 0 10px; padding: 8px 12px; background: var(--side); border-radius: 8px; }
-
-textarea { padding: 9px 10px; resize: vertical; line-height: 1.4; }
-button, input, select, textarea { font-family: inherit; }
-.talk { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 16px; } .talk p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-.talk .mine { align-self: flex-end; max-width: 88%; padding: 8px 12px; border-radius: 10px; background: var(--side); }
-.talk .doing, .talk .note { color: var(--soft); font-size: 14px; } .talk .failed { color: var(--bad); }
-.talk .doing::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-inline-end: 8px; border-radius: 2px; background: var(--accent); animation: doing 1.2s ease-in-out infinite alternate; } @keyframes doing { to { opacity: .25; } }
-.options { display: flex; flex-wrap: wrap; gap: 8px; } .options button { white-space: normal; height: auto; padding: 7px 13px; text-align: start; }
-#panel .write { position: sticky; bottom: -24px; margin-bottom: -24px; padding: 12px 0 18px; background: var(--bg); border-top: 1px solid var(--line); } .write > div:last-child { display: flex; justify-content: flex-end; gap: 8px; }
-.about { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--soft); } .about span { overflow-wrap: anywhere; } .about button { min-height: 30px; padding: 0 9px; font-size: 13px; }
-
-#toast { position: fixed; inset-inline: 16px; bottom: 18px; margin: auto; width: fit-content; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px; background: var(--ink); color: var(--bg); opacity: 0; pointer-events: none; transition: opacity .2s; }
-#toast.show { opacity: 1; } #toast.bad { background: light-dark(#8c1d15, #ffb4ab); color: light-dark(#fff, #3b0a06); }
-.offline #list header::after { content: "Not connected"; color: var(--bad); font-size: 13px; }
-
-@media (max-width: 1100px) { #panel { position: fixed; inset: 0 0 0 auto; width: min(360px, 100vw); box-shadow: 0 0 40px #0004; z-index: 2; } .chip small { display: none; } }
-@media (max-width: 760px) {
-  #fold { display: none; } #list { width: 100%; } #stage { display: none; } .reading #stage { display: flex; } .reading #list { display: none; }
-  .back { display: block; } .bar { padding: 8px 12px; } .bar .title { flex: 1 1 60%; } .people { order: 3; } .tools { order: 4; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; }
-  button, select { min-height: 44px; } #panel { width: 100vw; border: 0; } #list footer { padding-bottom: 28px; }
-}
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media (max-width: 1100px) { .people small { display: none } }
+/* On a narrow screen the tools stay in one line, which moves sideways. */
+@media (max-width: 720px) { .people { order: 3 } .tools { order: 4; flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none } .tools > * { flex: none } }

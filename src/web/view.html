@@ -8,11 +8,11 @@
 <link rel="stylesheet" href="%BASE%/viewer.css?v=%V%">
 <script defer src="%BASE%/viewer.js?v=%V%"></script>
 </head>
-<body>
-<button id="fold" aria-label="Documents" aria-controls="list" hidden></button>
-<nav id="list" aria-label="Documents" hidden></nav>
+<body class="ui">
+<ui-shell id="shell" remember="artifacts">
+<nav slot="side" id="list" aria-label="Documents" hidden></nav>
 <main id="stage"></main>
-<aside id="panel" hidden></aside>
-<div id="toast" role="status" aria-live="polite"></div>
+<ui-panel slot="panel" id="panel"></ui-panel>
+</ui-shell>
 </body>
 </html>

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { Artifacts } from "../../dist/client.js";
 import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
+import { buttonsOf, nameOf, tellIn } from "../page.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), port = 8795, base = `http://localhost:${port}`;
 const state = mkdtempSync(join(tmpdir(), "artifacts-start-"));
@@ -29,10 +30,10 @@ describe("npm start", () => {
     const artifacts = new Artifacts({ url: base, secret });
     await artifacts.create({ name: "plan", type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>We start in May.</p></article>", access: { members: { "user:mia": "edit" } } });
     const browser = new Browser(), page = await browser.open(`${base}/view#doc=plan&pass=${await artifacts.passFor({ id: "mia", name: "Mia" })}`);
-    const button = (name) => [...page.window.document.querySelectorAll("button")].find((b) => b.textContent === name);
+    const button = (name) => buttonsOf(page.window.document).find((b) => nameOf(b) === name);
     const text = () => browser.pages.findLast((p) => p.parent && Browser.shown(p))?.window.document.body.textContent ?? "";
     const panel = () => page.window.document.querySelector("#panel").textContent;
-    const say = (plan) => { const field = page.window.document.querySelector("#panel textarea"); field.value = JSON.stringify(plan); field.closest("form").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true })); };
+    const say = (plan) => tellIn(page.window.document.querySelector("#panel textarea"), JSON.stringify(plan));
     await until(() => /in May/.test(text()), "the document");
     await until(() => button("Chat"), "the button").then((b) => b.click());
     say({ calls: [["artifact_read", { artifact: "plan" }], ["artifact_edit", { artifact: "plan", old_string: "in May", new_string: "in June" }], ["artifact_delete", { artifact: "plan" }]] });
