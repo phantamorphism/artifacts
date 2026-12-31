@@ -5,6 +5,12 @@
 // from this server's own picture address. What is left is one message channel to the viewer, which checks every
 // message (see web/viewer.js).
 //
+// A content policy says nothing about WebRTC, or about looking up and connecting to a server ahead of time. Its
+// directive webrtc is in the standard, but browsers ignore it. So documents that bring scripts also get a
+// Connection-Allowlist, which covers all of that, frames inside the frame included. Chrome and Edge have it since 152.
+// Safari and Firefox don't, so there those ways out are open to a script in a document. The other types don't get it,
+// because it would stop their links too, and nothing in their documents runs.
+//
 // Which scripts run is up to the policy too. Our own bridge, by its fingerprint. A type's own viewer, by its address,
 // which has its fingerprint in it and answers with nothing else. Scripts in a document only where the type says that its
 // documents bring some, and such a type can't have a viewer.
@@ -44,12 +50,15 @@ export async function framePage(type: DocType, base: string, bridge: string): Pr
   const policy = [
     "default-src 'none'", `script-src ${scripts ? "'unsafe-inline'" : `'sha256-${await (bridgeHash ??= hashOf(bridge))}'${viewer ? ` ${base}/frame/${type.name}/${viewer.file}` : ""}`}`, "style-src 'unsafe-inline'", `img-src data: ${base}/files/`, "font-src data:", "media-src data:",
     // No frame-ancestors: the page around the viewer is one of them, and there is nothing in here to protect.
-    "base-uri 'none'", "form-action 'none'", "webrtc 'block'", `sandbox ${sandboxOf(scripts)}`,
+    "base-uri 'none'", "form-action 'none'", "webrtc 'block'", // for the day that a browser knows it
+    `sandbox ${sandboxOf(scripts)}`,
   ].join("; ");
   const page = `<!doctype html>
 <html lang="en" data-scripts="${scripts}"${viewer ? " data-viewer" : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Document</title>
 <style>${THEME}${scripts ? "" : MARKS}${type.css ?? ""}</style>
 <script>${bridge}</script>${viewer ? `\n<script defer src="${type.name}/${viewer.file}" integrity="sha256-${viewer.hash}" crossorigin="anonymous"></script>` : ""}</head>
 <body></body></html>`;
-  return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
+  // Only pictures, no redirects. Leaving out webrtc means that it is blocked.
+  const connections = scripts ? { "connection-allowlist": `("${base}/files/*")` } : null;
+  return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, ...connections, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
 }

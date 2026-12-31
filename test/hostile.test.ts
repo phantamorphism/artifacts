@@ -3,6 +3,7 @@ import { env, SELF } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { signPass } from "../src/pass";
 import { builtIn } from "../src/registry";
+import { serveArtifacts } from "../src/serve";
 import { Toolbox } from "../src/tools";
 import { agent, callerFor, connectTo, fresh, idIn, inside, person, until } from "./helpers";
 
@@ -210,5 +211,37 @@ describe("too much of something", () => {
     const doc = fresh("bytes");
     const made = await doc.create("html", "P", `<article><h1>P</h1><p>${"語".repeat(700_000)}</p></article>`);
     expect(made).toMatchObject({ ok: false, code: "too_big" });
+  });
+});
+
+describe("ways out of the frame that a content policy doesn't close: WebRTC, and connections opened ahead of time", () => {
+  /** The list as a browser reads it: patterns in quotes, then what is said about the list. */
+  const listOf = (response: Response) => {
+    const [, patterns, more] = /^\(([^)]*)\)(.*)$/.exec(response.headers.get("connection-allowlist")!)!;
+    return { patterns: patterns!.split(" ").map((p) => new URLPattern(JSON.parse(p) as string)), more };
+  };
+  it("every type whose documents bring scripts has a list of where it may connect, and WebRTC isn't on it", async () => {
+    let some = 0;
+    for (const name of builtIn.names) {
+      const response = await SELF.fetch(`http://localhost:8799/frame/${name}`);
+      if (!/script-src [^;]*'unsafe-inline'/.test(response.headers.get("content-security-policy")!)) {
+        expect(response.headers.get("connection-allowlist"), name).toBeNull(); // it would stop the links in the document
+        continue;
+      }
+      some++;
+      // Both are blocked unless the header says otherwise.
+      expect(listOf(response).more, name).toBe("");
+    }
+    expect(some).toBeGreaterThan(0);
+  });
+  it.each([["", "http://localhost:8799"], ["/docs/artifacts", "https://app.example.com"]])("mounted at \"%s\": pictures get through, and nothing that looks like them", async (path, origin) => {
+    const { patterns } = listOf(await serveArtifacts({ path }).fetch(new Request(`${origin}${path}/frame/app`), env as any));
+    const allowed = (address: string) => patterns.some((p) => p.test(address));
+    expect(allowed(`${origin}${path}/files/test/plan/0123456789abcdef0123?k=key`)).toBe(true);
+    const { host, protocol } = new URL(origin);
+    for (const address of [
+      "https://evil.example/", `https://evil.example${path}/files/x`, `https://evil.example/?${origin}${path}/files/x`, `${protocol}//${host}.evil.example${path}/files/x`, `${protocol}//evil.${host}${path}/files/x`,
+      `${protocol}//${host}@evil.example${path}/files/x`, `${protocol}//${host.split(":")[0]}:9999${path}/files/x`, `${origin}${path}/files/../v1/documents`, `${origin}${path}/v1/documents?/files/x`, `${origin}${path}/live`, `${origin}${path}/upload/x`, `${origin}/x/files/x`,
+    ]) expect(allowed(address), address).toBe(false);
   });
 });

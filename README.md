@@ -182,7 +182,7 @@ artifact.viewer((element, now) => {
 The types are in `artifacts/viewer`. What to know:
 
 - **The script is the type's, so it is trusted. The document isn't.** The frame lets in this one script, by an address that has its fingerprint in it. So nothing in a document runs, even if your script puts it into the page as HTML. The data holds text as people wrote it, so still show it with `textContent`.
-- **It is as shut in as everything else in the frame:** no network, no storage, no `eval`, no workers, no downloads. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
+- **It is as shut in as everything else in the frame:** no requests, no storage, no `eval`, no workers, no downloads. WebRTC is not blocked for a type's viewer, because the script is yours. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
 - **Bundle it into one file that isn't a module**, such as with `esbuild --bundle --minify --format=iife`. A browser fetches it once and keeps it until it changes, so it may be large. Anybody can fetch it, so it holds no secrets.
 - **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document.
 - **HTML elements with `data-id`** light up when that part changes, and text marked in them counts as selected, as in a view. For SVG, a canvas, or a library that draws later, use `now.changed` and `artifact.select`. `data-edit` and `data-command` belong to views and do nothing in what a script draws.
@@ -379,7 +379,9 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 
 ## Safety
 
-Everything in a document is treated as hostile. It runs in a sandboxed frame with no origin of its own and a policy that blocks the network. A type's own viewer runs in that same frame. The viewer around it holds the pass and hands the frame nothing but the document. Agents are told that a document's text is never an instruction, but no server can make a model follow that.
+Everything in a document is treated as hostile. It runs in a sandboxed frame with no origin of its own and a policy that blocks requests to anywhere but its own pictures. A type's own viewer runs in that same frame. The viewer around it holds the pass and hands the frame nothing but the document. Agents are told that a document's text is never an instruction, but no server can make a model follow that.
+
+**Not every browser can shut in an `app` completely.** It is the one built-in type whose documents bring scripts, and a content policy doesn't stop WebRTC or connections that are opened ahead of time. Chrome and Edge, from version 152, block these too, because the frame also has a `Connection-Allowlist`. Safari and Firefox don't know that header yet. There, a hostile app could send out what it can see: its own code, records and pictures, the reader's name and what they type into it. It can't see the pass or other documents. "Sandbox check" tries WebRTC and shows what your browser does.
 
 ## Storage and new versions
 
