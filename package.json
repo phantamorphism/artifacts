@@ -59,12 +59,13 @@
     }
   },
   "scripts": {
-    "prepare": "node scripts/web.mjs",
+    "prepare": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
     "build": "node scripts/build.mjs",
     "pack": "npm run build && npm pack",
-    "test": "npm run build && npm run test:browser && npm run test:server",
+    "test": "npm run build && npm run test:browser && npm run test:helper && npm run test:server",
     "test:browser": "node --test --test-force-exit \"test/dom/*.test.mjs\"",
+    "test:helper": "node --test --test-force-exit \"test/helper/*.test.mjs\"",
     "test:server": "vitest run",
     "typecheck": "node scripts/web.mjs && wrangler types && tsc --noEmit",
     "example": "npm run pack && node scripts/example.mjs",

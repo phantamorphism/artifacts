@@ -97,7 +97,7 @@ describe("three people", () => {
   });
 
   it("an agent works for Leo: with his access, under his name, live on both screens", async () => {
-    leo.button("Ask Helper").click();
+    leo.button("Chat").click();
     leo.tell("Bring <warm> socks & a torch");
     await until(() => /Where should that go\?|It's in/.test(leo.panel()), "an answer");
     leo.button("At the end")?.click(); // it asks when Leo is in some part of the document

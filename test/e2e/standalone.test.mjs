@@ -203,11 +203,11 @@ describe("a page on another address", () => {
   });
 });
 
-describe("the viewer that npm start opens", () => {
+describe("the chat in the viewer", () => {
   const visit = async (who = mia) => {
     const browser = new Browser();
     const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(who, { share: "manage" })}`);
-    const viewer = () => browser.pages.find((p) => p.url.pathname === "/view")?.window.document;
+    const viewer = () => page.window.document;
     const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name);
     const tell = (selector, text) => { const field = viewer().querySelector(selector); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); };
     await until(() => viewer()?.querySelector("#list h1"), "the list");
@@ -216,6 +216,7 @@ describe("the viewer that npm start opens", () => {
   it("has the agent in it: it makes a document, shows it, and changes it in the same conversation", async () => {
     const v = await visit();
     assert.equal(v.page.window.location.hash, ""); // the pass is out of the address
+    await until(async () => (await v.page.window.fetch("/v1/chat")).status === 401, "the refusal"); // without one there is no chat
     await until(() => v.button("New"), "the button");
     v.button("New").click();
     answers.push(turn([{ tool: "artifact_create", input: { artifact: "chat-list", type: "html", title: "Packing", content: "<article><h1>Packing</h1><p>Socks</p></article>" } }]), turn([{ text: "Here is your list." }]));
@@ -236,7 +237,7 @@ describe("the viewer that npm start opens", () => {
   it("Stop reaches the model", async () => {
     const v = await visit();
     await until(() => [...v.viewer().querySelectorAll("#list a")].find((a) => /Packing/.test(a.textContent)), "the document").then((a) => a.click());
-    await until(() => v.button("Ask Claude"), "the button").then((b) => b.click());
+    await until(() => v.button("Chat"), "the button").then((b) => b.click());
     const before = questions.length;
     v.tell("#panel textarea", "Think for a long time");
     await until(() => questions.length > before, "the question");
@@ -248,7 +249,7 @@ describe("the viewer that npm start opens", () => {
   it("without a pass it says so", async () => {
     const browser = new Browser();
     await browser.open(`${server.base}/`);
-    await until(() => /needs a pass/.test(browser.pages.find((p) => p.url.pathname === "/view")?.window.document.body.textContent), "the words");
+    await until(() => /needs a pass/.test(browser.pages[0].window.document.body.textContent), "the words");
     browser.close();
   });
 });

@@ -1063,6 +1063,8 @@ describe("the viewer", () => {
     });
     it("stays open from one document to the next, with a conversation for each", async () => {
       const v = await chatting();
+      let narrow = false;
+      v.window.matchMedia = () => ({ matches: narrow });
       v.button("Chat").click();
       await v.say("About the plan");
       v.window.artifactViewer.go("other");
@@ -1073,9 +1075,12 @@ describe("the viewer", () => {
       v.window.artifactViewer.go("plan");
       await tick(5);
       assert.deepEqual(v.log()[0], ["mine", "About the plan"]);
-      v.button("Close").click();
+      narrow = true; // there it would lie on top of the document
       v.window.artifactViewer.go("other");
       assert.equal(v.document.querySelector("#panel").hidden, true);
+      narrow = false;
+      v.window.artifactViewer.go("plan");
+      assert.equal(v.document.querySelector("#panel").hidden, true); // it was closed
     });
     it("says what is wrong when the one that was asked for isn't there, and takes no words", async () => {
       const v = await chatting({ name: "Chat", problem: "ARTIFACTS_CHAT is codex. It needs the helper." });

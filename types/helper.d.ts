@@ -1,8 +1,8 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 
 export interface HelperOptions {
-  /** The server's ARTIFACTS_SECRET. Only a server that has it too can ask the helper for anything. */
-  secret: string;
+  /** The server's ARTIFACTS_SECRET. Only a server that has it too can ask the helper for anything. On a Unix socket it can be left out: only the same user can open that. */
+  secret?: string;
   /** Only for this machine. A free one if left out. */
   port?: number;
   /** A Unix socket instead of a port, for a server that reaches it through a binding. */

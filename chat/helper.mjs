@@ -2,16 +2,17 @@
 // those programs are installed and signed in.
 //
 // Who can use it: only a server with the same ARTIFACTS_SECRET. It listens on this machine only, and every request has to
-// be signed. What a program can do: call the documents' tools, which the server runs with the access of the person who
+// be signed. On a Unix socket it can do without: that is a file which only the same user can open, and no web page. What a program can do: call the documents' tools, which the server runs with the access of the person who
 // asks. Its own tools are off, it starts in an empty folder, and it can't reach this machine's files. So a document that
 // talks a model into something gets no further than that person's documents.
 //
 //   import { startHelper } from "artifacts/helper";
 //   const helper = await startHelper({ secret });     // helper.address is for ARTIFACTS_CHAT_HELPER
 //
-// Or as a program: ARTIFACTS_SECRET=… node helper.js [--port 8790 | --socket /path]. It ends when its stdin does.
+// Or as a program: ARTIFACTS_SECRET=… node helper.js [--port 8790 | --socket /path]. It says "ready", then where it is and
+// what it found, and ends when its stdin does. That is how workerd-desktop wants its services, see app.json.
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { accessSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -101,7 +102,7 @@ function explained(cli, text) {
 // ---- The helper ------------------------------------------------------------------------------------------
 
 export async function startHelper({ secret, port = 0, socket }) {
-  const key = helperKey(secret);
+  const key = secret || !socket ? helperKey(secret) : null;
   /** What is going on at the moment, by its ID. */
   const runs = new Map();
 
@@ -110,8 +111,8 @@ export async function startHelper({ secret, port = 0, socket }) {
     // A web page can send a request to this machine. It can't sign one, and a browser says where it comes from.
     if (request.headers.origin || request.headers["sec-fetch-site"]) return say(response, 403, { text: "This isn't for browsers." });
     if (!socket && !local(request.headers.host, front.address().port)) return say(response, 403, { text: "This is only for this machine." });
-    const pass = await openPass(key, bearer(request)).catch(() => null);
-    if (pass?.kind !== "system") return say(response, 401, { text: "The helper doesn't know this server. Both need the same ARTIFACTS_SECRET." });
+    const pass = key && await openPass(key, bearer(request)).catch(() => null);
+    if (key && pass?.kind !== "system") return say(response, 401, { text: "The helper doesn't know this server. Both need the same ARTIFACTS_SECRET." });
     const at = `${request.method} ${request.url}`;
     if (at === "GET /") return say(response, 200, { found: foundHere() });
     if (at === "POST /run") return start(await read(request), response);
@@ -190,7 +191,7 @@ export async function startHelper({ secret, port = 0, socket }) {
 
   const on = (server, ...where) => new Promise((resolve, reject) => server.once("error", reject).listen(...where, () => { server.off("error", reject); resolve(); }));
   await on(tools, 0, "127.0.0.1");
-  try { await on(front, ...(socket ? [socket] : [port, "127.0.0.1"])); } catch (e) { tools.close(); throw e; }
+  try { await on(front, ...(socket ? [socket] : [port, "127.0.0.1"])); if (socket) chmodSync(socket, 0o600); } catch (e) { tools.close(); throw e; }
   return {
     address: socket ? `unix:${socket}` : `http://127.0.0.1:${front.address().port}`,
     found: foundHere(),
@@ -232,6 +233,7 @@ const real = (file) => { try { return realpathSync(file); } catch { return file;
 if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
   const value = (name) => { const at = process.argv.indexOf(name); return at < 0 ? undefined : process.argv[at + 1]; };
   const helper = await startHelper({ secret: process.env.ARTIFACTS_SECRET, port: Number(value("--port") ?? 0), socket: value("--socket") }).catch((e) => { console.error(e.message); process.exit(1); });
+  console.log("ready");
   console.log(JSON.stringify({ address: helper.address, found: helper.found }));
   const end = () => helper.stop().then(() => process.exit(0));
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, end);
