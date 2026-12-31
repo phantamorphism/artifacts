@@ -8,10 +8,11 @@ import { answer, readAsked } from "../src/chat";
 import { helperKey, openPass, signPass } from "../src/pass";
 import { serveArtifacts } from "../src/worker";
 import type { Asked, Env, Found, Provider } from "../types/chat";
-import server from "../src/standalone";
 import { turn } from "./model.mjs";
 
 const base = "http://localhost:8799";
+/** With the chat of artifacts/chat, for hosts that have that one. The server of npm start has the chat component, see chats.test.ts. */
+const server = serveArtifacts({ chat: chat() });
 let spaces = 0;
 const place = () => new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: `chat-${spaces++}`, fetch: (r) => SELF.fetch(r) });
 const asked = (text: string, more: Partial<Asked> = {}): Asked => ({ conversation: "c", text, document: null, selection: null, before: [], ...more });

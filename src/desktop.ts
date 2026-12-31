@@ -7,9 +7,9 @@ import { Artifacts } from "artifacts/client";
 import { addExamples } from "../scripts/examples.mjs";
 import server from "./standalone";
 
-export { Artifact, ArtifactIndex } from "./standalone";
+export { Artifact, ArtifactIndex, Chat, ChatDesk } from "./standalone";
 
-type Env = Omit<Parameters<typeof server.fetch>[1], "ARTIFACTS_SECRET"> & { DESK: DurableObjectNamespace<Desk> };
+type Env = Omit<Parameters<typeof server.fetch>[1], "ARTIFACTS_SECRET" | "DESK"> & { DESK: DurableObjectNamespace<Desk> };
 
 /** What this computer's copy keeps for itself. There is one. */
 export class Desk extends DurableObject<Env> {

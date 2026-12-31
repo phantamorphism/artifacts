@@ -33,6 +33,8 @@ export interface ServeOptions {
   types?: DocType[];
   /** What answers in the viewer's chat, such as chat() from artifacts/chat. Without it there is no chat, unless the page around the viewer brings one. */
   chat?: Chat;
+  /** Where the chat component is on this origin, such as "/chat". The viewer then has that chat, and not the one that `chat` gives. See chats/ in the repository. */
+  chats?: string;
 }
 
 const MAX_BODY = 2_000_000;
@@ -45,11 +47,12 @@ export interface Served {
   ArtifactIndex: typeof ArtifactIndex;
 }
 
-export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat }: ServeOptions = {}): Served {
+export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat, chats }: ServeOptions = {}): Served {
   const types = list ? new Types(list) : builtIn;
   const toolbox = new Toolbox(types);
   const mount = path.replace(/\/+$/, "");
   if (mount && !mount.startsWith("/")) throw new Error('path must start with "/"');
+  if (chats !== undefined && !/^(\/[\w.-]+)+$/.test(chats)) throw new Error('chats must be a path such as "/chat"');
   for (const origin of frameAncestors) if (origin !== originOf(origin)) throw new Error(`frameAncestors takes origins such as https://app.example.com, not "${origin}"`);
 
   const served: Served = {
@@ -62,7 +65,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
       const base = url.origin + mount;
       try {
         if (request.method === "GET" || request.method === "HEAD") {
-          if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types);
+          if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types, chats);
           const framed = root === "frame" ? types.get(rest[0] ?? "") : null;
           if (framed && rest.length === 1) return await framePage(framed, base, FILES["bridge.js"]!);
           if (framed && rest.length === 2) return await viewerScript(framed, rest[1]!);
@@ -291,10 +294,12 @@ const ownFile = (name: string) => new Response(FILES[name], { headers: { "conten
   "cache-control": name === "embed.js" ? "public, max-age=300" : "public, max-age=31536000, immutable", ...(name === "embed.js" && { "access-control-allow-origin": "*" }) } });
 
 /** The viewer, to put in a frame or to open on its own. It holds nothing until it is handed a pass. */
-function viewPage(base: string, frameAncestors: string[], types: Types): Response {
-  const policy = ["default-src 'none'", `script-src ${base}/viewer.js`, `style-src ${base}/viewer.css 'unsafe-inline'`, `img-src ${base}/icon.svg`, `connect-src ${base}/v1/ ${base}/live ${base.replace(/^http/, "ws")}/live`,
+function viewPage(base: string, frameAncestors: string[], types: Types, chats?: string): Response {
+  const chat = chats && new URL(chats, base).href;
+  const policy = ["default-src 'none'", `script-src ${base}/viewer.js${chat ? ` ${chat}/chat.js` : ""}`, `style-src ${base}/viewer.css 'unsafe-inline'`, `img-src ${base}/icon.svg${chat ? " blob:" : ""}`, `connect-src ${base}/v1/ ${base}/live ${base.replace(/^http/, "ws")}/live${chat ? ` ${chat}/ ${chat.replace(/^http/, "ws")}/` : ""}`,
     `frame-src ${base}/frame/`, `frame-ancestors ${["'self'", ...frameAncestors].join(" ")}`, "base-uri 'none'", "form-action 'none'"].join("; ");
   const page = FILES["view.html"]!.replaceAll("%V%", VERSION).replace("%EMBEDDERS%", frameAncestors.join(" ")).replaceAll("%BASE%", new URL(base).pathname.replace(/\/$/, ""))
+    .replace("<html ", chats ? `<html data-chats="${chats}" ` : "<html ")
     // What the viewer has to know about the types. Last, so that nothing in it is taken for one of the marks above.
     .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, compares, pictures }) => ({ name, label, about, icon, presents, compares, pictures })))));
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
