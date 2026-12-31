@@ -438,8 +438,8 @@ describe("the viewer", () => {
     v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
     same({ ...v.posted.at(-1), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "" });
-    assert.match(v.document.querySelector(".bar").textContent, /Plan 2.*annworking.*catworking/);
-    assert.doesNotMatch(v.document.querySelector(".people").textContent, /bob/);
+    assert.match(v.document.querySelector(".bar").textContent, /Plan 2/);
+    assert.deepEqual([...v.document.querySelectorAll(".face")].map((f) => f.getAttribute("aria-label")), ["ann, working", "cat, working"]);
   });
 
   it("puts patches together, and asks again when it has missed one", async () => {
@@ -517,21 +517,6 @@ describe("the viewer", () => {
     assert.equal(v.sent.length, before);
   });
 
-  it("what is done now and then is in a menu, which news from others doesn't close", async () => {
-    const v = await view();
-    const menu = v.document.querySelector(".bar ui-menu"), names = () => [...menu.querySelectorAll("button")].map((b) => b.textContent);
-    assert.deepEqual(names(), ["Add picture", "New draft", "Move…", "Delete…"]);
-    menu.show();
-    const items = [...menu.children];
-    v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }] });
-    v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
-    assert.ok(menu.open && menu.isConnected && [...menu.children].every((el, i) => el === items[i]));
-    v.net.receive({ t: "role", role: "edit" });
-    assert.deepEqual(names(), ["Add picture", "New draft", "Move…"]);
-    v.net.receive({ t: "role", role: "view" });
-    assert.equal(v.button("More").hidden, true);
-  });
-
   it("deleting is asked about, says what went wrong, and isn't asked any more when somebody else was first", async () => {
     const v = await view();
     const dialog = () => v.document.querySelector("dialog");
@@ -560,6 +545,52 @@ describe("the viewer", () => {
       close();
       assert.deepEqual([v.panel().open, v.button("History").getAttribute("aria-pressed"), v.document.activeElement === v.button("History")], [false, "false", true]);
     }
+  });
+
+  describe("the bar", () => {
+    const names = (v, where) => [...v.document.querySelectorAll(`${where} > button`)].map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    const press = (el, key) => el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    it("has what is done all the time as drawings with a name, and the rest in a menu, for each state of a document", async () => {
+      const chat = { name: "Claude Code" }, draft = { draft: "d", drafts: [{ name: "d", by: "ann", merged: null }] };
+      const bar = async (more, options = { chat }) => { const v = await view({ ...hello, ...more }, options); return [names(v, ".acts"), names(v, ".menu"), !!v.button("Merge…"), v.document.querySelector(".bar select")?.value ?? null]; };
+      assert.deepEqual(await bar({}), [["Undo", "History", "Chat", "More"], ["History", "Add picture", "New draft", "Move…", "Delete…"], false, null]);
+      assert.deepEqual(await bar({ type: "slides", ...draft }), [["Present", "Undo", "History", "Chat", "More"], ["Present", "History", "Add picture", "Delete…"], true, "d"]);
+      assert.deepEqual(await bar({ type: "board", ...draft }), [["What changed", "Undo", "History", "Chat", "More"], ["What changed", "History", "Delete…"], true, "d"]);
+      assert.deepEqual(await bar({ type: "board", ...draft, drafts: [{ name: "d", by: "ann", merged: 3 }], merged: 3 }), [["History", "Chat", "More"], ["History"], false, "d"]);
+      assert.deepEqual(await bar({ role: "view" }, {}), [["History", "More"], ["History"], false, null]);
+      const only = await view({ ...hello, role: "view" });
+      assert.ok(only.button("More").classList.contains("narrow")); // with room for the drawings there is nothing in it
+    });
+    it("every drawing says what it is, to whoever sees it and whoever doesn't", async () => {
+      const v = await view(hello, { chat: { name: "Claude Code" } });
+      for (const b of v.document.querySelectorAll(".bar [data-about]")) assert.ok(b.getAttribute("aria-label") && b.dataset.about.startsWith(b.getAttribute("aria-label")), b.outerHTML);
+      for (const b of v.document.querySelectorAll(".menu button")) assert.ok(b.textContent && b.querySelector("ui-icon"));
+    });
+    it("shows the others who are here, agents first, and how many more there are", async () => {
+      const v = await view();
+      const at = Date.now(), here = (...list) => { v.net.receive({ t: "presence", now: at, present: list.map((p) => ({ kind: "person", draft: "main", at, ...p })) }); return [...v.document.querySelectorAll(".face")].map((f) => [f.querySelector("ui-avatar")?.shadowRoot.textContent ?? f.textContent, f.getAttribute("aria-label")]); };
+      assert.deepEqual(here({ name: "Mia" }), []); // the reader
+      assert.deepEqual(here({ name: "Mia" }, { name: "leo" }, { name: "Claude", kind: "agent", for: "Mia", tool: "artifact_read" }), [["C", "Claude for Mia, reading"], ["L", "leo, looking"]]);
+      assert.deepEqual(here(...["a", "b", "c", "d", "e"].map((name) => ({ name }))).slice(2), [["C", "c, looking"], ["+2", "Also here: d, e"]]);
+    });
+    it("the menu works with the keyboard, stays open through news, and leaves out what stands in the bar", async () => {
+      const v = await view(), more = v.button("More"), menu = v.document.querySelector(".menu"), at = () => v.document.activeElement.textContent;
+      let roomy = true;
+      v.window.Element.prototype.checkVisibility = () => roomy;
+      menu.show();
+      assert.deepEqual([menu.open, more.getAttribute("aria-expanded"), at()], [true, "true", "Add picture"]);
+      press(menu, "ArrowUp"); assert.equal(at(), "Delete…");
+      v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }] });
+      v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
+      assert.deepEqual([menu.open, at()], [true, "Delete…"]);
+      [...menu.querySelectorAll("button")].find((b) => b.textContent === "Move…").click();
+      assert.deepEqual([menu.open, v.document.activeElement.id], [false, "place"]);
+      roomy = false; // a phone
+      menu.show();
+      assert.equal(at(), "History");
+      v.window.dispatchEvent(new v.window.Event("blur")); // a press in the document's frame
+      assert.equal(menu.open, false);
+    });
   });
 
   it("somebody who may only read sees no way to change anything", async () => {
@@ -994,7 +1025,7 @@ describe("the viewer", () => {
       complete(dom.window);
       dom.window.eval(files["viewer.js"]);
       dom.window.artifactViewer.go("plan");
-      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.textContent === "Chat"), false);
+      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Chat"), false);
     });
     it("gets the words, the document and what is selected, and shows what comes back", async () => {
       const v = await talking();

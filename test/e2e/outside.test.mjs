@@ -93,7 +93,7 @@ describe("three people", () => {
     p.dispatchEvent(new window.Event("input", { bubbles: true }));
     p.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
     await until(() => /Friday at five/.test(leo.text()), "Leo to see it");
-    [...leo.viewer().querySelectorAll("button")].find((b) => b.textContent === "History").click();
+    [...leo.viewer().querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "History").click();
     assert.match(leo.viewer().querySelector("#panel").textContent, /MiaTyped in the text/);
   });
 
@@ -278,7 +278,7 @@ describe("three people", () => {
       mia.button("Back to now").click();
       await until(() => board(mia) && place(mia, "Coffee first")[0] === 48, "the present one");
       assert.equal((await mia.api("tools/artifact_fork", "POST", { artifact: "stall", draft: "sorted" })).status, 200);
-      const pick = await until(() => mia.viewer().querySelector(".tools select"), "the draft");
+      const pick = await until(() => mia.viewer().querySelector(".bar select"), "the draft");
       pick.value = "sorted"; pick.onchange();
       await until(() => /This is a draft/.test(mia.viewer().body.textContent) && note(mia, "Coffee first"), "the draft on show");
       drag(mia, "Coffee first", 100, 0);
@@ -312,7 +312,7 @@ describe("three people", () => {
       const shown = places();
       assert.equal((await mia.api("tools/artifact_merge", "POST", { artifact: "stall@sorted", commit: true })).status, 200);
       await until(() => /has been merged/.test(mia.viewer().body.textContent) && !look(mia).length, "the merge");
-      const pick = mia.viewer().querySelector(".tools select");
+      const pick = mia.viewer().querySelector(".bar select");
       pick.value = "main"; pick.onchange();
       await until(() => board(mia) && note(mia, "Only in main") && note(mia, "Paper <b>bags"), "main");
       assert.deepEqual(places(), shown);

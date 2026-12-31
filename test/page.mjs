@@ -8,7 +8,7 @@ export function complete(window, width = 1280) {
   if (!("adoptedStyleSheets" in ShadowRoot.prototype)) Object.defineProperty(ShadowRoot.prototype, "adoptedStyleSheets", { get: () => [], set() {} });
 
   const shown = new WeakSet(), { matches } = Element.prototype, { querySelectorAll } = Document.prototype;
-  const toggles = (el, on) => { for (const type of ["beforetoggle", "toggle"]) { if (type === "toggle") { if (on) shown.add(el); else shown.delete(el); } el.dispatchEvent(Object.assign(new Event(type), { newState: on ? "open" : "closed" })); } };
+  const toggles = (el, on) => { for (const type of ["beforetoggle", "toggle"]) { if (type === "toggle") { if (on) shown.add(el); else shown.delete(el); el.style.display = on ? "block" : ""; } /* jsdom hides every popover */ el.dispatchEvent(Object.assign(new Event(type), { newState: on ? "open" : "closed" })); } };
   HTMLElement.prototype.showPopover ??= function () { toggles(this, true); };
   HTMLElement.prototype.hidePopover ??= function () { toggles(this, false); };
   Element.prototype.matches = function (selector) { return selector === ":popover-open" ? shown.has(this) : matches.call(this, selector); };

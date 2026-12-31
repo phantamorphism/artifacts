@@ -15,7 +15,7 @@ const h = (tag, props = {}, ...children) => {
 /** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
-ui.defineIcons({ picture: "M4 5.5h16v13H4zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5h.01", ...Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])) });
+ui.defineIcons({ picture: "M4 5.5h16v13H4zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5h.01", changed: "M12 4v10M7 9h10M7 19h10", ...Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])) });
 const icon = (type) => ui.icon(typeOf(type)?.icon ? `type-${type}` : "page");
 /** A button of Palette. kind: "main", "plain", "danger" or "only", or several. */
 const action = (text, kind = "", { icon: name, ...props } = {}) => {
@@ -449,11 +449,14 @@ class OpenDocument {
     this.drawBar();
     this.listen = (e) => this.fromFrame(e);
     addEventListener("message", this.listen);
+    // A press in the document's frame, which this page doesn't hear of otherwise.
+    this.away = () => this.parts.menu?.close();
+    addEventListener("blur", this.away);
     this.socket = net.open(address, (m) => this.receive(m), (up) => { this.up = up; this.drawBar(); }, (why) => this.end(why));
   }
   /** The panel is about to show something that isn't about this document. */
   leavePanel() { panel = null; this.drawBar(); }
-  close() { removeEventListener("message", this.listen); this.socket.close(); document.querySelector("dialog.leaving")?.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
+  close() { removeEventListener("message", this.listen); removeEventListener("blur", this.away); this.socket.close(); document.querySelector("dialog.leaving")?.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
   /** Nothing more will come: it was deleted, or access has ended. What was shown goes too. */
   end(why) {
     if (open !== this) return;
@@ -656,53 +659,72 @@ class OpenDocument {
     const isDraft = this.draft !== "main";
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
     const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
-    const chip = (p) => {
-      const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
-      const el = h("span", { className: `ui-chip ui-${p.kind === "person" ? "person" : "agent"}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("b", { textContent: p.name }), h("small", { textContent: doing }));
-      el.style.setProperty("--who", ui.colorOf(p.name));
-      return el;
-    };
     const edits = atLeast(i?.role, "edit"), { parts } = this;
-    const tool = (text, icon, onclick, { kind, pressed } = {}) => {
-      const el = parts[text] ??= action(text, kind, { icon, onclick });
+    // A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. All are made once.
+    const tool = (name, icon, onclick, { pressed, about = name, className = "" } = {}) => {
+      const el = parts[name] ??= h("button", { type: "button", className: `ui-button ui-plain ui-only ${className}`, label: name, data: { about }, onclick }, ui.icon(icon));
       if (pressed !== undefined) el.ariaPressed = String(pressed);
       return el;
     };
     // The keyboard goes to the menu's button first, so that it comes back there and not to an item that is gone from sight.
-    const item = (text, icon, onclick, className = "") => parts[text] ??= h("button", { type: "button", className, onclick: () => { parts.more.focus(); onclick(); } }, ui.icon(icon), text);
-    // The versions to pick from. Drawn again only when there are others, because somebody may have it open.
+    const item = (text, icon, onclick, className = "") => parts[`${text} in the menu`] ??= h("button", { type: "button", className, onclick: () => { parts.more.focus(); onclick(); } }, ui.icon(icon), text);
+    if (!parts.title) {
+      for (const name of ["title", "people", "acts"]) parts[name] = h("div", { className: name });
+      parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (parts.file.files[0]) this.addPicture(parts.file.files[0]); parts.file.value = ""; } });
+      parts.more = tool("More", "more");
+      // By its id, because a menu that is moved in the page forgets a button that was handed to it.
+      parts.more.id = "more";
+      parts.menu = h("ui-menu", { className: "menu", align: "end", for: "more" });
+      // On a phone what has no room as a drawing is in here. The menu goes by "hidden" alone when it looks for the next item.
+      parts.menu.addEventListener("beforetoggle", () => { const roomy = !!parts.acts.querySelector(".wide")?.checkVisibility?.(); for (const el of parts.menu.querySelectorAll(".narrow")) el.hidden = roomy; });
+    }
+
+    // Where one is: the document, and which version of it.
+    arrange(parts.title, ...[!alone && i?.folder && h("small", { className: "ui-soft ui-small", textContent: spaced(i.folder) }), h("h2", { className: "ui-title", textContent: i ? i.title || this.name : this.name, title: i?.title || this.name })]);
     const versions = drafts.map((d) => d.name).join(" ");
-    if (parts.versions !== versions) {
+    if (parts.versions !== versions) { // not at every drawing, because somebody may have it open
       parts.versions = versions;
-      parts.pick = drafts.length ? h("select", { className: "ui-input", label: "Version", onchange: () => go(parts.pick.value === "main" ? this.name : `${this.name}@${parts.pick.value}`) },
+      parts.pick = drafts.length ? h("select", { className: "ui-input version", label: "Version", onchange: () => go(parts.pick.value === "main" ? this.name : `${this.name}@${parts.pick.value}`) },
         h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
       if (parts.pick) parts.pick.value = this.draft;
     }
-    if (!parts.title) {
-      parts.title = h("div", { className: "title" }); parts.people = h("div", { className: "people" }); parts.tools = h("div", { className: "tools" });
-      parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: ({ target }) => { if (target.files[0]) this.addPicture(target.files[0]); target.value = ""; } });
-      parts.more = action("", "only", { icon: "more", label: "More" });
-      parts.menu = h("ui-menu", { align: "end" });
-      parts.menu.button = parts.more;
+    // The one thing that finishes a draft keeps its word.
+    const merge = i && isDraft && !i.merged && edits && (parts.merge ??= action("Merge…", "main", { className: "ui-button ui-main merge", onclick: () => togglePanel("merge") }));
+    if (merge) merge.ariaPressed = String(panel === "merge");
+
+    // Who else is here.
+    const face = (p) => {
+      const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
+      const about = `${p.name}${p.for ? ` for ${p.for}` : ""}, ${doing}`;
+      const el = h("span", { className: `face ${p.kind} ${doing}`, role: "img", tabIndex: 0, label: about, data: { about } }, h("ui-avatar", { name: p.name, kind: p.kind === "person" ? "person" : "agent" }));
+      el.style.setProperty("--who", ui.colorOf(p.name));
+      return el;
+    };
+    const others = people.filter((p) => p.kind !== "person" || p.name !== me).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
+    const here = JSON.stringify(others.map((p) => [p.name, p.for, p.kind, p.tool]));
+    if (parts.here !== here) {
+      parts.here = here;
+      const rest = others.slice(most).map((p) => p.name).join(", ");
+      parts.people.replaceChildren(...others.slice(0, most).map(face), ...(rest ? [h("span", { className: "face rest", role: "img", tabIndex: 0, label: `Also here: ${rest}`, data: { about: rest }, textContent: `+${others.length - most}` })] : []));
     }
-    parts.title.replaceChildren(...[!alone && i?.folder && h("small", { className: "ui-soft ui-small", textContent: spaced(i.folder) }), h("h2", { className: "ui-title", textContent: i ? i.title || this.name : this.name })].filter(Boolean));
-    parts.people.replaceChildren(...people.map(chip));
-    arrange(parts.tools, parts.pick,
-      i && chat && tool("Chat", "chat", () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); }, { kind: "main", pressed: this.talking }),
-      typeOf(i?.type)?.presents && tool("Present", "play", () => this.presentation(true)),
-      this.canCompare && tool("What changed", null, () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); }, { pressed: this.comparing }),
-      this.canEdit && tool("Undo", "undo", () => this.undo()),
-      i && tool("History", "history", () => togglePanel("history"), { pressed: panel === "history" }),
-      i && isDraft && !i.merged && edits && tool("Merge…", null, () => togglePanel("merge"), { kind: "main", pressed: panel === "merge" }));
-    // What is done now and then doesn't stand in the bar.
-    const deletes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits));
+
+    // What one does all the time is a drawing, and what one does now and then is in the menu, with its name. On a phone more goes there.
+    const compares = () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); };
+    const undoes = this.canEdit && tool("Undo", "undo", () => this.undo(), { about: "Undo your last change" });
+    const roomy = [typeOf(i?.type)?.presents && ["Present", "play", () => this.presentation(true)],
+      this.canCompare && ["What changed", "changed", compares, { pressed: this.comparing }],
+      i && ["History", "history", () => togglePanel("history"), { pressed: panel === "history" }]].filter(Boolean);
     const rest = [this.canEdit && typeOf(i.type)?.pictures && item("Add picture", "picture", () => parts.file.click()),
       i && !isDraft && edits && item("New draft", "edit", () => togglePanel("draft")),
       i && !isDraft && !alone && edits && item("Move…", "folder", () => togglePanel("place"))].filter(Boolean);
-    arrange(parts.menu, rest, deletes && [rest.length > 0 && (parts.line ??= h("hr")), item("Delete…", "trash", () => this.delete(), "ui-danger")]);
-    parts.more.hidden = !parts.menu.childElementCount;
-    if (parts["Undo"]) parts["Undo"].title = "Take back your own last change";
-    arrange(this.bar, !alone && folds, parts.title, parts.people, parts.tools, parts.more, parts.menu, parts.file);
+    const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && item("Delete…", "trash", () => this.delete(), "ui-danger");
+    arrange(parts.menu, roomy.map(([name, icon, onclick]) => item(name, icon, onclick, "narrow")), rest, removes && rest.length > 0 && (parts.line ??= h("hr")), removes);
+    parts.more.classList.toggle("narrow", !rest.length && !removes); // then there is only something in it on a phone
+    const wide = roomy.map(([name, icon, onclick, more]) => tool(name, icon, onclick, { ...more, className: "wide" }));
+    arrange(parts.acts, wide.slice(0, -1), undoes, wide.at(-1),
+      i && chat && tool("Chat", "chat", () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); }, { pressed: this.talking, className: "talk-to" }),
+      parts.menu.childElementCount > 0 && [parts.more, parts.menu]);
+    arrange(this.bar, !alone && folds, parts.title, parts.pick, merge, parts.people, parts.acts, parts.file);
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
