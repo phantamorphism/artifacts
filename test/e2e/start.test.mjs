@@ -72,7 +72,7 @@ describe("npm start", () => {
     assert.match(JSON.stringify(chat.last().parts), /failed: 1/); // deleting is more than Mia may do, and more than the chat ever may
     const { name, for: whom } = (await artifacts.changes("plan")).at(-1);
     assert.deepEqual([name, whom], [installed ? "Claude Code" : "Claude", "Mia"]);
-    [...page.window.document.querySelectorAll("button")].find((b) => b.textContent === "Undo").click(); // Mia's own button
+    [...page.window.document.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Undo").click(); // Mia's own button
     await until(() => /in May/.test(text()), "it to be taken back");
     assert.deepEqual([browser.blocked, browser.errors], [[], []]);
     if (installed) {
