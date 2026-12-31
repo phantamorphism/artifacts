@@ -1,0 +1,17 @@
+{
+  // The desktop app under wrangler, for test/e2e/desktop.test.mjs. The desktop itself reads app.json.
+  "name": "artifacts-desktop-test",
+  "main": "../../src/desktop.ts",
+  "compatibility_date": "2026-08-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "send_metrics": false,
+  "durable_objects": {
+    "bindings": [
+      { "name": "ARTIFACTS", "class_name": "Artifact" },
+      { "name": "ARTIFACT_INDEX", "class_name": "ArtifactIndex" },
+      { "name": "DESK", "class_name": "Desk" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Artifact", "ArtifactIndex", "Desk"] }],
+  "dev": { "ip": "127.0.0.1" }
+}

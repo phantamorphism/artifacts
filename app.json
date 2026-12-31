@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/phantamorphism/workerd-desktop/main/app.schema.json",
+  "id": "phantamorphism.artifacts",
+  "name": "Artifacts",
+  "version": "0.3.0",
+  "compatibilityDate": "2026-08-01",
+  "workers": {
+    "web": {
+      "main": "src/desktop.ts",
+      "compatibilityFlags": ["nodejs_compat"],
+      "objects": { "Artifact": {}, "ArtifactIndex": {}, "Desk": {} },
+      "bindings": {
+        "ARTIFACTS": { "object": "Artifact" },
+        "ARTIFACT_INDEX": { "object": "ArtifactIndex" },
+        "DESK": { "object": "Desk" },
+        "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" }
+      }
+    }
+  },
+  "windows": {
+    "main": { "title": "Artifacts", "path": "/start", "width": 1200, "height": 820 }
+  }
+}
