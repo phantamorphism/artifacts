@@ -24,6 +24,38 @@ const drawing = (d) => {
   svg.append(path);
   return svg;
 };
+/** Those of the bar. On 24 by 24, as lines. */
+const DRAWN = {
+  undo: "M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11H9", history: "M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.8", present: "M8 5.5v13l10.5-6.5z", changed: "M12 4v10M7 9h10M7 19h10",
+  chat: "M5.5 4.5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-4.5 4v-4h-1a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z", more: "M5 12h.01M12 12h.01M19 12h.01",
+  picture: "M4 5.5h16v13H4zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5h.01", draft: "M4.5 19.5l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L9 18.5zM14 6.5l3.5 3.5", move: FOLDER,
+  remove: "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 11.7a1.5 1.5 0 0 0 1.5 1.3h6.4a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10.3 11v5M13.7 11v5",
+};
+/** Puts these in it, in this order. What is there already isn't touched, so a menu stays open and the keyboard stays where it is. */
+const arrange = (el, ...wanted) => { const all = wanted.flat().filter(Boolean); if (all.length !== el.childNodes.length || all.some((c, i) => c !== el.childNodes[i])) el.replaceChildren(...all); };
+/** A menu under a button. It closes when something in it is chosen, with Escape, and when somebody goes on elsewhere, also in the document's frame. */
+function menuUnder(button) {
+  const menu = h("div", { className: "menu", hidden: true, role: "menu" });
+  const items = () => [...menu.querySelectorAll("button")].filter((b) => !b.checkVisibility || b.checkVisibility());
+  const away = (e) => { if (e.type === "blur" || (!menu.contains(e.target) && !button.contains(e.target))) show(false); };
+  const show = (on) => {
+    if (on === !menu.hidden) return;
+    menu.hidden = !on;
+    button.ariaExpanded = String(on);
+    for (const [target, type] of [[document, "pointerdown"], [document, "focusin"], [window, "blur"]]) if (on) target.addEventListener(type, away); else target.removeEventListener(type, away);
+    if (on) items()[0]?.focus();
+  };
+  Object.assign(button, { ariaHasPopup: "menu", ariaExpanded: "false", onclick: () => show(menu.hidden) });
+  // The keyboard goes back to the button first. What is chosen may take it from there.
+  menu.addEventListener("click", (e) => { if (e.target.closest("button")) { button.focus(); show(false); } }, true);
+  menu.onkeydown = (e) => {
+    const all = items(), at = all.indexOf(document.activeElement);
+    const next = { ArrowDown: all[(at + 1) % all.length], ArrowUp: all.at(at - 1), Home: all[0], End: all.at(-1) }[e.key];
+    if (next) next.focus(); else if (e.key === "Escape") { button.focus(); show(false); } else return;
+    e.preventDefault();
+  };
+  return menu;
+}
 const COLORS = ["#d6336c", "#1c7ed6", "#e8590c", "#7048e8", "#0c8599", "#a16207", "#c2255c", "#2b8a3e"];
 const colorOf = (name) => COLORS[[...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
 const ago = (ts) => {
@@ -435,6 +467,7 @@ class OpenDocument {
     [this.name, this.draft = "main"] = address.split("@");
     this.info = null; this.present = []; this.at = null; this.old = null; this.comparing = false; this.both = null; this.effect = null; this.asked = new Map(); this.loads = 0;
     this.bar = h("header", { className: "bar" });
+    this.parts = {};
     this.notice = h("div", { className: "notice", hidden: true });
     this.holder = h("div", { className: "holder" });
     $("stage").replaceChildren(this.bar, this.notice, this.holder);
@@ -648,32 +681,68 @@ class OpenDocument {
     const isDraft = this.draft !== "main";
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
     const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
-    const chip = (p) => {
+    const edits = atLeast(i?.role, "edit"), { parts } = this;
+    // A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. All are made once.
+    const tool = (name, icon, onclick, { pressed, about = name, className = "" } = {}) => {
+      const el = parts[name] ??= h("button", { type: "button", className: `glyph ${className}`, label: name, data: { about }, onclick }, drawing(DRAWN[icon]));
+      if (pressed !== undefined) el.ariaPressed = String(pressed);
+      return el;
+    };
+    const item = (text, icon, onclick, className = "") => parts[`${text} in the menu`] ??= h("button", { type: "button", role: "menuitem", tabIndex: -1, className, onclick }, drawing(DRAWN[icon]), text);
+    if (!parts.title) {
+      parts.back = h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) });
+      for (const name of ["title", "people", "acts"]) parts[name] = h("div", { className: name });
+      parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (parts.file.files[0]) this.addPicture(parts.file.files[0]); parts.file.value = ""; } });
+      parts.more = tool("More", "more");
+      parts.menu = menuUnder(parts.more);
+    }
+
+    // Where one is: the document, and which version of it.
+    arrange(parts.title, ...[!alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name, title: i?.title || this.name })]);
+    const versions = drafts.map((d) => d.name).join(" ");
+    if (parts.versions !== versions) { // not at every drawing, because somebody may have it open
+      parts.versions = versions;
+      parts.pick = drafts.length ? h("select", { className: "version", label: "Version", onchange: () => go(parts.pick.value === "main" ? this.name : `${this.name}@${parts.pick.value}`) },
+        h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
+      if (parts.pick) parts.pick.value = this.draft;
+    }
+    // The one thing that finishes a draft keeps its word.
+    const merge = i && isDraft && !i.merged && edits && (parts.merge ??= h("button", { type: "button", className: "main merge", textContent: "Merge…", onclick: () => togglePanel("merge") }));
+    if (merge) merge.ariaPressed = String(panel === "merge");
+
+    // Who else is here.
+    const face = (p) => {
       const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
-      const el = h("span", { className: `chip ${p.kind}`, title: `${p.name}${p.for ? ` for ${p.for}` : ""}: ${p.kind === "person" ? "looking at this" : `agent, ${doing}`}` }, h("i"), h("b", { textContent: p.name }), h("small", { textContent: doing }));
+      const about = `${p.name}${p.for ? ` for ${p.for}` : ""}, ${doing}`;
+      const el = h("span", { className: `face ${p.kind} ${doing}`, role: "img", tabIndex: 0, label: about, data: { about }, textContent: [...p.name.trim()][0]?.toUpperCase() ?? "?" });
       el.style.setProperty("--who", colorOf(p.name));
       return el;
     };
-    const pick = drafts.length ? h("select", { label: "Version", onchange: () => go(pick.value === "main" ? this.name : `${this.name}@${pick.value}`) },
-      h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
-    if (pick) pick.value = this.draft;
-    const edits = atLeast(i?.role, "edit");
-    const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (file.files[0]) this.addPicture(file.files[0]); } });
-    this.bar.replaceChildren(...[
-      !alone && h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) }),
-      h("div", { className: "title" }, !alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
-      h("div", { className: "people" }, people.map(chip)),
-      h("div", { className: "tools" }, pick,
-        i && chat && h("button", { className: "main", textContent: "Chat", ariaPressed: String(this.talking), onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); } }),
-        typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
-        this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
-        this.canEdit && h("button", { textContent: "Undo", title: "Take back your own last change", onclick: () => this.undo() }),
-        this.canCompare && h("button", { textContent: "What changed", ariaPressed: this.comparing, onclick: () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); } }),
-        i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
-        i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
-        i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
-        i && !isDraft && !alone && edits && h("button", { textContent: "Move…", ariaPressed: panel === "place", onclick: () => togglePanel("place") }),
-        i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && h("button", { textContent: "Delete…", ariaPressed: panel === "delete", onclick: () => togglePanel("delete") }))].filter(Boolean));
+    const others = people.filter((p) => p.kind !== "person" || p.name !== me).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
+    const here = JSON.stringify(others.map((p) => [p.name, p.for, p.kind, p.tool]));
+    if (parts.here !== here) {
+      parts.here = here;
+      const rest = others.slice(most).map((p) => p.name).join(", ");
+      parts.people.replaceChildren(...others.slice(0, most).map(face), ...(rest ? [h("span", { className: "face rest", role: "img", tabIndex: 0, label: `Also here: ${rest}`, data: { about: rest }, textContent: `+${others.length - most}` })] : []));
+    }
+
+    // What one does all the time is a drawing, and what one does now and then is in the menu, with its name. On a phone more goes there.
+    const compares = () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); };
+    const undoes = this.canEdit && tool("Undo", "undo", () => this.undo(), { about: "Undo your last change" });
+    const roomy = [typeOf(i?.type)?.presents && ["Present", "present", () => this.presentation(true)],
+      this.canCompare && ["What changed", "changed", compares, { pressed: this.comparing }],
+      i && ["History", "history", () => togglePanel("history"), { pressed: panel === "history" }]].filter(Boolean);
+    const rest = [this.canEdit && typeOf(i.type)?.pictures && item("Add picture", "picture", () => parts.file.click()),
+      i && !isDraft && edits && item("New draft", "draft", () => togglePanel("draft")),
+      i && !isDraft && !alone && edits && item("Move…", "move", () => togglePanel("place"))].filter(Boolean);
+    const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && item("Delete…", "remove", () => togglePanel("delete"), "bad");
+    arrange(parts.menu, roomy.map(([name, icon, onclick]) => item(name, icon, onclick, "narrow")), rest, removes && rest.length > 0 && (parts.line ??= h("hr")), removes);
+    parts.more.classList.toggle("narrow", !rest.length && !removes); // then there is only something in it on a phone
+    const wide = roomy.map(([name, icon, onclick, more]) => tool(name, icon, onclick, { ...more, className: "wide" }));
+    arrange(parts.acts, wide.slice(0, -1), undoes, wide.at(-1),
+      i && chat && tool("Chat", "chat", () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); }, { pressed: this.talking, className: "talk-to" }),
+      parts.menu.childElementCount > 0 && [parts.more, parts.menu]);
+    arrange(this.bar, !alone && parts.back, parts.title, parts.pick, merge, parts.people, parts.acts, parts.file);
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");

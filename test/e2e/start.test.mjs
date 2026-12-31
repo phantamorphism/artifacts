@@ -29,7 +29,7 @@ describe("npm start", () => {
     const artifacts = new Artifacts({ url: base, secret });
     await artifacts.create({ name: "plan", type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>We start in May.</p></article>", access: { members: { "user:mia": "edit" } } });
     const browser = new Browser(), page = await browser.open(`${base}/view#doc=plan&pass=${await artifacts.passFor({ id: "mia", name: "Mia" })}`);
-    const button = (name) => [...page.window.document.querySelectorAll("button")].find((b) => b.textContent === name);
+    const button = (name) => [...page.window.document.querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
     const text = () => browser.pages.findLast((p) => p.parent && Browser.shown(p))?.window.document.body.textContent ?? "";
     const panel = () => page.window.document.querySelector("#panel").textContent;
     const say = (plan) => { const field = page.window.document.querySelector("#panel textarea"); field.value = JSON.stringify(plan); field.closest("form").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true })); };
