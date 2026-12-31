@@ -9,8 +9,10 @@ import { EditError } from "./core/types";
 import type { ErrorCode, ToolResult } from "./core/types";
 import type { ArtifactsEnv } from "./env";
 import { Artifact, artifactWith } from "./artifact";
+import type { Chat } from "../types/chat";
 import type { DocType } from "./contract";
 import { folderPath, isUnder } from "./folders";
+import { talk } from "./chat";
 import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
@@ -29,6 +31,8 @@ export interface ServeOptions {
    * of your own, export classes made from the two that serveArtifacts returns, because the documents have to know the types too.
    */
   types?: DocType[];
+  /** What answers in the viewer's chat, such as chat() from artifacts/chat. Without it there is no chat, unless the page around the viewer brings one. */
+  chat?: Chat;
 }
 
 const MAX_BODY = 2_000_000;
@@ -41,14 +45,14 @@ export interface Served {
   ArtifactIndex: typeof ArtifactIndex;
 }
 
-export function serveArtifacts({ path = "", frameAncestors = [], types: list }: ServeOptions = {}): Served {
+export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat }: ServeOptions = {}): Served {
   const types = list ? new Types(list) : builtIn;
   const toolbox = new Toolbox(types);
   const mount = path.replace(/\/+$/, "");
   if (mount && !mount.startsWith("/")) throw new Error('path must start with "/"');
   for (const origin of frameAncestors) if (origin !== originOf(origin)) throw new Error(`frameAncestors takes origins such as https://app.example.com, not "${origin}"`);
 
-  return {
+  const served: Served = {
     Artifact: list ? artifactWith(types) : Artifact,
     ArtifactIndex,
     async fetch(request: Request, env: ArtifactsEnv): Promise<Response> {
@@ -68,6 +72,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list }: 
         if (root === "upload" && (request.method === "POST" || request.method === "PUT")) return await upload(request, env, rest);
         if (root === "live" && request.headers.get("upgrade") === "websocket") return await live(request, env, url);
         if (root === "mcp") return await mcp(request, env, base, toolbox);
+        if (root === "v1" && rest[0] === "chat" && rest.length === 1) return await talk(chat, request, env, base, (r) => served.fetch(r, env));
         if (root === "v1") return await api(request, env, url, base, rest, types, toolbox);
         return new Response("Not found", { status: 404 });
       } catch (e) {
@@ -77,6 +82,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list }: 
       }
     },
   };
+  return served;
 }
 
 // ---- Who is asking ------------------------------------------------------------------------------------------

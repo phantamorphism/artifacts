@@ -19,7 +19,3 @@ const save = (path, text) => {
   if (old !== text) writeFileSync(new URL(path, root), text);
 };
 save("src/web.gen.ts", text);
-// The page around the viewer that npm start opens. It isn't part of the package.
-save("chat/page.gen.ts", `// Made by scripts/web.mjs from chat. Don't edit.
-export const PAGE: Record<string, string> = ${JSON.stringify(Object.fromEntries(["page.html", "page.js", "adapter.js"].map((name) => [name, read(`chat/${name}`)])), null, 1)};
-`);

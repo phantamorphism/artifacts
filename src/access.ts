@@ -1,7 +1,7 @@
 // Who may do what. One function decides, roleIn, and every way into a document goes through it.
 import { z } from "zod";
 import type { Actor } from "./core/types";
-import { PassError } from "./pass";
+import { CHAT, PassError } from "./pass";
 import type { Role } from "./pass";
 export type { Role } from "./pass";
 
@@ -66,6 +66,19 @@ export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
     ...(p.doc && { doc: p.doc }), ...(p.grant && { grant: p.grant }), until: p.exp * 1000,
   };
 }
+
+/**
+ * What counts as somebody's own changes when they undo: theirs, by ID, and what the viewer's chat did for them, by how the
+ * IDs of its runs begin. A person asks it and watches, so for them that is their work. The chat itself has all of its runs
+ * for that person, so it can take back what it did for an earlier message, but not what they typed.
+ */
+export function ownOf(id: string): { id: string; runs: string | null } {
+  const [kind, person, agent] = id.split("/");
+  return { id, runs: kind === "user" ? `agent/${person}/${CHAT}/` : kind === "agent" && person && agent === CHAT ? `agent/${person}/${CHAT}/` : null };
+}
+export const isOwn = (me: string, who: string): boolean => { const { id, runs } = ownOf(me); return who === id || (runs !== null && who.startsWith(runs)); };
+/** Whether the viewer's chat did this, for whoever it was. */
+export const byChat = (who: string): boolean => /^agent\/[^/]+\/chat\//.test(who);
 
 const rank = (r: Role | null | undefined) => (r ? ROLES.indexOf(r) + 1 : 0);
 export const atLeast = (has: Role | null, needs: Role) => rank(has) >= rank(needs);

@@ -14,8 +14,8 @@ export interface EmbedOptions {
   fit?: boolean;
   /** Follows the reader's system if left out. */
   theme?: "light" | "dark";
-  /** An agent to talk to beside the document. Left out, the viewer shows nothing of the kind. */
-  agent?: AgentAdapter;
+  /** An agent of this page, which answers in the chat beside the document. Left out, the server's answers, if it has one. false: no chat. */
+  agent?: AgentAdapter | false;
   /** For people who use a screen reader: what the frame holds. */
   title?: string;
   /** The document is on show, was renamed, or the user may do something else with it now. */

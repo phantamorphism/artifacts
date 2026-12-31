@@ -1,4 +1,5 @@
 // One artifact's storage: the current nodes of main and of every draft, and the log of all commands.
+import { ownOf } from "./access";
 import { callHash, ChainCheck, linkHash } from "./core/chain";
 import type { Link } from "./core/chain";
 import { apply, contentOf, emptyDoc } from "./core/ops";
@@ -238,10 +239,10 @@ export class Store {
 
   /** What somebody changed on a line, the last first, and which of those changes they have taken back. Without what was changed. */
   by(who: string, draft: string): { seq: number; tool: string; undone: number | null }[] {
-    return this.sql.exec("SELECT seq, tool, json_extract(detail, '$.undone') undone FROM commands WHERE draft = ? AND who = ? ORDER BY seq DESC", draft, who).toArray() as never;
+    return this.sql.exec(`SELECT seq, tool, json_extract(detail, '$.undone') undone FROM commands WHERE draft = ? AND ${OWN} ORDER BY seq DESC`, draft, ...ownArguments(who)).toArray() as never;
   }
   /** Whether anybody else has changed a draft. Bringing it up to a new version of its type doesn't count. */
-  others(draft: string, who: string): boolean { return this.sql.exec("SELECT 1 FROM commands WHERE draft = ? AND who != ? AND tool != 'artifact_upgrade' LIMIT 1", draft, who).toArray().length > 0; }
+  others(draft: string, who: string): boolean { return this.sql.exec(`SELECT 1 FROM commands WHERE draft = ? AND NOT ${OWN} AND tool != 'artifact_upgrade' LIMIT 1`, draft, ...ownArguments(who)).toArray().length > 0; }
   change(draft: string, seq: number): Brief | null { return this.recent(draft, 1, seq + 1).find((c) => c.seq === seq) ?? null; }
 
   /** A document as it was after a command, from the nearest snapshot and the log. */
@@ -277,6 +278,10 @@ export class Store {
     if (bytes(text) < ROW_MAX) this.sql.exec("INSERT OR REPLACE INTO snapshots VALUES (?, ?, ?)", draft, seq, text);
   }
 }
+
+/** Whose own a change is, as in isOwn. No ID begins with a space, so that finds nothing. */
+const OWN = "(who = ? OR substr(who, 1, length(?)) = ?)";
+const ownArguments = (who: string): string[] => { const { id, runs } = ownOf(who); return [id, runs ?? " ", runs ?? " "]; };
 
 function revive(text: string): Doc {
   const { root, nodes } = JSON.parse(text) as { root: string; nodes: Node[] };
