@@ -304,6 +304,17 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       return this.obey(found.command, caller, edit, input);
     });
   }
+  /** One of the questions that this artifact's type answers, by the name of its tool. */
+  ask(caller: Caller, draft: string, tool: string, input: unknown): ToolResult {
+    return this.call(caller, draft, tool, "view", (type, line, view) => {
+      const found = this.types.query(tool);
+      if (!found || found.type.name !== type.name) throw new EditError("wrong_tool", `this is a ${type.name}, and ${tool} is for another type. Read it with artifact_read.`);
+      const answer = found.query.run(line.doc, readInput(found.query.input, input ?? {}));
+      if (typeof answer === "string") return answer;
+      for (const id of answer.read ?? []) { const node = line.doc.nodes.get(id); if (node) view.seen[id] = node.version; }
+      return answer.text;
+    });
+  }
   private obey(command: TypeCommand, caller: Caller, edit: Edit, input: unknown): { remarks: string[] } {
     return { remarks: command.run(edit, readInput(command.input, input ?? {}), { by: caller.actor, issued: (id) => this.store.issued.has(id) }) ?? [] };
   }

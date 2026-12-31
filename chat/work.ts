@@ -60,8 +60,8 @@ export function earlier({ before }: Asked): { role: "user" | "assistant"; conten
 /** A few words on what a tool does. New types bring tools of their own, so there is always something to say. */
 export function doing(tool: string, input?: unknown): string {
   const { artifact } = (input ?? {}) as { artifact?: unknown };
-  const what = { artifact_read: "Reading", artifact_grep: "Searching", artifact_guide: "Reading the guide", artifact_list: "Looking through the documents", artifact_history: "Reading the history", artifact_create: "Making", artifact_fork: "Making a draft of", artifact_folder: "Moving", artifact_merge: "Merging", artifact_delete: "Deleting", artifact_restore: "Restoring", artifact_undo: "Taking back a change in" }[tool] ?? "Changing";
-  return typeof artifact === "string" ? `${what} ${artifact}` : /^(Reading|Searching|Looking)/.test(what) ? what : `${what} the document`;
+  const what = { artifact_read: "Reading", artifact_grep: "Searching", artifact_guide: "Reading the guide", artifact_list: "Looking through the documents", artifact_history: "Reading the history", artifact_create: "Making", artifact_fork: "Making a draft of", artifact_folder: "Moving", artifact_merge: "Merging", artifact_delete: "Deleting", artifact_restore: "Restoring", artifact_undo: "Taking back a change in" }[tool] ?? (/_query$/.test(tool) ? "Looking into" : "Changing");
+  return typeof artifact === "string" ? `${what} ${artifact}` : /^(Reading|Searching|Looking through)/.test(what) ? what : `${what} the document`;
 }
 
 /** A setting, or undefined when it is empty or isn't one. */

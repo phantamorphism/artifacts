@@ -5,7 +5,7 @@ import { env } from "cloudflare:test";
 import { describe, expect, it, vi } from "vitest";
 import { checklist } from "../example/checklist";
 import { artifactWith } from "../src/artifact";
-import { command, defineType, EditError, escape, only } from "../src/contract";
+import { command, defineType, EditError, escape, only, query } from "../src/contract";
 import type { Doc, DocType, Edit } from "../src/contract";
 import { ChainCheck } from "../src/core/chain";
 import { readInput } from "../src/core/input";
@@ -32,7 +32,29 @@ const note = (more: Partial<DocType> = {}): DocType => ({
   start: (title) => `<note title="${title}"></note>`, title: (doc) => doc.nodes.get(doc.root)!.props.title ?? "", view: (doc) => `<p>${escape(doc.nodes.get(doc.root)!.children.map((c) => doc.nodes.get(c)!.props["#text"]).join(" "))}</p>`, ...more,
 });
 
+/** A note that can be asked for a line, and told one. */
+const asked = note({
+  queries: { query: query({ description: "One line.", input: { type: "object", required: ["nth"], properties: { nth: { type: "integer", minimum: 0 } } }, run(doc, { nth }) {
+    const id = doc.nodes.get(doc.root)!.children[nth]; if (!id) throw new EditError("no_such_node", "there is no such line"); return { text: doc.nodes.get(id)!.props["#text"]!, read: [id] };
+  } }) },
+  commands: { say: command({ description: "Say it otherwise.", input: { type: "object", required: ["id", "text"], properties: { id: { type: "string" }, text: { type: "string" } } }, run(edit, { id, text }) { edit.set(id, "#text", text); } }) },
+});
+
 describe("a type from outside the package", () => {
+  it("answers questions, also to somebody who may only view, and what an answer shows whole counts as read", () => on(fresh("list"), [asked], async (o) => {
+    await o.create(ann, "x", "note", "N", `<note title="N"><line>one</line><line>two</line></note>`);
+    const viewer = callerFor({ sub: "vic", kind: "agent", share: "view" }), first = idOf(o, "one");
+    expect(o.ask(ben, "main", "artifact_note_query", { nth: 1 })).toMatchObject({ ok: true, text: "two" });
+    expect(o.ask(ben, "main", "artifact_note_query", { nth: 9 })).toMatchObject({ ok: false, code: "no_such_node" });
+    expect(o.ask(ben, "main", "artifact_note_query", {})).toMatchObject({ ok: false, code: "bad_input" });
+    expect(o.ask(ben, "main", "artifact_other_query", {})).toMatchObject({ ok: false, code: "wrong_tool" });
+    // Only what the answer said it shows has been read.
+    expect(o.typeTool(ben, "main", "artifact_note_say", { id: first, text: "1" })).toMatchObject({ ok: false, code: "not_read" });
+    expect(o.typeTool(ben, "main", "artifact_note_say", { id: idOf(o, "two"), text: "2" })).toMatchObject({ ok: true });
+    expect(o.ask(viewer, "main", "artifact_note_query", { nth: 0 }).code).toBe(o.read(viewer, "main").code);
+    expect(o.log(person("reader"), "main")).toHaveLength(2);
+  }));
+
   it("is made, read, changed by its commands, and by the tools that every type has", () => on(fresh("list"), [checklist], async (o) => {
     expect(await o.create(ann, "x", "checklist", "Trip", LIST)).toMatchObject({ ok: true });
     const added: R = o.typeTool(ann, "main", "artifact_checklist_add", { items: ["Map", "<b>Rope</b>"] });
