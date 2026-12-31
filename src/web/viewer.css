@@ -95,10 +95,15 @@ button, input, select, textarea { font-family: inherit; }
 #toast.show { opacity: 1; } #toast.bad { background: light-dark(#8c1d15, #ffb4ab); color: light-dark(#fff, #3b0a06); }
 .offline #list header::after { content: "Not connected"; color: var(--bad); font-size: 13px; }
 
+/* The chat component has these colors. As a sidebar it leaves at least 600 pixels to the document, beside the list. */
+body { --chat-bg: var(--bg); --chat-side: var(--side); --chat-ink: var(--ink); --chat-soft: var(--soft); --chat-line: var(--line); --chat-accent: var(--accent); --chat-on-accent: var(--on-accent); --chat-mine: var(--side); --chat-bad: var(--bad); --chat-width: clamp(380px, 100vw - 872px, 640px); }
+.paneled { --chat-end: 360px; } .presenting chat-box { display: none; }
+@media (max-width: 1850px) { .paneled chat-box[form="sidebar"] { display: none; } } /* the panel has its place until it is closed */
+
 @media (max-width: 1100px) { #panel { position: fixed; inset: 0 0 0 auto; width: min(360px, 100vw); box-shadow: 0 0 40px #0004; z-index: 2; } }
 @media (max-width: 760px) {
   #fold { display: none; } #list { width: 100%; } #stage { display: none; } .reading #stage { display: flex; } .reading #list { display: none; }
   .back { display: block; width: 44px; padding: 0; } .bar { padding: 6px 12px; } .acts { gap: 0; } .glyph { width: 44px; } .bar :is(.version, .merge) { min-height: 40px; }
-  button, select { min-height: 44px; } #panel { width: 100vw; border: 0; } #list footer { padding-bottom: 28px; }
+  button, select { min-height: 44px; } #panel { width: 100vw; border: 0; } .paneled chat-box { display: none; } #list footer { padding-bottom: 28px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -11,5 +11,5 @@
     "noEmit": true,
     "paths": { "artifacts/type": ["./src/contract.ts"], "artifacts/client": ["./src/client.ts"], "artifacts/agent": ["./types/agent.d.ts"] }
   },
-  "include": ["src", "chat", "test", "worker-configuration.d.ts"]
+  "include": ["src", "chat", "chats", "test", "worker-configuration.d.ts"]
 }

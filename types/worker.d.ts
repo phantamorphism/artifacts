@@ -21,6 +21,8 @@ export interface ServeOptions {
   types?: DocType[];
   /** What answers in the viewer's chat, such as chat() from "artifacts/chat". Without it there is no chat, unless the page around the viewer brings one. */
   chat?: Chat;
+  /** Where the chat component is on this origin, such as "/chat". The viewer then has that chat, and not the one that `chat` gives. See "artifacts/chats". */
+  chats?: string;
 }
 export interface Served {
   /** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */

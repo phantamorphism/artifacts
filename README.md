@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. If Claude Code or Codex is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat](#the-chat) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. If Claude Code is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat of this server](#the-chat-of-this-server) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ### As a desktop app
 
@@ -33,7 +33,7 @@ npm start <path to>/artifacts
 
 - **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because workerd-desktop lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
-- **The chat works there too.** `app.json` starts the helper for Claude Code and Codex beside the app, over a Unix socket. It needs Node 22 or later, and without it only those two are missing. API keys and the other settings of [the chat](#the-chat) are secrets in the manager.
+- **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the manager.
 - **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
 - **Its documents are its own.** They are where workerd-desktop keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
@@ -243,7 +243,37 @@ Each document takes the steps it is missing when it is next opened, and the hist
 
 If you take a type away, its documents stay. They are in the list, can be shared and deleted, and say what is missing. They open again when the type is back. So a type's name is permanent.
 
-## The chat
+## The chat of this server
+
+`npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer. It floats over the document or stands beside it as a sidebar. Everybody has many chats, can search and delete them, and has one that starts, tells, reads and stops the others and goes on by itself when they are done.
+
+- **Chats belong to a person,** not to a document. They are kept on the server, and what is open goes along with each message. So give each person an ID of their own: whoever shares one shares the chats.
+- **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more, and the main chat stops going on by itself.
+- **Others see it at work** in a document only until its answer is done.
+- **A pass for one document** has chats of its own, and a pass that is only good for looking has none.
+- **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code` or `workers-ai`, or `off`. Without it, people pick in the chat. `codex` isn't there. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another.
+- **A page that brings an agent of its own** has the panel for that, as before.
+
+A host of its own takes it from `artifacts/chats`:
+
+```ts
+import { serveChats } from "artifacts/chats";
+
+const documents = serveArtifacts({ path: "/artifacts", chats: "/chat" }); // tells the viewer where the chat is
+const chats = serveChats({ path: "/chat", mount: "/artifacts", documents: (request, env) => documents.fetch(request, env) });
+export class Chat extends chats.Chat {}
+export class ChatDesk extends chats.Desk {}
+
+// in fetch: if the path starts with /chat/, return chats.fetch(request, env)
+```
+
+The viewer needs both on one origin. The Worker needs the bindings `CHATS` for `Chat` and `CHAT_DESKS` for `ChatDesk`, both in a migration under `new_sqlite_classes`, as in `wrangler.jsonc`. For Claude Code, start the helper of `chat-component/helper` beside the server and give the Worker its address as `CHAT_HELPER` and the secret between them as `CHAT_HELPER_SECRET`, as in `scripts/start.mjs`. That one is a package of its own, because it brings programs along.
+
+To run it beside another server of this kind, in a folder of its own: `npm start -- --port 8802`.
+
+## The earlier chat
+
+The chat that was in the viewer before. This server no longer uses it. It is still in the package for hosts that do, and nothing about it has changed. It needs no storage, remembers nothing after a reload, and knows Codex, which the other one doesn't.
 
 A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. The same chat makes new documents, under **New**.
 
@@ -282,7 +312,7 @@ const helper = await startHelper({ secret }); // the server's ARTIFACTS_SECRET
 leashed("wrangler", ["dev", "--var", `ARTIFACTS_CHAT_HELPER:${helper.address}`]);
 ```
 
-`npm start` does this, see `scripts/start.mjs`. `ARTIFACTS_CHAT_HELPER` can also be a service binding, such as an external server on a Unix socket in workerd. As a program of its own it is `node dist/helper.js --socket <path>`.
+`scripts/start.mjs` does the same for the chat component's helper. `ARTIFACTS_CHAT_HELPER` can also be a service binding, such as an external server on a Unix socket in workerd. As a program of its own it is `node dist/helper.js --socket <path>`.
 
 - **Nothing stays behind.** The helper lives in the process that starts it. When that ends, also when it is killed, every program it runs ends too. So does what you start with `leashed`. Stop in the chat ends the program at once, and so does closing the page.
 - **Only your server can use it.** It listens on this machine only, and takes only requests that are signed with a key made from `ARTIFACTS_SECRET`. Web pages are refused.
@@ -474,7 +504,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
-- **Conversations with an agent** are kept by nobody. The viewer forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
+- **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, the merge panel says it in words.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
@@ -495,7 +525,8 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `src/chat.ts`, `types/chat.d.ts` | The server's side of the chat, and what a plugin is |
-| `chat/` | The plugins, public as `artifacts/chat`, and the helper, public as `artifacts/helper` |
+| `chats/` | The chat component in the viewer, public as `artifacts/chats` |
+| `chat/` | The plugins of the earlier chat, public as `artifacts/chat`, and its helper, public as `artifacts/helper` |
 | `src/standalone.ts` | The server of `npm start`. Not in the package |
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |

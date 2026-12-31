@@ -34,8 +34,8 @@ describe("the frame around a document", () => {
 
   it("the page around it names the pages that may show it, and frames only this server", async () => {
     const policy = policyOf(await get("/view"));
-    expect(policy).toMatchObject({ "default-src": "'none'", "frame-src": `${base}/frame/`, "frame-ancestors": "'self'", "connect-src": `${base}/v1/ ${base}/live ws://localhost:8799/live` });
-    expect(policy["script-src"]).toBe(`${base}/viewer.js`);
+    expect(policy).toMatchObject({ "default-src": "'none'", "frame-src": `${base}/frame/`, "frame-ancestors": "'self'", "connect-src": `${base}/v1/ ${base}/live ws://localhost:8799/live ${base}/chat/ ws://localhost:8799/chat/` });
+    expect(policy["script-src"]).toBe(`${base}/viewer.js ${base}/chat/chat.js`);
     const page = await (await get("/view")).text();
     for (const [, file] of page.matchAll(/(?:src|href)="([^"]+)"/g)) expect((await get(file!)).status, file).toBe(200);
   });

@@ -72,7 +72,7 @@ const sum = (text) => { let hash = 0x811c9dc5; for (let i = 0; i < text.length; 
 const patched = (had, change) => (!change ? had : "full" in change ? change.full : sum(had) === change.sum ? applyLines(had, change.patch) : undefined);
 
 // ---- Where this page is, and what it was asked to show ----
-const { base = "", embedders = "" } = document.documentElement.dataset;
+const { base = "", embedders = "", chats: chatsAt } = document.documentElement.dataset;
 const asked = new URLSearchParams(location.hash.slice(1));
 const framed = parent !== window;
 if (asked.get("bar") === "0") document.body.classList.add("bare");
@@ -95,7 +95,7 @@ addEventListener("message", ({ source, origin, data: m }) => {
   if (m.artifacts === "pass") embedder.waiting.splice(0).forEach((resolve) => resolve(typeof m.pass === "string" ? m.pass.trim() : null));
   if (m.artifacts === "open" && typeof m.document === "string") go(m.document);
   if (m.artifacts === "agent" && typeof m.run === "string") Talk.hear(m);
-  if (m.artifacts === "theme") { theme = m.theme; paint(); open?.post({ artifact: "theme", theme }); }
+  if (m.artifacts === "theme") { theme = m.theme; paint(); chats.paint(); open?.post({ artifact: "theme", theme }); }
 });
 
 /** Puts what is asked for in the address bar, without a new step in the history. */
@@ -194,6 +194,8 @@ const live = {
     const response = await fetch(`${base}/v1/chat`, { headers: { authorization: `Bearer ${await passes.get()}` } });
     return response.ok ? response.json() : {};
   },
+  /** Whether the chat component is there for whoever has this pass. */
+  async mayChat(at) { return (await fetch(`${at}/me`, { headers: { authorization: `Bearer ${await passes.get()}` } })).ok; },
   /** Asks the server's chat, and goes through what it says, an event at a time. */
   async *ask(request, signal) {
     const response = await fetch(`${base}/v1/chat`, { method: "POST", body: JSON.stringify(request), headers: { authorization: `Bearer ${await passes.get()}`, "content-type": "application/json" }, signal });
@@ -412,6 +414,7 @@ function go(address, again = false) {
   // So that a reload, or a copy of the address, has the document that is on show.
   if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
   if (!open) { drawHome(); document.title = "Artifacts"; }
+  chats.look();
   drawList();
 }
 
@@ -445,7 +448,11 @@ function drawNew() {
     button.disabled = false;
     if (made.ok) go(made.document.name); else toast(made.text, true);
   } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("label", { htmlFor: "newfolder", textContent: "Folder" }), offer(folder), all, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
-  if (!chat || chat.problem) fillPanel("New document", form);
+  if (chats.box) {
+    const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
+    fillPanel("New document", h("form", { onsubmit: (e) => { e.preventDefault(); closePanel(); chats.box.say(`Make a new document: ${words.value.trim()}`); } },
+      h("label", { htmlFor: "newwords", textContent: "Say what to make" }), words, h("button", { className: "main", textContent: "Make it" })), h("h4", { textContent: "Or start with an empty one" }), form);
+  } else if (!chat || chat.problem) fillPanel("New document", form);
   else {
     const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
     const ask = h("form", { onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
@@ -629,7 +636,7 @@ class OpenDocument {
     } else if (m.artifact === "selected" && Array.isArray(m.ids) && typeof m.text === "string") {
       const ids = m.ids.filter((id) => typeof id === "string" && id.length <= 100).slice(0, 50);
       this.selection = ids.length || m.text ? { ids, text: m.text.slice(0, 2000) } : null;
-      this.talk?.drawAbout();
+      this.talk?.drawAbout(); chats.look();
     } else if (m.artifact === "at" && typeof m.id === "string") {
       this.cursor = m.id;
     } else if (m.artifact === "present" && m.on === false) {
@@ -678,9 +685,10 @@ class OpenDocument {
   // ---- Around the frame ----
   drawBar() {
     const i = this.info;
+    chats.look();
     const isDraft = this.draft !== "main";
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
-    const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || Date.now() - p.at < 60000)).map((p) => [p.name, p])).values()];
+    const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || (!p.done && Date.now() - p.at < 60000))).map((p) => [p.name, p])).values()];
     const edits = atLeast(i?.role, "edit"), { parts } = this;
     // A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. All are made once.
     const tool = (name, icon, onclick, { pressed, about = name, className = "" } = {}) => {
@@ -875,7 +883,7 @@ if (around) chat = {
   name: around,
   ask(run, request) { embedder.tell({ artifacts: "agent", run, request }); },
   stop(run) { embedder.tell({ artifacts: "agent-stop", run }); },
-}; else if (asked.get("chat") !== "0") Promise.resolve(net.chat?.()).then((found) => {
+}; else if (asked.get("chat") !== "0" && !chatsAt) Promise.resolve(net.chat?.()).then((found) => {
   if (typeof found?.name !== "string") return;
   const runs = new Map();
   chat = {
@@ -1017,6 +1025,46 @@ class Talk {
     }
   }
 }
+
+// ---- The chat component, on a server that has it ----
+// It is an element of its own, which floats over the viewer or stands beside it as a sidebar. This is all that the two know
+// of each other: the viewer says who is there and what is open, and hears when a new document is there to show. What an
+// agent changes arrives like any other change.
+const chats = {
+  box: null, label: undefined,
+  /** Not for somebody who may only look, nor where the page around the viewer brings an agent of its own or says no. */
+  async start() {
+    if (!chatsAt || !net.mayChat || around || asked.get("chat") === "0" || !(await net.mayChat(chatsAt))) return;
+    const script = h("script", { type: "module", src: `${chatsAt}/chat.js` });
+    document.head.append(script);
+    await customElements.whenDefined("chat-box");
+    const box = document.createElement("chat-box");
+    box.setAttribute("src", chatsAt);
+    box.pass = async () => { const pass = await passes.get(); if (!pass) this.end(); return pass ?? ""; };
+    box.context = () => this.open();
+    box.addEventListener("chat-host", ({ detail: { chat, name, detail } }) => { if (name === "open") this.show(chat, detail?.document); });
+    this.box = box;
+    this.paint();
+    document.body.append(box);
+  },
+  end() { this.box?.remove(); this.box = null; },
+  paint() { if (theme === "light" || theme === "dark") this.box?.setAttribute("theme", theme); else this.box?.removeAttribute("theme"); },
+  /** What goes along with a message: which document is open, and what is selected in it. People see the label, and can leave it out. */
+  open() {
+    if (!open?.info) return null;
+    const { address, name, info, at, selection } = open, title = info.title || name;
+    const about = !selection ? "" : selection.text ? `: “${selection.text.length > 60 ? `${selection.text.slice(0, 60)}…` : selection.text}”` : ", the part you are in";
+    return { label: title + about, text: JSON.stringify({ artifact: address, type: info.type, title, version: at ?? info.seq, ...(selection && { selected: selection }) }) };
+  },
+  /** Something else may be open or selected. */
+  look() { const label = this.open()?.label; if (label !== this.label) { this.label = label; this.box?.refresh(); } },
+  /** A document that an agent has just made. Whoever has gone on to something else isn't pulled away from it. */
+  show(chat, address) {
+    if (typeof address !== "string" || !/^[a-z0-9-]+$/.test(address)) return;
+    if (this.box.open && this.box.chat === chat && document.visibilityState === "visible") go(address); else toast(`A new document is there: ${address}`);
+  },
+};
+chats.start().catch(() => { /* then there is none */ });
 
 // ---- The side panel and messages ----
 let panel = null;

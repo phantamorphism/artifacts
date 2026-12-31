@@ -52,7 +52,7 @@ describe("the desktop app", () => {
     for (const { name, class_name } of cloudflare.durable_objects.bindings) assert.deepEqual(web.bindings[name], { object: class_name });
     for (const { new_sqlite_classes } of cloudflare.migrations) for (const name of new_sqlite_classes) assert.ok(web.objects[name], name);
     // The chat's helper is a file that is there and may be run, and the binding leads to it.
-    const { service } = web.bindings.ARTIFACTS_CHAT_HELPER;
+    const { service } = web.bindings.CHAT_HELPER;
     accessSync(new URL(app.services[service].command[0], root), constants.X_OK);
     assert.equal(app.access, undefined); // only its own windows, because /start asks nobody who they are
   });

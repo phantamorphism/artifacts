@@ -1,0 +1,95 @@
+// The chat component (github.com/phantamorphism/chat-component) in the place of the viewer's own chat: many chats for
+// each person, one that runs the others, floating or as a sidebar. This file is all that stands between the two. It says
+// who somebody is, by their pass, and gives whoever answers the documents' tools with that person's access.
+//
+//   const documents = serveArtifacts({ chats: "/chat" });        // tells the viewer where it is
+//   const chats = serveChats({ path: "/chat", documents: (request, env) => documents.fetch(request, env) });
+//   export class Chat extends chats.Chat {}  export class ChatDesk extends chats.Desk {}
+import { builtInAgents } from "chat-component/agents";
+import type { Agent } from "chat-component/agents";
+import { serveChat } from "chat-component/server";
+import type { Person, Served, Tool } from "chat-component/server";
+import { doing, LEFT_OUT, setting } from "../chat/work";
+import { mayChat } from "../src/chat";
+import { Artifacts } from "../src/client";
+import type { ArtifactsEnv } from "../src/env";
+import { CHAT, openPass, signPass } from "../src/pass";
+import type { Pass } from "../src/pass";
+
+export interface ChatsOptions {
+  /** Where the chat is. The same as `chats` in serveArtifacts. */
+  path?: string;
+  /** The server of the documents, and the path it is mounted at. */
+  documents(request: Request, env: any): Promise<Response>;
+  mount?: string;
+  /** The environment with ARTIFACTS_SECRET in it, for an app that keeps that somewhere else. */
+  ready?(env: any): Promise<ArtifactsEnv> | ArtifactsEnv;
+  /** What can answer. The component's own ones if left out. */
+  agents?: Agent[];
+}
+
+/** What a pass says, without what every pass says. It is kept with the chat, so that each answer has this person's access with every limit of their pass. */
+type Claims = Omit<Pass, "aud">;
+
+const INSTRUCTIONS = `This chat is beside the viewer of shared documents, called artifacts. The person sees a document change as you work on it.
+
+Change documents with the artifact_ tools, never by writing the new text into the chat. Your changes are made at once and in the person's name, and they can undo them. What they have open comes along as context, with its name under "artifact" and what they have selected in it. Read a document before you change it, also when you have read it for an earlier message, because others edit it too. Before you make or change a type for the first time, read its guide with artifact_guide. When they ask for something new, pick the type that suits it.
+
+Do what they asked and leave the rest of the document as it is. When you are done, say in a sentence or two what you changed. An agent in another chat has the same tools and doesn't know what is open here, so tell it the artifact's name.`;
+
+export function serveChats({ path = "/chat", mount = "", documents, ready = (env) => env, agents = builtInAgents }: ChatsOptions): Served {
+  const base = `http://artifacts${mount}`; // never leaves this Worker
+  /** Whether a pass counts: signed, not run out, not withdrawn. The documents' server knows that best. */
+  const counts = async (env: ArtifactsEnv, pass: string) => (await documents(new Request(`${base}/v1/types`, { headers: { authorization: `Bearer ${pass}` } }), env)).ok;
+
+  return serveChat({
+    path, instructions: INSTRUCTIONS, agents: agents.map(chosen),
+    async who(request, given): Promise<Person | null> {
+      if (setting(given, "ARTIFACTS_CHAT") === "off") return null;
+      const token = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1], env = await ready(given);
+      if (!token || !(await counts(env, token))) return null;
+      const { aud: _, ...pass } = await openPass(env.ARTIFACTS_SECRET, token) as unknown as Pass;
+      if (!mayChat(pass)) return null;
+      // A pass for one document has chats of its own, so it shows nothing that was said about others. No part before the last can hold a "|".
+      const desk = [pass.space ?? "main", pass.doc ? `doc:${pass.doc}` : pass.grant ? "granted" : "", pass.sub].join("|");
+      return { id: pass.sub, name: (pass.name ?? pass.sub).slice(0, 60), desk, until: pass.exp * 1000, with: pass satisfies Claims };
+    },
+    async tools(person, given, { agent, over }): Promise<Tool[]> {
+      const env = await ready(given), pass = person.with as Claims, { iat, exp, ...claims } = pass;
+      // The same pass again, made from what it says. So whoever is cut off, or whose pass has run out, loses the agent's hands too.
+      const own = await signPass(env.ARTIFACTS_SECRET, claims, exp - iat, iat * 1000);
+      const still = async () => { if (!(await counts(env, own))) throw new Error("Your access has ended. Open the document again from where you came from."); };
+      await still();
+      // A run of its own for each answer, because what it read for an earlier one may have changed since.
+      const session = new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: pass.space, fetch: (request) => documents(request, env) })
+        .as({ agent: CHAT, name: agent, for: { id: pass.sub, name: pass.name, groups: pass.groups }, session: crypto.randomUUID().slice(0, 8) }, { max: "edit", document: pass.doc, grant: pass.grant, share: pass.share });
+      // Others see it at work in a document for a minute after its last call, so it says when it has finished. If it can't any more, the minute does it.
+      const touched = new Set<string>(); // also where it was refused something, because it was there
+      over.addEventListener("abort", () => { for (const artifact of touched) session.call("artifact_wait", { artifact, seconds: 1, done: true }).catch(() => {}); });
+      let opened = false;
+      return (await session.tools()).filter((t) => !LEFT_OUT.has(t.name)).map(({ name, description, input_schema: input }) => ({
+        name, description, input, title: (asked) => doing(name, asked),
+        async run(asked) {
+          await still();
+          const { ok, code, text, note } = await session.call(name, asked), about = (asked as { artifact?: unknown } | null)?.artifact;
+          if (typeof about === "string") touched.add(about);
+          // The page shows the first document that is made.
+          const event = ok && name === "artifact_create" && !opened ? { name: "open", detail: { document: (asked as { artifact: string }).artifact } } : undefined;
+          if (event) opened = true;
+          return { text: [text, note].filter(Boolean).join("\n") || "Done.", failed: !ok && code !== "no_change", ...(event && { event }) };
+        },
+      }));
+    },
+  });
+}
+
+/** ARTIFACTS_CHAT names the only one that may answer, and ARTIFACTS_CHAT_MODEL is the model unless somebody picks another in the chat. */
+const chosen = (agent: Agent): Agent => ({
+  ...agent,
+  async find(env) {
+    const wanted = setting(env, "ARTIFACTS_CHAT"), model = setting(env, "ARTIFACTS_CHAT_MODEL");
+    if (wanted && wanted !== agent.name) return null;
+    const found = await agent.find(env);
+    return found && model ? { ...found, respond: (turn) => found.respond({ ...turn, model: turn.model ?? model }) } : found;
+  },
+});

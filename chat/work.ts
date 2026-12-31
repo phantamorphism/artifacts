@@ -5,7 +5,7 @@ import type { AgentEvent, Asked, Tools, ToolSpec } from "../types/chat";
 export const MAX_ROUNDS = 50;
 export const TOO_MANY = "This took too many steps, so I stopped. What is done is in the document.";
 /** Waiting for other agents and sending files from a shell make no sense in a chat. */
-const LEFT_OUT = new Set(["artifact_wait", "artifact_image"]);
+export const LEFT_OUT = new Set(["artifact_wait", "artifact_image"]);
 
 export const SYSTEM = `You work on shared documents, called artifacts, for the person you are talking to. They have a viewer open in which they see the document change as you work, with this chat beside it.
 
