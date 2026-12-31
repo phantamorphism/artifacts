@@ -3,7 +3,7 @@
 //   import { embedArtifact } from "artifacts/embed";
 //   const view = embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/api/artifact-pass").then((r) => r.text()) });
 //
-// With `agent`, the viewer has a place to talk to an agent of yours. You bring what answers:
+// With `agent`, an agent of yours answers in the viewer's chat, in place of the one that the server may have. You bring what answers:
 //
 //   agent: { name: "Helper", async *respond({ conversation, text, document, selection }, { signal }) { yield "I'm on it."; … } }
 //
@@ -12,7 +12,7 @@
 export function embedArtifact(element, { url, pass, document: name, bar = true, fit = false, theme, agent, onState, onClosed, title = "Document" }) {
   const base = new URL(url.replace(/\/?$/, "/"), location.href);
   const frame = window.document.createElement("iframe");
-  const options = new URLSearchParams({ ...(name && { doc: name }), ...(!bar && { bar: "0" }), ...(fit && { fit: "1" }), ...(theme && { theme }), ...(agent && { agent: agent.name || "Agent" }) });
+  const options = new URLSearchParams({ ...(name && { doc: name }), ...(!bar && { bar: "0" }), ...(fit && { fit: "1" }), ...(theme && { theme }), ...(agent ? { agent: agent.name || "Agent" } : agent === false && { chat: "0" }) });
   frame.src = `${new URL("view", base)}#${options}`;
   frame.title = title;
   frame.allow = "fullscreen";

@@ -157,6 +157,27 @@ const live = {
     const response = await fetch(`${base}/v1/documents/${name}/images`, { method: "POST", body: file, headers: { authorization: `Bearer ${await passes.get()}` } });
     return response.json();
   },
+  /** Who answers in the chat of this server: { name, problem }. No name: nobody. */
+  async chat() {
+    const response = await fetch(`${base}/v1/chat`, { headers: { authorization: `Bearer ${await passes.get()}` } });
+    return response.ok ? response.json() : {};
+  },
+  /** Asks the server's chat, and goes through what it says, an event at a time. */
+  async *ask(request, signal) {
+    const response = await fetch(`${base}/v1/chat`, { method: "POST", body: JSON.stringify(request), headers: { authorization: `Bearer ${await passes.get()}`, "content-type": "application/json" }, signal });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).text ?? `The server answered ${response.status}.`);
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let rest = "";
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        const lines = (rest + (done ? "" : decoder.decode(value, { stream: true }))).split("\n");
+        rest = done ? "" : lines.pop();
+        for (const line of lines) if (line) { const event = JSON.parse(line); if (event.error) throw new Error(event.error); yield event; }
+        if (done) return;
+      }
+    } finally { reader.cancel().catch(() => {}); }
+  },
 };
 const net = window.artifactRecording ?? live;
 
@@ -349,9 +370,12 @@ function drawMoveFolder(from) {
 // ---- One document ----
 function go(address, again = false) {
   if (open?.address === address && !again) return;
+  // The chat stays where it is, and goes on about the next document. Not where it would lie on top of that.
+  const chatting = panel === "agent" && !window.matchMedia?.("(max-width: 1100px)").matches;
   open?.close();
   closePanel();
   open = address ? new OpenDocument(address) : null;
+  if (open && chatting) open.chat(false);
   document.body.classList.toggle("reading", !!open);
   // So that a reload, or a copy of the address, has the document that is on show.
   if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
@@ -389,13 +413,13 @@ function drawNew() {
     button.disabled = false;
     if (made.ok) go(made.document.name); else toast(made.text, true);
   } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("label", { htmlFor: "newfolder", textContent: "Folder" }), offer(folder), all, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
-  if (!agentName) fillPanel("New document", form);
+  if (!chat || chat.problem) fillPanel("New document", form);
   else {
     const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
     const ask = h("form", { onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
-      h("label", { htmlFor: "newwords", textContent: `Tell ${agentName} what to make` }), words, h("button", { className: "main", textContent: `Ask ${agentName}` }));
+      h("label", { htmlFor: "newwords", textContent: "Say what to make" }), words, h("button", { className: "main", textContent: "Make it" }));
     // A conversation that hasn't come to a document yet has no other place to be found again.
-    const back = Talk.fresh && h("button", { type: "button", textContent: `Back to what you asked ${agentName}`, onclick: () => Talk.fresh.open() });
+    const back = Talk.fresh && h("button", { type: "button", textContent: "Back to the chat", onclick: () => Talk.fresh.open() });
     fillPanel("New document", back, ask, h("h4", { textContent: "Or start with an empty one" }), form);
   }
   $("panel").querySelector("textarea, input").focus();
@@ -640,7 +664,7 @@ class OpenDocument {
       h("div", { className: "title" }, !alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
       h("div", { className: "people" }, people.map(chip)),
       h("div", { className: "tools" }, pick,
-        i && agentName && h("button", { className: "main", textContent: `Ask ${agentName}`, ariaPressed: this.talking, onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.askAgent(); } }),
+        i && chat && h("button", { className: "main", textContent: "Chat", ariaPressed: String(this.talking), onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); } }),
         typeOf(i?.type)?.presents && h("button", { textContent: "Present", onclick: () => this.presentation(true) }),
         this.canEdit && typeOf(i.type)?.pictures && [file, h("button", { textContent: "Add picture", onclick: () => file.click() })],
         this.canEdit && h("button", { textContent: "Undo", title: "Take back your own last change", onclick: () => this.undo() }),
@@ -654,7 +678,7 @@ class OpenDocument {
     let mine = false; // the change that made the version on show. By name, so the server has the last word
     if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
     if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(this.comparing ? `What has changed since ${e.who}'s change on ${when(e.ts)}.` : `An earlier version: after ${e.who}'s change on ${when(e.ts)}.`);
-      mine = e.who === me && !e.for && e.tool !== "artifact_create" && e.undone === undefined && !i.history.some((x) => x.undone === e.seq); }
+      mine = (e.chat ? e.for === me : e.who === me && !e.for) && e.tool !== "artifact_create" && e.undone === undefined && !i.history.some((x) => x.undone === e.seq); }
     else if (this.effect) say.push(...this.sayEffect());
     else if (isDraft && i) say.push(i.merged ? "This draft has been merged. It can't be changed any more." : "This is a draft. Nothing here is in the main document until you merge it.");
     this.notice.hidden = !say.length;
@@ -679,9 +703,9 @@ class OpenDocument {
   /** The conversation about this document. It goes on while the panel is closed, and starts anew when the page does. */
   get talk() { return Talk.about.get(this.address); }
   get talking() { return !!this.talk?.showing; }
-  askAgent() {
+  chat(focus = true) {
     if (!this.talk) Talk.about.set(this.address, new Talk());
-    this.talk.open();
+    this.talk.open(focus);
     this.drawBar();
   }
 
@@ -770,12 +794,35 @@ class OpenDocument {
   }
 }
 
-// ---- An agent that belongs to the page around this one ----
-// There is no agent in here. This is only where people talk to one: what somebody writes goes to the page around, with
-// the document and what they have selected, and what comes back is shown. The page's adapter decides what an agent is.
-// An agent changes documents with its own tools and its own pass, so whatever it does arrives like any other change.
-// No message on this channel changes anything. Without a page around, or without an adapter in it, none of this shows.
-const agentName = framed ? (asked.get("agent") ?? "").trim().slice(0, 60) : "";
+// ---- The chat ----
+// There is no agent in here. This is only where people talk to one: what somebody writes goes out, with the document and
+// what they have selected, and what comes back is shown. It goes to the page around this one if that has brought an agent,
+// and otherwise to the server, if that has one. An agent changes documents with its own tools and its own pass, so whatever
+// it does arrives like any other change. Nothing that is said here changes anything. With nobody to talk to, none of this shows.
+/** { name, problem, ask(run, request, before), stop(run) } */
+let chat = null;
+const around = framed ? (asked.get("agent") ?? "").trim().slice(0, 60) : "";
+if (around) chat = {
+  name: around,
+  ask(run, request) { embedder.tell({ artifacts: "agent", run, request }); },
+  stop(run) { embedder.tell({ artifacts: "agent-stop", run }); },
+}; else if (asked.get("chat") !== "0") Promise.resolve(net.chat?.()).then((found) => {
+  if (typeof found?.name !== "string") return;
+  const runs = new Map();
+  chat = {
+    name: found.name.slice(0, 60), problem: found.problem, own: true,
+    async ask(run, request, before) {
+      const stop = new AbortController();
+      runs.set(run, stop);
+      try {
+        for await (const event of net.ask({ ...request, before }, stop.signal)) Talk.hear({ run, event });
+        Talk.hear({ run, end: true });
+      } catch (e) { Talk.hear({ run, end: true, error: String(e?.message ?? e) }); } finally { runs.delete(run); }
+    },
+    stop(run) { runs.get(run)?.abort(); },
+  };
+  open?.drawBar();
+}, () => { /* then there is none */ });
 
 class Talk {
   /** By the address of the document. One that is to make a document gets its place here when the document is there. */
@@ -792,10 +839,13 @@ class Talk {
   constructor() {
     this.id = newId();
     this.run = null;
+    /** What was said, for a server that keeps nothing. */
+    this.before = [];
+    this.answer = "";
     this.log = h("div", { className: "talk" });
     this.log.setAttribute("role", "log");
     this.about = h("div", { className: "about", hidden: true });
-    this.words = h("textarea", { rows: 3, required: true, label: `Message to ${agentName}`, placeholder: "What should change?",
+    this.words = h("textarea", { rows: 3, required: true, label: `Message to ${chat.name}`, placeholder: "What should change?",
       onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(this.words.value); } } });
     this.go = h("button", { className: "main", textContent: "Send" });
     this.halt = h("button", { type: "button", textContent: "Stop", hidden: true, onclick: () => this.stop() });
@@ -803,13 +853,16 @@ class Talk {
   }
   /** The document this is about, when it is the one on show. */
   get here() { return open?.talk === this && open.info ? open : null; }
-  open() {
+  open(focus = true) {
     panel = "agent";
-    fillPanel(agentName, this.log, this.form);
+    const { name, problem, own } = chat;
+    if (!this.log.childElementCount) this.log.append(this.hint = problem ? h("p", { className: "failed", textContent: problem })
+      : h("p", { className: "note", textContent: own ? `${name} answers here. What you ask for is changed in the document right away, and Undo takes it back.` : `${name} answers here.` }));
+    fillPanel("Chat", this.log, !problem && this.form);
     drawList();
     this.drawAbout();
     this.down();
-    this.words.focus();
+    if (focus) this.words.focus();
   }
   get showing() { return panel === "agent" && this.log.isConnected; }
   down() { if (this.showing) $("panel").scrollTop = $("panel").scrollHeight; }
@@ -830,28 +883,33 @@ class Talk {
     if (!text || this.run) return;
     const { here } = this;
     this.options?.remove();
+    this.hint?.remove(); this.hint = null;
     this.line("mine", text);
     this.words.value = "";
     this.run = newId();
     this.said = null; this.quiet = true;
     Talk.runs.set(this.run, this);
     const info = here?.info;
-    embedder.tell({ artifacts: "agent", run: this.run, request: { conversation: this.id, text,
-      document: info ? { address: here.address, type: info.type, title: info.title, version: here.at ?? info.seq } : null,
-      selection: here?.selection ?? null } });
+    const before = this.before.slice(-40);
+    this.before.push({ from: "person", text });
     this.busy(true);
+    chat.ask(this.run, { conversation: this.id, text,
+      document: info ? { address: here.address, type: info.type, title: info.title, version: here.at ?? info.seq } : null,
+      selection: here?.selection ?? null }, before);
   }
   busy(on) { this.go.hidden = on; this.halt.hidden = !on; this.log.setAttribute("aria-busy", String(on)); }
   stop() {
     const { run } = this;
     if (!run) return;
-    embedder.tell({ artifacts: "agent-stop", run });
+    chat.stop(run);
     this.end(run, null, "Stopped.");
   }
   end(run, error, note) {
     Talk.runs.delete(run);
     if (this.run !== run) return;
     this.run = null;
+    if (this.answer.trim()) this.before.push({ from: "agent", text: this.answer.trim() });
+    this.answer = "";
     this.doing?.remove(); this.doing = null;
     if (error) this.line("failed", `It didn't work: ${error.slice(0, 500)}`); else if (note || this.quiet) this.line("note", note ?? "Done.");
     this.busy(false);
@@ -860,7 +918,12 @@ class Talk {
   take({ type, text, options, document: address }) {
     if (type === "text" && typeof text === "string") {
       this.quiet = false;
-      if (!this.said) this.said = this.line("theirs", "");
+      this.answer += text;
+      if (!this.said) {
+        text = text.trimStart(); // a paragraph of its own already keeps its distance
+        if (!text) return;
+        this.said = this.line("theirs", "");
+      }
       this.said.append(text);
       if (this.doing) this.log.append(this.doing);
       this.down();
@@ -871,16 +934,17 @@ class Talk {
     } else if (type === "question" && typeof text === "string") {
       this.quiet = false;
       this.said = null;
+      this.answer += `\n\n${text}`;
       this.line("theirs", text);
       const picks = (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o).slice(0, 6);
       if (picks.length) this.log.append(this.options = h("div", { className: "options" }, picks.map((o) => h("button", { type: "button", textContent: o, onclick: () => this.send(o) }))));
-      if (this.showing) this.down(); else toast(`${agentName} asks: ${text.slice(0, 200)}`);
+      if (this.showing) this.down(); else toast(`${chat.name} asks: ${text.slice(0, 200)}`);
     } else if (type === "open" && typeof address === "string" && /^[a-z0-9-]+(@[a-z0-9-]+)?$/.test(address)) {
       const { showing } = this;
       if (Talk.fresh === this) Talk.fresh = null;
       if (!Talk.about.has(address)) Talk.about.set(address, this);
       // Whoever has gone on to something else isn't pulled away from it.
-      if (showing) { go(address); open.askAgent(); } else toast(`${agentName} has made something: ${address}`);
+      if (showing) { go(address); open.chat(); } else toast(`${chat.name} has made something: ${address}`);
     }
   }
 }

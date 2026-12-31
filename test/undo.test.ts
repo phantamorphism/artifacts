@@ -2,6 +2,7 @@
 import { evictDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { checklist } from "../example/checklist";
+import type { Caller } from "../src/access";
 import { artifactWith } from "../src/artifact";
 import type { MergeReport } from "../src/artifact";
 import { Types } from "../src/registry";
@@ -220,6 +221,42 @@ describe("drafts and merging", () => {
     ok(await doc.edits("ann", [{ old_string: "Costs", new_string: "Prices", replace_all: true }], undefined, "d"));
     ok(await undo("ann", undefined, "d"));
     expect((await doc.stub.merge(agent("ann"), "d", false) as unknown as { merge: MergeReport }).merge.recheck).toEqual([]);
+  });
+});
+
+describe("what the viewer's chat did for somebody", () => {
+  const mia = person("mia");
+  /** A run of the chat for somebody, as src/chat.ts makes one. */
+  const chat = (who: string, run: string, sub = "chat") => callerFor({ kind: "agent", sub, name: "Claude Code", for: { id: who, name: who } }, run);
+  const does = async (caller: Caller, from: string, to: string) => { await doc.stub.read(caller, "main"); return (await doc.stub.edit(caller, "main", [{ old_string: from, new_string: to }])) as R; };
+  it("counts as theirs, whichever run it was, and the next undo takes what they did themselves", async () => {
+    ok(await does(mia, "Late", "Very late"));
+    ok(await does(chat("mia", "r1"), "monthly", "weekly"));
+    ok(await does(chat("mia", "r2"), "ten percent", "a third"));
+    ok(await doc.stub.undo(mia, "main") as R);
+    expect(await doc.markup()).toContain("ten percent");
+    ok(await doc.stub.undo(mia, "main") as R);
+    expect(await doc.markup()).toContain("monthly");
+    ok(await doc.stub.undo(mia, "main") as R);
+    expect(await doc.markup()).toBe(start);
+    expect((await doc.stub.undo(mia, "main") as R).code).toBe("no_change");
+    await doc.sound();
+  });
+  it("the chat takes back what it did for them before, and never what they typed", async () => {
+    ok(await does(chat("mia", "r1"), "monthly", "weekly"));
+    ok(await does(mia, "Late", "Very late"));
+    ok(await doc.stub.undo(chat("mia", "r2"), "main") as R);
+    expect(await doc.markup()).toContain("monthly");
+    expect(await doc.markup()).toContain("Very late");
+    expect((await doc.stub.undo(chat("mia", "r2"), "main") as R).code).toBe("no_change");
+  });
+  it("isn't anybody else's, and other agents of theirs aren't the chat", async () => {
+    ok(await does(chat("mia", "r1"), "monthly", "weekly"));
+    for (const other of [person("mia2"), person("mi"), chat("mia2", "r1"), chat("mia", "r1", "writer")]) expect((await doc.stub.undo(other, "main") as R).code).toBe("no_change");
+    ok(await does(chat("mia", "r1", "writer"), "Late", "Very late"));
+    ok(await doc.stub.undo(mia, "main") as R);
+    expect(await doc.markup()).toContain("Very late");
+    expect((await doc.stub.undo(mia, "main", 3) as R).code).toBe("not_allowed");
   });
 });
 

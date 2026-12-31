@@ -344,9 +344,10 @@ describe("the viewer", () => {
   const HOST = "https://host.example";
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
+   * chat: what the server says about its chat. What it is asked is in net.requests, and net.replies says what it answers.
    * address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
    */
-  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined } = {}) => {
+  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat } = {}) => {
     const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
     const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
     open.push(dom);
@@ -364,6 +365,11 @@ describe("the viewer", () => {
     net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
     net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
     net.fill = (frame, type) => net.frames.push({ frame, type });
+    if (chat) {
+      net.requests = [];
+      net.chat = async () => chat;
+      net.ask = async function* (request, signal) { net.requests.push({ ...structuredClone(request), signal }); yield* net.reply?.(request, signal) ?? []; };
+    }
     window.artifactRecording = net;
     window.structuredClone = structuredClone;
     net.create = async (document) => { net.made = [...net.made ?? [], document]; return net.answers?.shift() ?? { ok: true, document }; };
@@ -910,20 +916,20 @@ describe("the viewer", () => {
   describe("the agent beside a document", () => {
     const talking = async (first = hello) => {
       const v = await view(first, { agent: "Helper" });
-      v.button("Ask Helper").click();
+      v.button("Chat").click();
       v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
       v.say = (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); return v.told.at(-1); };
       v.event = (run, event) => v.fromHost({ artifacts: "agent", run, event });
       return v;
     };
     it("isn't there without an adapter, and an address alone doesn't make one", async () => {
-      assert.equal((await view()).document.body.textContent.includes("Ask "), false);
+      assert.equal((await view()).button("Chat"), undefined);
       const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]"), { url: "http://localhost:8799/view#agent=Helper", runScripts: "outside-only" });
       open.push(dom);
       dom.window.artifactRecording = { list() {}, open: (_a, fn) => { fn(structuredClone(hello)); return { send() {}, close() {} }; }, fill() {} };
       dom.window.eval(file("viewer.js"));
       dom.window.artifactViewer.go("plan");
-      assert.equal(dom.window.document.body.textContent.includes("Ask Helper"), false);
+      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.textContent === "Chat"), false);
     });
     it("gets the words, the document and what is selected, and shows what comes back", async () => {
       const v = await talking();
@@ -1006,7 +1012,7 @@ describe("the viewer", () => {
       v.fromHost({ artifacts: "agent", run, end: true });
       assert.match(v.document.querySelector("#toast").textContent, /Helper asks: For whom\?/);
       v.button("New").click();
-      v.button("Back to what you asked Helper").click();
+      v.button("Back to the chat").click();
       v.button("Leo").click();
       assert.equal(v.told.at(-1).request.text, "Leo");
     });
@@ -1016,8 +1022,92 @@ describe("the viewer", () => {
       v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
       assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
       v.button("History").click();
-      v.button("Ask Helper").click();
+      v.button("Chat").click();
       assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
+    });
+  });
+
+  describe("the chat of the server", () => {
+    const chatting = async (chat = { name: "Claude Code" }, first = hello) => {
+      const v = await view(first, { chat });
+      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
+      v.say = async (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); await tick(5); };
+      return v;
+    };
+    it("is there when the server has one, says who answers, and sends along what was said before", async () => {
+      const v = await chatting();
+      v.button("Chat").click();
+      assert.match(v.log()[0].join(), /^note,Claude Code answers here\./);
+      v.net.reply = async function* () { yield { type: "activity", text: "Reading plan" }; yield { type: "text", text: "\n\n" }; yield { type: "text", text: "Do" }; yield { type: "text", text: "ne." }; };
+      await v.say("Make it shorter");
+      assert.deepEqual(v.log(), [["mine", "Make it shorter"], ["theirs", "Done."]]);
+      v.net.reply = async function* () { yield { type: "question", text: "Which one?", options: ["This"] }; };
+      await v.say("And now?");
+      v.net.reply = async function* () { throw new Error("no luck"); };
+      v.button("This").click();
+      await tick(5);
+      assert.match(v.log().at(-1).join(), /^failed,.*no luck/);
+      same(v.net.requests.map((r) => [r.text, r.document.address, r.before.map((b) => `${b.from}: ${b.text}`)]), [["Make it shorter", "plan", []], ["And now?", "plan", ["person: Make it shorter", "agent: Done."]], ["This", "plan", ["person: Make it shorter", "agent: Done.", "person: And now?", "agent: Which one?"]]]);
+      assert.deepEqual(real(v.sent), []);
+      assert.deepEqual(v.told, []);
+    });
+    it("Stop ends the request, and nothing it says after that is shown", async () => {
+      const v = await chatting();
+      v.button("Chat").click();
+      v.net.reply = async function* (_r, signal) { yield { type: "text", text: "Once" }; await new Promise((r) => signal.addEventListener("abort", r)); yield { type: "text", text: " upon" }; };
+      await v.say("Write a book");
+      v.button("Stop").click();
+      await tick(5);
+      assert.equal(v.net.requests[0].signal.aborted, true);
+      assert.deepEqual(v.log(), [["mine", "Write a book"], ["theirs", "Once"], ["note", "Stopped."]]);
+    });
+    it("stays open from one document to the next, with a conversation for each", async () => {
+      const v = await chatting();
+      let narrow = false;
+      v.window.matchMedia = () => ({ matches: narrow });
+      v.button("Chat").click();
+      await v.say("About the plan");
+      v.window.artifactViewer.go("other");
+      await tick(5);
+      assert.equal(v.document.querySelector("#panel h3").textContent, "Chat");
+      assert.equal(v.log().length, 1); // only who answers
+      assert.notEqual(v.document.activeElement.tagName, "TEXTAREA");
+      v.window.artifactViewer.go("plan");
+      await tick(5);
+      assert.deepEqual(v.log()[0], ["mine", "About the plan"]);
+      narrow = true; // there it would lie on top of the document
+      v.window.artifactViewer.go("other");
+      assert.equal(v.document.querySelector("#panel").hidden, true);
+      narrow = false;
+      v.window.artifactViewer.go("plan");
+      assert.equal(v.document.querySelector("#panel").hidden, true); // it was closed
+    });
+    it("says what is wrong when the one that was asked for isn't there, and takes no words", async () => {
+      const v = await chatting({ name: "Chat", problem: "ARTIFACTS_CHAT is codex. It needs the helper." });
+      v.button("Chat").click();
+      assert.deepEqual(v.log(), [["failed", "ARTIFACTS_CHAT is codex. It needs the helper."]]);
+      assert.equal(v.document.querySelector("#panel textarea"), null);
+    });
+    it("isn't there without one, when the page around says no, and gives way to that page's agent", async () => {
+      assert.equal((await chatting({ name: null })).button("Chat"), undefined);
+      assert.equal((await view(hello, { chat: { name: "Claude Code" }, address: "doc=plan&chat=0" })).button("Chat"), undefined);
+      const v = await view(hello, { chat: { name: "Claude Code" }, agent: "Helper" });
+      v.button("Chat").click();
+      v.type("#panel textarea", "x"); v.submit("#panel textarea");
+      assert.deepEqual([v.net.requests.length, v.told.at(-1).request.text], [0, "x"]);
+    });
+    it("what it did for the reader can be undone by them in the history, and what it did for others can't", async () => {
+      const did = (seq, who, more) => ({ ...entry(seq, who), ...more });
+      const v = await chatting(undefined, { ...hello, seq: 4, history: [entry(1, "ann"), did(2, "Claude Code", { chat: true, for: "Mia" }), did(3, "Claude Code", { chat: true, for: "Leo" }), did(4, "Claude", { for: "Mia" })] });
+      v.button("History").click();
+      const offers = [];
+      for (const at of [2, 3]) {
+        v.button("History").click(); if (!v.document.querySelector(".history")) v.button("History").click();
+        v.document.querySelectorAll(".history button")[4 - at].click();
+        await tick();
+        offers.push(!!v.button("Undo this change"));
+      }
+      assert.deepEqual(offers, [true, false]);
     });
   });
 
@@ -1074,6 +1164,8 @@ describe("the page around the viewer", () => {
     p.send({ artifacts: "agent", run: "1", request: {} });
     await tick(5);
     assert.deepEqual(p.got, []);
+    assert.doesNotMatch(p.src, /chat/); // the server's may still answer
+    assert.match(page(false).src, /#chat=0$/); // unless the page says no
   });
 });
 

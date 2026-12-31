@@ -40,6 +40,8 @@ export class PassError extends Error {
   constructor(readonly why: Refusal, message: string) { super(message); }
 }
 
+/** The agent behind the viewer's chat, whatever model that is. People ask it for changes and watch, so what it changes for somebody counts as theirs when they undo. */
+export const CHAT = "chat";
 const MIN_SECRET = 32;
 const MAX_TOKEN = 4000;
 const SKEW = 30; // seconds that two servers' clocks may differ
@@ -52,6 +54,12 @@ export function secretsOf(secret: string | undefined): string[] {
   if (!all.length || all.some((s) => s.length < MIN_SECRET)) throw new Error(`ARTIFACTS_SECRET must be at least ${MIN_SECRET} characters. Make one with: openssl rand -hex 32`);
   return all;
 }
+
+/**
+ * The key between a server and the helper that runs programs for its chat. It is made from the secret, so there is no second
+ * one to keep. What is signed with it is no pass here, so whoever overhears it, or takes the helper's place, has nothing.
+ */
+export const helperKey = (secret: string | undefined): string => secretsOf(secret).map((s) => `${s}:helper`).join(" ");
 
 export async function signPass(secret: string, pass: Omit<Pass, "aud" | "iat" | "exp">, seconds: number, now = Date.now()): Promise<string> {
   const iat = Math.floor(now / 1000);

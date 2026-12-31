@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import type { Chat } from "./chat.js";
 import type { DocType } from "./type.js";
 
 /** What your Worker has to provide. The names are fixed. */
@@ -18,6 +19,8 @@ export interface ServeOptions {
    * of your own, export classes made from the two that serveArtifacts returns, because the documents have to know the types too.
    */
   types?: DocType[];
+  /** What answers in the viewer's chat, such as chat() from "artifacts/chat". Without it there is no chat, unless the page around the viewer brings one. */
+  chat?: Chat;
 }
 export interface Served {
   /** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */

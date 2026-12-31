@@ -1,7 +1,7 @@
 // One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { atLeast, changeAccess, firstAccess, mayCreate, NAME, roleIn } from "./access";
+import { atLeast, byChat, changeAccess, firstAccess, isOwn, mayCreate, NAME, roleIn } from "./access";
 import type { Access, AccessChange, Caller, Role } from "./access";
 import { finder } from "./core/find";
 import { merge } from "./core/merge";
@@ -472,7 +472,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private ownChange(type: DocType, line: Line, me: string, seq: number): { seq: number; merged: Merge } {
     const change = Number.isInteger(seq) ? this.store.change(line.name, seq) : null;
     if (!change) throw new EditError("bad_input", `there is no change ${seq} here. artifact_history lists them.`);
-    if (change.who !== me) throw new EditError("not_allowed", `change ${seq} is ${signed(change)}'s. Undo takes back only your own.`);
+    if (!isOwn(me, change.who)) throw new EditError("not_allowed", `change ${seq} is ${signed(change)}'s. Undo takes back only your own.`);
     if (entry(change).undone !== undefined) throw new EditError("bad_input", `change ${seq} took something back itself, and that can't be undone. artifact_restore goes back to the version before it.`);
     if (this.store.by(me, line.name).some((c) => c.undone === seq)) throw new EditError("no_change", `Change ${seq} has already been taken back.`);
     return { seq, merged: this.without(type, line, me, seq) };
@@ -494,7 +494,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const parts = new Set(nodes.flatMap((id) => [id, ...docs.flatMap((doc) => (doc.nodes.has(id) ? subtree(doc, id) : []))]));
     const mine = this.store.by(me, line.name), settled = new Set(mine.flatMap((c) => (c.undone === null ? [] : [c.seq, c.undone])));
     const names = new Set<string>();
-    for (const c of this.store.each(line.name, seq)) if (!settled.has(c.seq) && c.ops.some((op) => parts.has(op.id) || ("parent" in op && parts.has(op.parent ?? "")))) names.add(c.who === me ? "you" : signed(c));
+    for (const c of this.store.each(line.name, seq)) if (!settled.has(c.seq) && c.ops.some((op) => parts.has(op.id) || ("parent" in op && parts.has(op.parent ?? "")))) names.add(isOwn(me, c.who) ? "you" : signed(c));
     const all = [...names];
     return `${all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : all[0] ?? "somebody"} ${all.length > 1 || all[0] === "you" ? "have" : "has"}`;
   }
@@ -1288,7 +1288,7 @@ const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.inse
 /** What the history says about a command, worked out once and stored with it, because its operations can be large. */
 const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
 /** One command, as the viewer lists it. */
-const entry = ({ seq, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number }) });
+const entry = ({ seq, who, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), ...(byChat(who) && { chat: true }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number }) });
 
 const deed = (c: Brief): string => { const { what, draft, version, undone } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : undone !== undefined ? `took back change ${undone}: ${what}` : c.tool === UPGRADE ? `brought it up to version ${version} of its type` : what; };
 

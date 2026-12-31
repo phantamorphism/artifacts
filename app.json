@@ -13,9 +13,18 @@
         "ARTIFACTS": { "object": "Artifact" },
         "ARTIFACT_INDEX": { "object": "ArtifactIndex" },
         "DESK": { "object": "Desk" },
-        "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" }
+        "ARTIFACTS_CHAT_HELPER": { "service": "chat-helper" },
+        "ARTIFACTS_CHAT": { "secret": "ARTIFACTS_CHAT" },
+        "ARTIFACTS_CHAT_MODEL": { "secret": "ARTIFACTS_CHAT_MODEL" },
+        "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" },
+        "OPENAI_API_KEY": { "secret": "OPENAI_API_KEY" },
+        "OPENAI_BASE_URL": { "secret": "OPENAI_BASE_URL" },
+        "OPENROUTER_API_KEY": { "secret": "OPENROUTER_API_KEY" }
       }
     }
+  },
+  "services": {
+    "chat-helper": { "command": ["./scripts/desktop-helper.sh"] }
   },
   "windows": {
     "main": { "title": "Artifacts", "path": "/start", "width": 1200, "height": 820 }
