@@ -83,7 +83,7 @@ import { embedArtifact } from "artifacts/embed"; // without a bundler: "/artifac
 embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/artifact-pass").then((r) => r.text()) });
 ```
 
-Leave out `document` and it shows everything that person has access to, in its folders, with a search. The element needs a height, or set `fit: true`.
+With `document` it shows that one and no list. Leave it out and it shows everything that person has access to, in its folders, with a search, in a sidebar that they can put away. The element needs a height, or set `fit: true`.
 
 ### 4. Let agents in
 
@@ -375,7 +375,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
 | `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]` |
-| `/view#doc=<name>&pass=<pass>` | The viewer on its own, such as for a web view in a native app |
+| `/view#doc=<name>&pass=<pass>` | The viewer on its own, with that document open and the list of the others beside it. A pass that is limited to the document, as `link(who, { document })` makes, shows it alone, such as in a web view in a native app or for a guest |
 
 ## Safety
 

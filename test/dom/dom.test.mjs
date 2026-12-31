@@ -342,20 +342,24 @@ describe("the viewer", () => {
 
   const TYPES = [["html", "Document", { pictures: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
   const HOST = "https://host.example";
-  /** agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told. */
-  const view = async (first = hello, { agent, list = false } = {}) => {
+  /**
+   * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
+   * address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
+   */
+  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined } = {}) => {
     const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
-    const dom = new JSDOM(page, { url: `http://localhost:8799/view${agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
+    const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
     open.push(dom);
     const { window } = dom;
     const told = [];
     const around = { postMessage: (m, origin) => told.push({ ...m, origin }) };
-    if (agent) Object.defineProperty(window, "parent", { value: around });
+    if (inPage) Object.defineProperty(window, "parent", { value: around });
+    if (folded) window.localStorage.setItem("folded", "1");
     window.Element.prototype.scrollIntoView = () => {};
     const sent = [];
     const net = { frames: [] };
     net.asked = [];
-    net.list = (fn) => { net.toList = fn; return { send: (m) => { net.asked.push(structuredClone(m)); return true; } }; };
+    net.list = (fn, onEnd) => { net.toList = fn; net.listEnds = onEnd; return { send: (m) => { net.asked.push(structuredClone(m)); return true; } }; };
     net.place = async (name, folder) => { net.placed = [name, folder]; return net.answers?.shift() ?? { ok: true }; };
     net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
     net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
@@ -793,6 +797,58 @@ describe("the viewer", () => {
       assert.equal(v.document.querySelector("#newfolder").value, "Clients");
       v.type("#newtitle", "T"); v.submit("#newtitle"); await tick();
       assert.equal(v.net.made[0].folder, "Clients");
+    });
+  });
+
+  describe("a document's own address", () => {
+    const items = { t: "list", me: "Mia", create: true, more: false, folders: [{ path: "", documents: 2 }], docs: ["plan", "notes"].map((name, i) => ({ name, type: "html", title: name.toUpperCase(), folder: "", drafts: [], updated: 9 - i, by: "ann", deleted: null, role: "edit" })) };
+    const passWith = (claims) => `x.${btoa(JSON.stringify({ exp: 4e9, ...claims }))}.x`;
+    const listed = (v) => !v.document.getElementById("list").hidden;
+    const button = (v) => v.document.getElementById("fold");
+    it("opened by somebody themselves has the list beside the document, and goes along to the next one", async () => {
+      const v = await view(hello, { address: `doc=plan&pass=${passWith({})}` });
+      v.net.toList(items);
+      assert.deepEqual([v.net.address, listed(v), v.window.location.hash], ["plan", true, "#doc=plan"]);
+      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
+      assert.ok(v.button("Move…"));
+      [...v.document.querySelectorAll("#list a")].find((a) => /NOTES/.test(a.textContent)).click();
+      assert.deepEqual([v.net.address, v.window.location.hash], ["notes", "#doc=notes"]); // a reload stays with it
+      v.document.querySelector(".back").click();
+      assert.equal(v.window.location.hash, "");
+    });
+    it("shows that document alone in a page around it, without the bar, and with a pass that is good for nothing else", async () => {
+      for (const [what, options] of Object.entries({ framed: { address: "doc=plan", around: true }, "no bar": { address: "doc=plan&bar=0" }, limited: { address: `doc=plan&pass=${passWith({ doc: "plan" })}` } })) {
+        const v = await view({ ...hello, folder: "Secret name" }, options);
+        assert.deepEqual([v.net.address, listed(v), button(v).hidden, v.net.toList], ["plan", false, true, undefined], what);
+        assert.equal(v.button("Move…") ?? v.document.querySelector(".back"), null, what);
+        assert.doesNotMatch(v.text(), /Secret name/, what);
+      }
+    });
+    it("one that can't be shown says why, and the list is there to go on from", async () => {
+      const v = await view(hello, { address: "doc=gone" });
+      v.net.onEnd("There is no such document.");
+      v.net.toList(items);
+      assert.match(v.document.getElementById("stage").textContent, /no such document/);
+      assert.equal(v.document.querySelectorAll("#list a").length, 2);
+    });
+    it("the end of the list doesn't take the document away", async () => {
+      const v = await view(hello, { address: "doc=plan" });
+      v.net.listEnds("The connection was refused.");
+      assert.ok(v.iframe());
+      assert.doesNotMatch(v.document.getElementById("stage").textContent, /refused/);
+    });
+    it("the list can be put away and brought back, and this browser remembers it", async () => {
+      const v = await view(hello, { address: "doc=plan" });
+      const state = (v) => [v.document.body.classList.contains("folded"), button(v).getAttribute("aria-expanded") ?? button(v).ariaExpanded];
+      assert.deepEqual([button(v).hidden, state(v)], [false, [false, "true"]]);
+      button(v).click();
+      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[true, "false"], "1"]);
+      v.net.toList(items); // news doesn't bring it back
+      assert.equal(state(v)[0], true);
+      button(v).click();
+      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[false, "true"], ""]);
+      assert.equal(state(await view(hello, { address: "doc=plan", folded: true }))[0], true);
+      assert.equal(state(await view(hello, { list: true, folded: true }))[0], false); // with no document there is nothing else to look at
     });
   });
 

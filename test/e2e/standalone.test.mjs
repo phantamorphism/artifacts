@@ -118,6 +118,20 @@ describe("the client", () => {
     const frame = await until(() => browser.pages[1]?.window.document.querySelector("p") && browser.pages[1], "the document");
     assert.match(frame.window.document.body.textContent, /For guests/);
     assert.equal(frame.window.document.querySelector("[contenteditable]"), null);
+    assert.equal(view.window.document.getElementById("list").hidden, true); // there is nothing else for them
+    assert.deepEqual([browser.blocked, browser.errors], [[], []]);
+    browser.close();
+  });
+  it("somebody who opens a document's address has their other documents beside it, and can go to one", async () => {
+    for (const name of ["first-one", "second-one"]) await artifacts.create({ name, type: "html", title: name, content: `<article><h1>${name}</h1><p>Text of ${name}.</p></article>`, access: { members: { "user:7": "view" } } });
+    const browser = new Browser();
+    const { window } = await browser.open(`${server.base}/view#doc=first-one&pass=${await artifacts.passFor({ id: "7", name: "Ada" })}`);
+    const shown = (text) => until(() => browser.pages.some((p) => p.parent && Browser.shown(p) && p.window.document.body.textContent.includes(text)), text);
+    const links = await until(() => { const all = [...window.document.querySelectorAll("#list a")]; return all.length === 2 && all; }, "the list");
+    await shown("Text of first-one");
+    links.find((a) => /second-one/.test(a.textContent)).click();
+    await shown("Text of second-one");
+    assert.equal(window.location.hash, "#doc=second-one");
     assert.deepEqual([browser.blocked, browser.errors], [[], []]);
     browser.close();
   });

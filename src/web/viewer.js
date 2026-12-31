@@ -42,7 +42,6 @@ const patched = (had, change) => (!change ? had : "full" in change ? change.full
 // ---- Where this page is, and what it was asked to show ----
 const { base = "", embedders = "" } = document.documentElement.dataset;
 const asked = new URLSearchParams(location.hash.slice(1));
-const single = asked.get("doc");
 const framed = parent !== window;
 if (asked.get("bar") === "0") document.body.classList.add("bare");
 let theme = asked.get("theme");
@@ -67,10 +66,14 @@ addEventListener("message", ({ source, origin, data: m }) => {
   if (m.artifacts === "theme") { theme = m.theme; paint(); open?.post({ artifact: "theme", theme }); }
 });
 
+/** Puts what is asked for in the address bar, without a new step in the history. */
+const showAddress = () => history.replaceState(null, "", `${location.pathname}${[...asked].length ? `#${asked}` : ""}`);
+
 /** The pass comes with the address (after the #, which no server sees) or from the page around this one. */
 const passes = {
   now: asked.get("pass"),
-  runsOut(pass) { try { return JSON.parse(atob(pass.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp * 1000; } catch { return 0; } },
+  read(pass) { try { return JSON.parse(atob(pass.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))) ?? {}; } catch { return {}; } },
+  runsOut(pass) { return this.read(pass).exp * 1000 || 0; },
   async get() {
     if (this.now && this.runsOut(this.now) > Date.now() + 5000) return this.now;
     // Without a page around it there is nobody to ask, so the one it has goes on until it runs out.
@@ -80,11 +83,17 @@ const passes = {
 };
 if (asked.has("pass")) { // out of the address bar and the history
   asked.delete("pass");
-  history.replaceState(null, "", `${location.pathname}${[...asked].length ? `#${asked}` : ""}`);
+  showAddress();
   if (!framed) try { sessionStorage.setItem("pass", passes.now); } catch { /* then a reload needs a new link */ }
 } else if (!framed) try { passes.now = sessionStorage.getItem("pass"); } catch { /* the same */ }
 
 passes.first = passes.now;
+
+/**
+ * One document and no list beside it: the page around this one has asked for that document, the bar is to be left out,
+ * or the pass is good for nothing else. Whoever opens a document's address themselves has the list too.
+ */
+const alone = !!asked.get("doc") && (framed || asked.get("bar") === "0" || !!passes.read(passes.now).doc);
 
 // ---- The connection. A recording can put its own in place of this one. ----
 const live = {
@@ -245,7 +254,7 @@ function drawPane() {
 const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { root: $("list"), rootMargin: "300px" }) : null;
 
 function drawList() {
-  if (single) return;
+  if (alone) return;
   if (!pane) drawPane();
   nearing?.disconnect();
   const link = (address, ...inside) => h("a", { href: "#", className: open?.address === address ? "on" : "", data: { key: `d:${address}` }, onclick: (e) => { e.preventDefault(); go(address); } }, inside);
@@ -278,6 +287,17 @@ function drawList() {
   pane.foot.textContent = me && `You are ${me}`;
   $("list").hidden = false;
 }
+/** Whether the list is put away, to leave its room to the document. This browser remembers it. On a narrow screen the list and a document take turns instead. */
+let folded = false;
+function fold(on) {
+  folded = on;
+  document.body.classList.toggle("folded", on);
+  $("fold").hidden = false;
+  $("fold").ariaExpanded = String(!on);
+  $("fold").title = on ? "Show the documents" : "Hide the documents";
+}
+$("fold").append(drawing("M3.5 5h17v14h-17zM9.5 5v14"));
+$("fold").onclick = () => { fold(!folded); try { localStorage.setItem("folded", folded ? "1" : ""); } catch { /* then it is open again next time */ } };
 /** For news from the server, which can come a hundred at a time: at once, and then not again for a moment. */
 let drawn = 0, drawTimer = 0;
 function drawListSoon() {
@@ -333,12 +353,15 @@ function go(address, again = false) {
   closePanel();
   open = address ? new OpenDocument(address) : null;
   document.body.classList.toggle("reading", !!open);
+  // So that a reload, or a copy of the address, has the document that is on show.
+  if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
   if (!open) { drawHome(); document.title = "Artifacts"; }
   drawList();
 }
 
-const say = (title, text) => { $("stage").replaceChildren(h("div", { className: "home" }, h("h2", { textContent: title }), text && h("p", { textContent: text }))); };
-function drawHome() { say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); }
+let home = false; // whether the stage has nothing more to say than that there is a list
+const say = (title, text) => { home = false; $("stage").replaceChildren(h("div", { className: "home" }, h("h2", { textContent: title }), text && h("p", { textContent: text }))); };
+function drawHome() { say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); home = true; }
 
 // ---- A new one ----
 /** Names are permanent and one line of plain letters. Somebody else's document can have the same one without this reader knowing. */
@@ -407,7 +430,7 @@ class OpenDocument {
     closePanel();
     document.body.classList.remove("reading");
     say(why || "This document can't be shown.");
-    if (this.draft !== "main" && !single) go(this.name);
+    if (this.draft !== "main" && !alone) go(this.name);
     embedder.tell({ artifacts: "closed", reason: why });
   }
   /** The document brings scripts of its own. Then it only gets data, and may do less. */
@@ -423,7 +446,7 @@ class OpenDocument {
       this.info = m;
       me = m.me ?? me;
       document.title = m.title || m.name;
-      if (!before && !single) { shelf.reveal(m.folder ?? ""); drawList(); }
+      if (!before && !alone) { shelf.reveal(m.folder ?? ""); drawList(); }
       this.tellEmbedder();
       // The server knows nothing of what this one had asked for. Until it answers, what is on show stays.
       if (this.at === null) this.compare(this.comparing && this.canCompare);
@@ -478,7 +501,7 @@ class OpenDocument {
     } else if (m.t === "place") {
       if (!this.info) return;
       this.info.folder = m.folder;
-      if (!single) { shelf.reveal(m.folder); drawListSoon(); }
+      if (!alone) { shelf.reveal(m.folder); drawListSoon(); }
       this.drawBar();
     } else if (m.t === "drafts") {
       if (!this.info) return;
@@ -613,8 +636,8 @@ class OpenDocument {
     const edits = atLeast(i?.role, "edit");
     const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (file.files[0]) this.addPicture(file.files[0]); } });
     this.bar.replaceChildren(...[
-      !single && h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) }),
-      h("div", { className: "title" }, !single && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
+      !alone && h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) }),
+      h("div", { className: "title" }, !alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name })),
       h("div", { className: "people" }, people.map(chip)),
       h("div", { className: "tools" }, pick,
         i && agentName && h("button", { className: "main", textContent: `Ask ${agentName}`, ariaPressed: this.talking, onclick: () => { if (this.talking) { closePanel(); this.drawBar(); } else this.askAgent(); } }),
@@ -625,7 +648,7 @@ class OpenDocument {
         i && h("button", { textContent: "History", ariaPressed: panel === "history", onclick: () => togglePanel("history") }),
         i && !isDraft && edits && h("button", { textContent: "New draft", ariaPressed: panel === "draft", onclick: () => togglePanel("draft") }),
         i && isDraft && !i.merged && edits && h("button", { className: "main", textContent: "Merge…", ariaPressed: panel === "merge", onclick: () => togglePanel("merge") }),
-        i && !isDraft && !single && edits && h("button", { textContent: "Move…", ariaPressed: panel === "place", onclick: () => togglePanel("place") }),
+        i && !isDraft && !alone && edits && h("button", { textContent: "Move…", ariaPressed: panel === "place", onclick: () => togglePanel("place") }),
         i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && h("button", { textContent: "Delete…", ariaPressed: panel === "delete", onclick: () => togglePanel("delete") }))].filter(Boolean));
     const say = [];
     let mine = false; // the change that made the version on show. By name, so the server has the last word
@@ -889,15 +912,16 @@ function toast(text, bad = false) {
 }
 
 setInterval(() => { drawList(); open?.drawBar(); }, 20_000);
-if (single) go(single);
+if (alone) go(asked.get("doc"));
 else {
   document.body.classList.add("listed");
-  drawHome();
+  try { fold(!!asked.get("doc") && !!localStorage.getItem("folded")); } catch { fold(false); } // with no document there is only the list to look at
+  if (asked.get("doc")) go(asked.get("doc")); else drawHome();
   shelf.line = net.list((m) => {
-    if (m.t === "list") { me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (!open) drawHome(); } }
+    if (m.t === "list") { me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (home && !open) drawHome(); } }
     shelf.hear(m);
     if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();
-  }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map(), words: "", found: null }); drawList(); say(why); });
+  }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map(), words: "", found: null }); drawList(); if (!open) say(why); });
   drawList();
 }
 window.artifactViewer = { go, get open() { return open; } };
