@@ -21,6 +21,7 @@ export interface TypeInfo {
   pictures: boolean;
   /** What people can begin an empty one with, where they can't just type. */
   starter?: { label: string; about: string };
+  enter?: Record<string, string>;
   commands: { name: string; tool: string; description: string; input: object; inView: boolean }[];
   queries: { name: string; tool: string; description: string; input: object }[];
 }
@@ -55,6 +56,7 @@ export class Types {
     name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), ...(type.preview && { preview: type.preview }), version: versionOf(type), root: type.schema.root,
     markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: (type.viewer ?? type).compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
     ...(type.starter && { starter: { label: type.starter.label, about: type.starter.about } }),
+    ...(type.enter && { enter: type.enter }),
     commands: Object.entries(type.commands ?? {}).map(([name, { description, input, inView }]) => ({ name, tool: toolName(type, name), description, input, inView: inView === true })),
     queries: Object.entries(type.queries ?? {}).map(([name, { description, input }]) => ({ name, tool: toolName(type, name), description, input })),
   }));

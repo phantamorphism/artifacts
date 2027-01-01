@@ -117,6 +117,14 @@ export function parse(schema: Schema, source: string): Parsed {
   return top[0]!;
 }
 
+/** Cuts inline text in two. A tag that is open there is closed in the first half and opened again in the second. */
+export function cutText(text: string, at: number): [string, string] {
+  const head = text.slice(0, at), open: { tag: string; name: string }[] = [];
+  for (const [tag, closes, name] of head.matchAll(/<(\/?)([a-z][\w-]*)[^>]*>/gi)) { if (closes) open.pop(); else if (name !== "br") open.push({ tag, name: name! }); }
+  const full = (half: string) => { for (let was = ""; was !== half;) { was = half; half = half.replace(/<([a-z][\w-]*)[^>]*><\/\1>/gi, ""); } return half; };
+  return [full(head + [...open].reverse().map(({ name }) => `</${name}>`).join("")), full(open.map(({ tag }) => tag).join("") + text.slice(at))];
+}
+
 /** Inline text on its own, as a person types it into one block. Throws when it isn't valid there. */
 export function parseText(schema: Schema, node: Pick<Node, "kind">, text: string): string {
   const mode = element(schema, node.kind)?.text;

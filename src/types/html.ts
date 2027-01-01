@@ -28,11 +28,13 @@ export const html = defineType({
   named,
 
   // data-read: it is read from top to bottom, so beside it is who changed what, and where one is in it.
+  enter: { h1: "p", h2: "p", h3: "p", h4: "p", h5: "p", h6: "p", blockquote: "p", p: "p", li: "li" },
   view: (doc) => show(doc, doc.root).replace(/^\s*<article/, "$& data-read"),
 
   compares: true,
 
   css: `
+:is(h1,h2,h3,p,li,blockquote):empty{min-height:1lh}
 article{max-width:660px;margin:0 auto;padding:20px 0 40px;font-size:16.5px;line-height:27px;letter-spacing:-.003em}
 h1{font:400 46px/50px var(--title);letter-spacing:-.02em;margin:0 0 16px -1px;text-wrap:balance}h2{font-size:21px;line-height:28px;font-weight:600;letter-spacing:-.018em;margin:42px 0 8px;text-wrap:balance}h3{font-size:16px;line-height:24px;font-weight:600;letter-spacing:-.01em;margin:28px 0 4px}
 h1+p{font-size:19px;line-height:30px;letter-spacing:-.011em}p,ul,ol,blockquote,pre,figure{margin:0 0 14px}p,li{text-wrap:pretty}strong{font-weight:600}a{color:inherit;text-decoration-color:var(--mark);text-underline-offset:3px}a:hover{text-decoration-color:currentColor}

@@ -21,7 +21,7 @@ export interface TypeInfo {
   root: string;
   /** Whether a new one can be made from markup, and an existing one changed as markup. */
   markup: { create: boolean; edit: boolean };
-  presents: boolean; pictures: boolean; starter?: { label: string; about: string };
+  presents: boolean; pictures: boolean; starter?: { label: string; about: string }; enter?: Record<string, string>;
   /** `tool` is the name to call it by. */
   commands: { name: string; tool: string; description: string; input: Record<string, unknown>; inView: boolean }[];
   /** What can be asked of a document of this type without changing it. */

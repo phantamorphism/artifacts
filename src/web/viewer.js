@@ -12,7 +12,7 @@ import "./parts/icons.js";
 import { fetchPass, signOut, signsIn } from "./parts/sign-in.js";
 
 const $ = (id) => document.getElementById(id);
-/** The types this server has: name, label, about, icon, preview, presents, compares, pictures, starter. The viewer knows none by itself. */
+/** The types this server has: name, label, about, icon, preview, presents, compares, pictures, starter, enter. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
 defineIcons(Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])));
@@ -640,7 +640,7 @@ class OpenDocument {
     return new Promise((resolve) => {
       this.asked.set(command, { resolve, message });
       // What somebody typed or clicked is kept, and goes when the connection is back.
-      if (!this.socket.send({ ...message, command }) && !["edit", "command"].includes(message.t)) { this.asked.delete(command); resolve({ ok: false, text: "Not connected. Try again in a moment." }); }
+      if (!this.socket.send({ ...message, command }) && !["edit", "split", "drop", "command"].includes(message.t)) { this.asked.delete(command); resolve({ ok: false, text: "Not connected. Try again in a moment." }); }
     });
   }
 
@@ -684,7 +684,7 @@ class OpenDocument {
     if (!this.frame || !this.info) return;
     const { data, before, view, was, pictures } = this.shown;
     // Two versions at once are only to look at: what is on show then is neither the draft nor main.
-    if (!this.scripted) this.post({ artifact: "show", view, ...(was !== undefined && { was }), editable: this.canEdit && before === undefined && was === undefined, theme: themeNow(), changed, color, by, ...(pen && { pen }), ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
+    if (!this.scripted) this.post({ artifact: "show", view, ...(was !== undefined && { was }), editable: this.canEdit && before === undefined && was === undefined, enter: typeOf(this.info.type)?.enter, theme: themeNow(), changed, color, by, ...(pen && { pen }), ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
   }
   /** What the frame draws around the document itself: the room that the bar at its foot needs, who changed what lately, and where to ask about what is selected. */
@@ -731,6 +731,13 @@ class OpenDocument {
       const done = await this.ask({ t: "edit", id: m.id, value: m.value, base: typeof m.base === "string" ? m.base : undefined });
       this.post({ artifact: "saved", id: m.id, ok: done.ok });
       if (!done.ok) { toast(done.text, true); this.refresh(); } else if (/Yours were kept/.test(done.text)) toast(done.text.split("\n").at(-1));
+    } else if (m.artifact === "split" && this.at === null && !this.scripted && [m.id, m.value, m.rest, m.next].every((each) => typeof each === "string")) {
+      const done = await this.ask({ t: "split", id: m.id, value: m.value, rest: m.rest, next: m.next, base: typeof m.base === "string" ? m.base : undefined });
+      this.post({ artifact: "saved", id: m.next, ok: done.ok });
+      if (!done.ok) { toast(done.text, true); this.refresh(); } else if (/Yours were kept/.test(done.text)) toast(done.text.split("\n").at(-1));
+    } else if (m.artifact === "drop" && this.at === null && !this.scripted && typeof m.id === "string") {
+      const done = await this.ask({ t: "drop", id: m.id, base: typeof m.base === "string" ? m.base : undefined });
+      if (!done.ok) { toast(done.text, true); this.refresh(); }
     } else if (m.artifact === "command" && Number.isInteger(m.n) && typeof m.command === "string") {
       const done = this.at !== null ? { ok: false, text: "This is an earlier version." } : await this.ask({ t: "command", name: m.command, input: m.input });
       if (!done.ok) toast(done.text, true);
@@ -1005,6 +1012,9 @@ function sayWhat(e) {
   if (e.tool === "artifact_restore") { const then = open?.info?.history.find((x) => x.seq === e.version); return `Went back to ${then ? when(then.ts) : "an earlier version"}`; }
   if (e.tool === "picture") return "Added a picture";
   if (e.tool === "begin") return "Began it with something small";
+  // Enter is a new line first of all, and what was typed before it is in the same change.
+  if (e.tool === "split") return said.startsWith("edited ") ? capital(said.replace(/^edited /, "typed in ").replace(/, added an? \w+$/, ", began a new line")) : "Began a new line";
+  if (e.tool === "drop") return "Took out an empty line";
   // Typing is one part. It can have been empty before, or be now.
   if (e.tool === "typed") return e.said ? capital(said.replace(/^(edited|added) /, "typed in ").replace(/^deleted /, "cleared ")) : "Typed in the text";
   if (e.kind === "app") return `Used the app: ${said}`;
