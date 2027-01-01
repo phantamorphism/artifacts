@@ -482,6 +482,26 @@ describe("a type's own viewer", () => {
     expect(a).not.toBe(b);
   });
 
+  it("comes inside the page where nothing without a cookie gets through, as the only other script, whatever is in it", async () => {
+    // Each means the same once it is written in another way, and the code around them stays as it is.
+    const tricky = `const kept = ["</script>", \`<!-- \${1 < 2}\`, /<\\/SCRIPT>/.test("</SCRIPT>"), 1<script]; // </script><!--<script> é\r\nartifact.viewer(() => {});`;
+    const inline = serveArtifacts({ path: "/docs", types: [...builtInTypes, drawn(tricky)], viewers: "inline" });
+    const get = (path: string) => inline.fetch(new Request(base + path), env as any);
+    const frame = await get("/frame/note"), policy = policyOf(frame), page = await frame.text();
+    const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    expect(scripts).toHaveLength(2);
+    expect(policy["script-src"]).toEqual(await Promise.all(scripts.map(async (text) => `'sha256-${await print(text)}'`)));
+    expect(page).not.toMatch(/<script[^>]* src=|<!--/);
+    expect(page.match(/<\/script/gi)).toHaveLength(2);
+    expect(page.slice(page.lastIndexOf("</script>"))).toBe("</script></body></html>");
+    expect(scripts[1]).toContain("1<script];");
+    expect(page).toContain(" data-viewer");
+    // The rest of the policy is the same, and types without a viewer are as they were.
+    const { "script-src": _, ...rest } = policy, { "script-src": __, ...usual } = policyOf(await serve(drawn(tricky))("/frame/note"));
+    expect(rest).toEqual(usual);
+    expect(await (await get("/frame/html")).text()).toBe(await (await serve(drawn(tricky))("/frame/html")).text());
+  });
+
   /** What a viewer is sent, as text, by a document that is open in it. */
   const watch = async (o: any, draft = "main") => {
     const socket: WebSocket = (await o.fetch(new Request(`http://x/?draft=${draft}`, { headers: { upgrade: "websocket", "x-artifact-caller": JSON.stringify(mia) } }))).webSocket;

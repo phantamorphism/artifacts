@@ -11,15 +11,12 @@ export { ArtifactIndex } from "./index-object";
 interface Env extends ArtifactsEnv, ChatEnv {
   /** Origins that may show documents in a frame, with spaces between. */
   ARTIFACTS_FRAME_ANCESTORS?: string;
-  /** Only in the desktop app, see desktop.ts. */
-  DESK?: { getByName(name: string): { secret(): Promise<string> } };
 }
 
 let server: ReturnType<typeof serveArtifacts> | undefined;
 const documents = (request: Request, env: Env) => (server ??= serveArtifacts({ frameAncestors: (env.ARTIFACTS_FRAME_ANCESTORS ?? "").split(/\s+/).filter(Boolean), chats: "/chat" })).fetch(request, env);
 
-// A chat goes on when nobody asks for anything, and then has only the Worker's own environment. The desktop app keeps its secret elsewhere.
-const chats = serveChats({ documents, ready: async (env: Env) => (env.ARTIFACTS_SECRET ? env : { ...env, ARTIFACTS_SECRET: await env.DESK!.getByName("desk").secret() }) });
+const chats = serveChats({ documents });
 export class Chat extends chats.Chat {}
 export class ChatDesk extends chats.Desk {}
 

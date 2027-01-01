@@ -23,6 +23,11 @@ export interface ServeOptions {
   chat?: Chat;
   /** Where the chat component is on this origin, such as "/chat". The viewer then has that chat, and not the one that `chat` gives. See "artifacts/chats". */
   chats?: string;
+  /**
+   * "inline" puts the script of a type's viewer into the page of the frame, instead of at an address of its own. For a server
+   * behind something that lets in only who has a cookie, because the frame has none. The page is then as large as the script.
+   */
+  viewers?: "inline";
 }
 export interface Served {
   /** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */
