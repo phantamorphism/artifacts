@@ -192,6 +192,8 @@ const live = {
   },
   create(document) { return this.call("POST", "documents", document); },
   place(name, folder) { return this.call("PATCH", `documents/${name}`, { folder }); },
+  /** A document or, with name@draft, a draft that was deleted in the last 30 days. */
+  bringBack(address) { return this.call("POST", `documents/${address}/restore`, {}); },
   moveFolder(from, to, after) { return this.call("POST", "folders/move", { from, to, after }); },
   async upload(name, file) {
     const response = await fetch(`${base}/v1/documents/${name}/images`, { method: "POST", body: file, headers: { authorization: `Bearer ${await passes.get()}` } });
@@ -525,6 +527,8 @@ class OpenDocument {
   }
   /** The document brings scripts of its own. Then it only gets data, and may do less. */
   get scripted() { return this.info.data !== null && !this.info.viewer; }
+  /** Something that draws by itself, an app or a type's own viewer. It can fill its frame to the edge, so nothing may lie over that. */
+  get fills() { return !!this.info && (this.scripted || !!this.info.viewer); }
   /** Whether there are two versions to show at once: a draft and main, or an earlier version and now. Only where the type's viewer can. */
   get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old); }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
@@ -646,7 +650,7 @@ class OpenDocument {
   }
   /** What the frame draws around the document itself: the room that the bar at its foot needs, who changed what lately, and where to ask about what is selected. */
   get around() {
-    const { info, at } = this, room = roomBelow();
+    const { info, at } = this, room = this.fills ? 0 : roomBelow();
     if (this.scripted) return { room };
     const titled = !bare;
     const entry = at !== null && !this.comparing ? info.history.find((e) => e.seq === at) : null;
@@ -713,7 +717,7 @@ class OpenDocument {
   /** The document has been scrolled: the bar gets its line, and on a phone its title comes and the bar at the foot goes. */
   scrolled({ moved, titled, down }) {
     shell.toggleAttribute("data-scrolled", moved === true);
-    document.body.classList.toggle("titled", titled === true); document.body.classList.toggle("down", down === true);
+    document.body.classList.toggle("titled", titled === true); document.body.classList.toggle("down", down === true && !this.fills);
   }
   /** An earlier version, by the number of its last change, or null for now. */
   show(at) {
@@ -869,7 +873,13 @@ class OpenDocument {
   }
   async remove() {
     const what = this.draft === "main" ? `“${this.info.title || this.name}”` : `the draft “${this.draft}”`;
-    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } })) toast("Deleted.");
+    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. You can bring it back right after. Later, for 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } }))
+      toast(`Deleted ${what}.`, false, { label: "Bring it back", run: () => this.bringBack() });
+  }
+  async bringBack() {
+    const done = await net.bringBack(this.address).catch(() => NO_LINE);
+    // Somebody else can have been quicker. Then it is there as well.
+    if (done.ok || done.code === "no_change") go(this.address); else toast(done.text, true);
   }
   move() {
     const to = async (folder) => {
@@ -932,12 +942,13 @@ const dock = () => {
   const { working, unread } = chats, busy = doc?.working;
   return { ask: busy ? `${busy.name} is changing it` : unread ? "There is an answer for you" : working ? "Working on it" : !doc ? "Ask for something new" : doc.canEdit ? "Ask for a change" : "Ask about this", working: !!(busy || working) };
 };
-/** How much of a document lies under it. The document leaves that free at its end. */
+/** How much of a document lies under it. The document leaves that free at its end, unless it ends above it, see fills. */
 const roomBelow = () => (bare || asked.get("fit") === "1" ? 0 : canAsk() || (open && (open.at !== null || open.draft !== "main")) ? 88 : 0);
 function drawDock() {
   const el = $("dock"), now = dock();
   el.hidden = !now;
   document.body.classList.toggle("docked", !!now);
+  document.body.classList.toggle("above", !!now && !!open?.fills); // then the document ends above the bar
   if (!now) { el.drawn = null; el.replaceChildren(); return; }
   const { ask, working, who, icon: drawing, says, short, tip } = now, acts = now.acts?.filter(Boolean);
   redraw(el, { ask, working, says, short: short && phone.matches, acts: acts?.map((a) => [a.name, a.pressed]), at: open?.at, address: open?.address }, () => (ask

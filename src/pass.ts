@@ -9,7 +9,7 @@ export type Role = "view" | "edit" | "manage";
 
 export interface Pass {
   aud: "artifacts";
-  /** Documents in different spaces never meet. "main" if left out. */
+  /** Documents in different spaces never meet. "main" if left out. A user or an agent has the same ID in all of them. */
   space?: string;
   /** An ID for this user or agent. Permanent, never shown. */
   sub: string;
@@ -42,6 +42,11 @@ export class PassError extends Error {
 
 /** The agent behind the viewer's chat, whatever model that is. People ask it for changes and watch, so what it changes for somebody counts as theirs when they undo. */
 export const CHAT = "chat";
+/**
+ * In the place of a space: all of them. Only for a pass of the kind "system", and good for nothing but cutting somebody off. No
+ * space can have this name, so every other way in refuses such a pass.
+ */
+export const EVERYWHERE = "*";
 const MIN_SECRET = 32;
 const MAX_TOKEN = 4000;
 const SKEW = 30; // seconds that two servers' clocks may differ

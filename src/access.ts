@@ -22,11 +22,14 @@ export interface Caller {
   share: Role | null;
   doc?: string;
   grant?: Record<string, Role>;
+  /** Milliseconds. When the pass was made: cutting somebody off ends the ones from before. */
+  from: number;
   /** Milliseconds. An open connection hears nothing after this. */
   until: number;
 }
 
 export const NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
+/** Not "*", which stands for all of them, see pass.ts. */
 const SPACE = /^[\w.:@-]{1,100}$/;
 const ID = /^[^\s/\u0000-\u001f]{1,128}$/;
 const SUBJECT = /^(user|agent|group):[^\s/\u0000-\u001f]{1,128}$/;
@@ -64,7 +67,7 @@ export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
     space: p.space, system: p.kind === "system",
     subjects: [agent && !p.for ? `agent:${p.sub}` : `user:${p.for?.id ?? p.sub}`, ...(p.groups ?? []).map((g) => `group:${g}`)],
     max: p.max ?? (agent ? "edit" : "manage"), merge: p.merge ?? "agents", share: p.share ?? null,
-    ...(p.doc && { doc: p.doc }), ...(p.grant && { grant: p.grant }), until: p.exp * 1000,
+    ...(p.doc && { doc: p.doc }), ...(p.grant && { grant: p.grant }), from: p.iat * 1000, until: p.exp * 1000,
   };
 }
 
@@ -117,3 +120,5 @@ export const objectName = (space: string, name: string) => `${space}/${name}`;
 
 /** The names a pass can be cut off by: the person, the agent, and the person an agent works for. */
 export const cutOffNames = ({ subjects, actor }: Caller): string[] => [subjects[0]!, ...(actor.kind === "agent" ? [`agent:${actor.id.split("/")[2]}`] : [])];
+/** Whether this caller's pass is one of those that end when `sub` is cut off at that moment. */
+export const isCutOff = (caller: Caller, sub: string, before: number): boolean => !(caller.from >= before) && cutOffNames(caller).includes(sub);

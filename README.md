@@ -220,7 +220,8 @@ artifact.viewer((element, now) => {
 The types are in `artifacts/viewer`. What to know:
 
 - **The script is the type's, so it is trusted. The document isn't.** The frame lets in this one script, by an address that has its fingerprint in it. So nothing in a document runs, even if your script puts it into the page as HTML. The data holds text as people wrote it, so still show it with `textContent`.
-- **It is as shut in as everything else in the frame:** no requests, no storage, no `eval`, no workers, no downloads. WebRTC is not blocked for a type's viewer, because the script is yours. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
+- **It can fill its frame.** `100vh` is all that can be seen of it: the frame ends above the viewer's bar at the foot, and gets larger when that bar goes.
+- **It is as shut in as everything else in the frame:** no requests, no storage, no `eval`, no workers, no downloads. WebRTC is not blocked for a type's viewer, because the script is yours. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`. The viewer's own letters, `var(--sans)`, `var(--title)` and `var(--code)`, are there beside them.
 - **Bundle it into one file that isn't a module**, such as with `esbuild --bundle --minify --format=iife`. A browser fetches it once and keeps it until it changes, so it may be large. Anybody can fetch it, so it holds no secrets.
 - **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document.
 - **HTML elements with `data-id`** light up when that part changes, and text marked in them counts as selected, as in a view. For SVG, a canvas, or a library that draws later, use `now.changed` and `artifact.select`. `data-edit` and `data-command` belong to views and do nothing in what a script draws.
@@ -412,14 +413,26 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 | `verify(name, head?)` | Checks the chain of changes, see below |
 | `tools()`, `call(tool, input, callId?)` | For a model |
 | `passFor(who, limits)`, `link(who, limits)`, `mcp(agent, limits)` | A pass, a link that opens by itself, the settings for an MCP client |
-| `cutOff({ user })` | Ends every pass they had, and their agents' passes |
-| `space(id)` | Another set of documents. Nothing reaches from one space into another |
+| `cutOff({ user })`, `cutOff({ agent })` | Ends every pass they had, and their agents' passes, in every space. See [Cutting somebody off](#cutting-somebody-off) |
+| `space(id)` | Another set of documents. Nothing reaches from one space into another, except that an ID is the same user or agent in all of them |
 
 ### Access
 
 `view` reads. `edit` also changes, drafts and merges. `manage` also shares and deletes. Whoever makes a document manages it, and nobody else sees it until it is shared. A document that somebody may not see doesn't exist for them, except that they can't use its name. If names could give something away, use random ones.
 
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
+
+### Cutting somebody off
+
+`cutOff` ends what a user or an agent has in every space, whichever one the client is for, and in spaces that are new later. A user's agents end with them.
+
+- **Passes from before stop working.** New ones work, from the next second on, so stop making them first. Where the server runs in many places at once, as on Cloudflare, each of them notices within ten seconds.
+- **What they have open closes**: documents, the list, and an agent's `artifact_wait`. An open chat of the [chat component](#the-chat-of-this-server) stays on their screen until their pass runs out, but nothing answers in it any more.
+- **Two addresses need no pass and live on.** A picture's works until the end of the next day, for whoever has it. One for sending a picture to a document works once, for ten minutes at most.
+- **Documents stay shared with them.** Take them off with `share` if they may get passes again.
+- **If two of your users have one ID** in different spaces, both are cut off. Give them different ones.
+
+Up to version 0.3.3, `cutOff` ended only what somebody had in the space it was called for. If you used it with more than one space, call it again.
 
 ### Folders
 
@@ -465,6 +478,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
 | `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
+| `/v1/cut-off` | `POST` `{ "sub": "user:<id>" }` or `"agent:<id>"`, with a pass of the kind `system`. With `"space": "*"` in the pass it counts for every space, and such a pass is good for nothing else. Otherwise it counts only for the pass's own |
 | `/v1/types` | The document types, with their commands and queries as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
@@ -480,7 +494,7 @@ Everything in a document is treated as hostile. It runs in a sandboxed frame wit
 
 ## Storage and new versions
 
-State lives in each document's own Durable Object: the current document, every change since the beginning, drafts and pictures. A second kind holds the list of each space.
+State lives in each document's own Durable Object: the current document, every change since the beginning, drafts and pictures. A second kind holds the list of each space, and one more of that kind holds who was cut off and which spaces there are.
 
 To update, install the new package. Each document brings its tables up to date by itself when it is next opened, so there is nothing to run, however many there are. `src/schema-steps.ts` has the rules. A document that a newer version has opened can't be opened by an older one.
 
@@ -526,7 +540,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
-- **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
+- **Ending one pass.** [`cutOff`](#cutting-somebody-off) ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
 **Good to know:** when two people type over the same words, the last one wins and the other version is in the history. An agent that sends a read and an edit in one turn counts as having read, though its model had not seen the answer yet.

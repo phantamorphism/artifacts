@@ -225,6 +225,26 @@ describe("the bridge inside the frame", () => {
       f.receive({ artifact: "show", view: text, editable: true, marks: [] }); await drawn(f);
       assert.equal(f.document.querySelector(".by"), null);
     });
+    it("the end of a text is never under the bar at the foot, whatever the type does with the page's padding", () => {
+      const f = frame(text), html = f.document.documentElement, { body } = f.document, show = (room) => { f.receive({ artifact: "show", view: text, editable: true, room }); return [html.style.getPropertyValue("--room"), html.style.paddingBottom]; };
+      body.style.paddingBottom = "116px"; // as the page has it by itself, with the bar's 88 in it
+      assert.deepEqual(show(88), ["88px", ""]);
+      body.style.paddingBottom = "0px"; // a type that fills its page
+      assert.deepEqual(show(88), ["88px", "88px"]);
+      body.style.paddingBottom = "28px";
+      assert.deepEqual(show(88), ["88px", "60px"]);
+      assert.deepEqual(show(0), ["0px", ""]);
+    });
+    it("the viewer's letters come beside a type's own, and not in the place of one with the same name", () => {
+      const f = frame(text), added = [];
+      const all = new Set([{ family: '"Theirs"' }, { family: "Geist Mono" }]);
+      Object.defineProperty(f.document, "fonts", { value: { [Symbol.iterator]: () => all[Symbol.iterator](), get size() { return all.size; }, add: (face) => { added.push(face.family); all.add(face); } } });
+      f.window.FontFace = class { constructor(family) { this.family = family; } async load() {} };
+      const fonts = [["Geist", "100 900", 0], ["Geist Serif", "400", 0], ["Geist Mono", "100 900", 0]];
+      f.receive({ artifact: "fonts", fonts });
+      f.receive({ artifact: "fonts", fonts });
+      assert.deepEqual(added, ["Geist", "Geist Serif"]);
+    });
     it("is not there where a type has no text to read from top to bottom", async () => {
       const plain = text.replace(" data-read", ""), f = frame(plain); laid(f.window);
       f.receive({ artifact: "show", view: plain, editable: true, marks }); await drawn(f);
@@ -415,6 +435,7 @@ describe("the viewer", () => {
     net.asked = [];
     net.list = (fn, onEnd) => { net.toList = fn; net.listEnds = onEnd; return { send: (m) => { net.asked.push(structuredClone(m)); return true; } }; };
     net.place = async (name, folder) => { net.placed = [name, folder]; return net.answers?.shift() ?? { ok: true }; };
+    net.bringBack = async (address) => { net.back = address; return net.answers?.shift() ?? { ok: true }; };
     net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
     net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
     net.fill = (frame, type) => net.frames.push({ frame, type });
@@ -698,6 +719,20 @@ describe("the viewer", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(last)), { t: "merge", commit: true, answers: { "a.#text@1.2": "draft" } });
   });
 
+  it("what draws by itself ends above the bar at the foot, and a text goes on under it", async () => {
+    const chat = { name: "Claude Code" }, above = (v) => v.document.body.classList.contains("above");
+    for (const [what, more, ends] of [["a text", {}, false], ["an app", { type: "app", data: lines([]) }, true], ["a type's own viewer", { type: "board", viewer: "a1", data: lines([]) }, true]]) {
+      const v = await view({ ...hello, ...more }, { chat });
+      await v.fromFrame({ artifact: "ready" });
+      assert.deepEqual([above(v), v.posted.at(-1).room], [ends, ends ? 0 : 88], what);
+      await v.fromFrame({ artifact: "scrolled", down: true });
+      assert.equal(v.document.body.classList.contains("down"), !ends, what); // on a phone the bar goes while one reads on
+      v.chat();
+      assert.equal(above(v), false, what); // with the chat open there is no bar
+    }
+    assert.equal(above(await view({ ...hello, type: "app", data: lines([]) })), false); // nor where nobody answers
+  });
+
   it("a merge that comes too late is looked at again, and that is said", async () => {
     const v = await view({ ...hello, draft: "short", drafts: [{ name: "short", merged: null }] });
     const merge = { changes: { set: 1, insert: 0, move: 0, delete: 0 }, blended: [], conflicts: [], problem: null, recheck: [], people: [] };
@@ -715,7 +750,7 @@ describe("the viewer", () => {
   it("deleting is asked about first, and says what went wrong", async () => {
     const v = await view();
     v.button("Delete…").click();
-    assert.match(v.dialog().textContent, /Delete “Plan”\?.*For 30 days/);
+    assert.match(v.dialog().textContent, /Delete “Plan”\?.*bring it back.*30 days/);
     v.button("Cancel").click(); await tick();
     assert.deepEqual([v.dialog(), real(v.sent)], [null, []]);
     v.button("Delete…").click(); v.submit("dialog footer"); await tick();
@@ -725,7 +760,26 @@ describe("the viewer", () => {
     assert.match(v.dialog().textContent, /you may not/);
     v.submit("dialog footer"); await tick();
     v.net.onEnd("This document was deleted."); await tick(5); // comes instead of an answer, or before it
-    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted.", null]);
+    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted “Plan”.", null]);
+  });
+
+  it("what was deleted can be brought back at once, and is on show again", async () => {
+    const draft = { ...hello, draft: "short", drafts: [{ name: "short", merged: null }] };
+    for (const [first, address, button, said] of [[hello, "plan", "Delete…", "Deleted “Plan”."], [draft, "plan@short", "Delete draft…", "Deleted the draft “short”."]]) {
+      const v = await view(first);
+      const remove = async () => { v.button(button).click(); v.submit("dialog footer"); v.net.onEnd("This was deleted."); await tick(5); };
+      await remove();
+      assert.equal(v.toast(), said);
+      v.net.answers = [{ ok: false, code: "not_allowed", text: "only somebody who manages it may" }, { ok: true }, { ok: false, code: "no_change", text: "It isn't deleted." }];
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.back, v.toast()], [address, "only somebody who manages it may"]);
+      await v.window.artifactViewer.go(address); await tick(20); await remove();
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
+      await remove(); // and when somebody else has been quicker
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
+    }
   });
 
   it("colors: as the device has it, as somebody chooses, and as the page around it says above all", async () => {
