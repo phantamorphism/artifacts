@@ -375,9 +375,9 @@ describe("who may talk to it", () => {
   });
   it("somebody who is cut off loses it in the middle of its work", async () => {
     const artifacts = new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: "chat-cut", fetch: (r) => server.fetch(r as any, withKey) as Promise<Response> });
-    await artifacts.create({ name: "plan", type: "html", title: "Plan", access: { members: { "user:mia": "edit" } } });
-    const { sent } = scripted([async () => { await artifacts.cutOff({ user: "mia" }); return turn([{ tool: "artifact_read", input: { artifact: "plan" } }]); }, turn([{ text: "never" }])]);
-    const pass = await signPass(env.ARTIFACTS_SECRET, { ...claims, space: "chat-cut" }, 600, Date.now() - 5000);
+    await artifacts.create({ name: "plan", type: "html", title: "Plan", access: { members: { "user:eve": "edit" } } });
+    const { sent } = scripted([async () => { await artifacts.cutOff({ user: "eve" }); return turn([{ tool: "artifact_read", input: { artifact: "plan" } }]); }, turn([{ text: "never" }])]);
+    const pass = await signPass(env.ARTIFACTS_SECRET, { ...claims, sub: "eve", space: "chat-cut" }, 600, Date.now() - 5000);
     const response = await server.fetch(new Request(address, { method: "POST", headers: { authorization: `Bearer ${pass}` }, body: JSON.stringify(asked("Hi")) }) as any, withKey);
     expect(await response.text()).toContain("Your access has ended.");
     expect(sent.length).toBe(1);

@@ -1,5 +1,5 @@
 // Who is here and what they hear about: WebSockets for the viewer and for harnesses, and waiting agents.
-import { cutOffNames } from "./access";
+import { isCutOff } from "./access";
 import type { Caller, Role } from "./access";
 import type { Actor } from "./core/types";
 import type { Answers } from "./core/merge";
@@ -86,8 +86,15 @@ export class Live {
       socket.send(JSON.stringify({ t: "role", role: now }));
     }
   }
-  /** Closes the connections of somebody whose access to everything has ended. */
-  hangUp(sub: string): void { for (const socket of this.sockets(null)) if (cutOffNames(this.who(socket).caller).includes(sub)) hangUp(socket, CLOSE.noAccess, "Your access has ended."); }
+  /** In memory: whoever waits here doesn't outlast it either. */
+  private ended = new Map<string, number>();
+  /** Ends the connections of somebody whose access to everything has ended, and their waiting, if their pass is from before that. */
+  hangUp(sub: string, before: number): void {
+    this.ended.set(sub, before);
+    for (const socket of this.sockets(null)) if (isCutOff(this.who(socket).caller, sub, before)) hangUp(socket, CLOSE.noAccess, "Your access has ended.");
+    this.wake();
+  }
+  hasEnded(caller: Caller): boolean { return [...this.ended].some(([sub, before]) => isCutOff(caller, sub, before)); }
   /** Closes the connections of one draft, or all. */
   close(draft: string | null, reason: string): void { for (const socket of this.sockets(draft)) hangUp(socket, CLOSE.gone, reason); }
 
