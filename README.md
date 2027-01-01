@@ -422,6 +422,8 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 
 `view` reads. `edit` also changes, drafts and merges. `manage` also shares and deletes. Whoever makes a document manages it, and nobody else sees it until it is shared. A document that somebody may not see doesn't exist for them, except that they can't use its name. If names could give something away, use random ones.
 
+Taking somebody off with `share` ends what they have of that document at once: an open view closes, and the addresses they got of its pictures, or for sending one, stop working. For that, whoever else has it open gets new addresses, and an app with pictures in it starts anew.
+
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
 
 ### Cutting somebody off
