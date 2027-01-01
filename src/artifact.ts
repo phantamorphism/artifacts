@@ -24,7 +24,7 @@ import type { ClientMessage } from "./live";
 import { kept, Store } from "./store";
 import type { Brief, Line, StoredImage } from "./store";
 import { versionOf } from "./contract";
-import type { Command as TypeCommand, Data, DocType } from "./contract";
+import type { Command as TypeCommand, Data, DocType, OnShow } from "./contract";
 import { readInput } from "./core/input";
 import { builtIn, upgraded } from "./registry";
 import type { Types } from "./registry";
@@ -317,8 +317,9 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     });
   }
   private obey(command: TypeCommand, caller: Caller, edit: Edit, input: unknown): { remarks: string[] } {
-    return { remarks: command.run(edit, readInput(command.input, input ?? {}), { by: caller.actor, issued: (id) => this.store.issued.has(id) }) ?? [] };
+    return { remarks: command.run(edit, readInput(command.input, input ?? {}), this.contextOf(caller)) ?? [] };
   }
+  private contextOf = (caller: Caller) => ({ by: caller.actor, issued: (id: string) => this.store.issued.has(id) });
   /** The tools that only this type has, in words. */
   private own = (type: DocType): string => this.types.commands.filter((c) => c.type.name === type.name).map((c) => c.tool).join(" or ");
 
@@ -768,9 +769,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     if (!this.live.allow(socket)) return bad("too many changes at once");
     const { command } = message;
     const agent = caller.actor.kind === "agent";
-    if (agent && ["edit", "picture"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
+    if (agent && ["edit", "picture", "title", "begin"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
     if (message.t === "edit" && typeof message.id === "string" && typeof message.value === "string") {
       answer(this.typed(caller, draft, message.id, message.value, typeof message.base === "string" ? message.base : null, command));
+    } else if (message.t === "title" && typeof message.text === "string") {
+      answer(this.retitle(caller, draft, message.text, command));
+    } else if (message.t === "begin") {
+      answer(this.begin(caller, draft, command));
     } else if (message.t === "command" && typeof message.name === "string") {
       answer(this.fromView(caller, draft, message.name, message.input, command));
     } else if (message.t === "problem" && typeof message.text === "string") {
@@ -830,7 +835,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private typed(caller: Caller, draft: string, id: string, value: string, base: string | null, commandId: string): ToolResult {
     return this.change(caller, draft, "typed", { id, value, base }, commandId, (type, line, _view, edit) => {
       if (type.data) throw new EditError("wrong_tool", "an app changes only its records from in here");
-      if (type.edit) { type.edit(edit, id, value); return {}; }
+      if (type.edit) return { remarks: type.edit(edit, id, value, { ...this.contextOf(caller), base }) ?? [] };
       const node = this.find(line, id);
       const next = parseText(type.schema, node, value);
       const now = node.props["#text"] ?? "";
@@ -839,6 +844,25 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const mixed = validText(type.schema, node, blend(before, now, next));
       edit.set(node.id, "#text", mixed ?? next);
       return { remarks: mixed === null ? ["Someone changed the same words while you were typing. Yours were kept, theirs are in the history."] : [] };
+    });
+  }
+
+  /** A person gives it another title. */
+  private retitle(caller: Caller, draft: string, text: string, commandId: string): ToolResult {
+    return this.change(caller, draft, "title", { text }, commandId, (type, _line, _view, edit) => {
+      const title = text.replace(/\s+/g, " ").trim();
+      if (!title) throw new EditError("bad_input", "a title needs at least one letter");
+      if (!retitled(type, edit, title)) throw new EditError("wrong_tool", "the title of this document comes from what is in it. Change it there.");
+      return {};
+    });
+  }
+  /** A person begins an empty document with what its type brings for that. */
+  private begin(caller: Caller, draft: string, commandId: string): ToolResult {
+    return this.change(caller, draft, "begin", {}, commandId, (type, { doc }, _view, edit) => {
+      if (!type.starter) throw new EditError("wrong_tool", "documents of this type are begun by typing");
+      if (!isBlank(doc)) throw new EditError("no_change", "Somebody has begun it already.");
+      type.starter.fill(edit);
+      return {};
     });
   }
 
@@ -1121,10 +1145,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   // ---- Telling viewers ------------------------------------------------------------------------------
 
-  /** What a browser gets to see. Pictures are named in the document, and here they get an address. */
-  private look(type: DocType, doc: Doc): Shown {
+  /** What a browser gets to see. Pictures are named in the document, and here they get an address. live: it is what people look at now. */
+  private look(type: DocType, doc: Doc, live?: OnShow): Shown {
     const data = type.data?.(doc);
-    return { view: this.withPictures(type.view(doc)), data: data ? asLines(data) : type.viewer ? forViewer(type, doc) : null };
+    return { view: this.withPictures(type.view(doc, live)), data: data ? asLines(data) : type.viewer ? forViewer(type, doc) : null };
   }
   private withPictures(html: string): string {
     if (!html.includes("image:")) return html;
@@ -1138,11 +1162,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const { type } = this;
     const { doc, merged } = this.line(draft);
     const pictures = this.pictures(caller);
-    const shown = this.look(type, doc);
+    const shown = this.look(type, doc, this.onShow());
     this.shown.set(draft, shown);
     return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
-      ...shown, pictures, drafts: this.draftList(), ...this.entries(draft) };
+      ...shown, blank: isBlank(doc), retitles: canRetitle(type, doc), pictures, drafts: this.draftList(), ...this.entries(draft) };
   }
+  /** For a view that is on show. without: what a change has just put in, for how it was before that. */
+  private onShow(without?: ReadonlySet<string>): OnShow { return { issued: (id) => this.store.issued.has(id) && !without?.has(id) }; }
   /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
   private script: string | null = null;
   private drawnBy({ viewer }: DocType): string | null { return viewer ? (this.script ??= sum(viewer.script).toString(36)) : null; }
@@ -1170,10 +1196,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const { doc } = line;
     this.live.wake();
     if (this.live.watched(line.name)) {
-      const had = this.shown.get(line.name) ?? this.look(type, before);
-      const now = this.look(type, doc);
+      const had = this.shown.get(line.name) ?? this.look(type, before, this.onShow(new Set(command.ops.filter((op) => op.op === "insert").map((op) => op.id))));
+      const now = this.look(type, doc, this.onShow());
       this.shown.set(line.name, now);
-      this.live.tell(line.name, { t: "change", entry: entry(command), title: type.title(doc), seq: command.seq, key: this.imageKey(),
+      this.live.tell(line.name, { t: "change", entry: entry(command), title: type.title(doc), blank: isBlank(doc), seq: command.seq, key: this.imageKey(),
         view: difference(had.view, now.view), data: now.data === null ? null : difference(had.data!, now.data),
         // New code means that a running page has to start again. New data doesn't.
         restart: type.data !== undefined && type.view(before) !== type.view(doc) });
@@ -1203,7 +1229,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const merged = merge(type, this.at(draft, line.forked), main.doc, line.doc);
       const now: Compared = { before: part(main.doc), data: part(merged.doc) };
       const known = first ? undefined : this.compared.get(draft);
-      const own = known ? "" : this.shown.get(draft)?.[type.viewer ? "data" : "view"] ?? part(line.doc);
+      const own = known ? "" : (this.shown.get(draft) ?? this.look(type, line.doc, this.onShow()))[type.viewer ? "data" : "view"]!;
       const had = known ?? { before: own, data: own };
       this.compared.set(draft, now);
       return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), ...(!type.viewer && { ids: changedIn(merged.ops), gone: saidGone(type, main.doc, merged.doc, merged.ops.map((op) => op.id)) }), conflicts: merged.conflicts.length,
@@ -1335,6 +1361,21 @@ function count(ops: Op[]): Counts {
   return { set: ids("set"), insert: ids("insert"), move: ids("move"), delete: ids("delete") };
 }
 const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
+
+/** Nobody has put anything into it yet. */
+const isBlank = (doc: Doc) => doc.nodes.size === 1;
+/** Sets the title, as the type says. Whether that is its title then. */
+function retitled(type: DocType, edit: Edit, title: string): boolean {
+  if (type.retitle) type.retitle(edit, title); else edit.set(edit.doc.root, "title", title);
+  return type.title(edit.doc).replace(/\s+/g, " ").trim() === title;
+}
+/** Whether people can be offered that. It is tried, on a copy, because only the type knows where its title comes from. */
+function canRetitle(type: DocType, doc: Doc): boolean {
+  try {
+    const edit = new Edit(doc, () => "new");
+    return retitled(type, edit, "Another title") && edit.ops.every(({ id }) => { const node = edit.doc.nodes.get(id); return !node || !nodeProblem(type.schema, edit.doc, node); });
+  } catch { return false; }
+}
 
 /** What is there after these that they did something to. */
 const changedIn = (ops: Op[]) => [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500);

@@ -104,6 +104,7 @@
     let latest = null;
     let timer = 0;
     let editable = false;
+    let picking = null; // { el, ways, got }: the button, what it still needs to know, and what it has been told
 
     const rich = (el) => !("plain" in el.dataset);
     const KEEP = new Set(["STRONG", "EM", "B", "I", "U", "S", "CODE", "SPAN", "SUB", "SUP", "SMALL", "MARK", "A"]);
@@ -152,6 +153,15 @@
       if (latest !== null) show(latest);
     };
 
+    /** In a table that is filled in: the same column, one row further down. */
+    const below = (el) => {
+      const cell = el.closest("td, th"), row = cell?.parentElement, rows = [...cell?.closest("table[data-grid]")?.rows ?? []];
+      const next = rows[rows.indexOf(row) + 1]?.cells[cell.cellIndex];
+      return next?.matches("[data-edit]") ? next : next?.querySelector("[data-edit]");
+    };
+    /** Puts the keyboard there. What it says is selected, so that typing takes its place. */
+    const typeIn = (el) => { el.focus(); getSelection().selectAllChildren(el); };
+
     document.addEventListener("focusin", ({ target }) => {
       const el = target.closest?.("[data-edit]");
       if (!el || editing || own.running) return;
@@ -165,7 +175,7 @@
     document.addEventListener("input", () => { clearTimeout(timer); if (editing && rich(editing.el)) timer = setTimeout(send, 700); });
     document.addEventListener("keydown", (e) => {
       if (!editing) return;
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); editing.el.blur(); }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); const next = below(editing.el); editing.el.blur(); if (next?.isConnected) typeIn(next); }
       if (e.key === "Escape") { const { el, base, shown } = editing; if (shown === null) { if (rich(el)) el.innerHTML = base; else el.textContent = base; } else el.innerHTML = shown; editing.base = valueOf(el); el.blur(); }
     });
     document.addEventListener("paste", (e) => { if (!editing) return; e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain").replace(/\s+/g, " ")); });
@@ -176,10 +186,12 @@
       for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !["contenteditable", "data-changed", "data-number", "style"].includes(name)) from.removeAttribute(name);
       for (const { name, value } of [...to.attributes]) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
       const old = [...from.childNodes];
-      const byId = new Map(old.filter((c) => c.dataset?.id).map((c) => [c.dataset.id + c.nodeName, c]));
+      // What wasn't there yet stays the same element when it comes, so whoever is typing in it goes on.
+      const keyOf = (c) => c?.dataset?.id ?? c?.dataset?.next;
+      const byId = new Map(old.filter(keyOf).map((c) => [keyOf(c) + c.nodeName, c]));
       const used = new Set();
       const next = [...to.childNodes].map((c, i) => {
-        const same = c.dataset?.id ? byId.get(c.dataset.id + c.nodeName) : old[i]?.nodeName === c.nodeName && !old[i].dataset?.id ? old[i] : null;
+        const same = keyOf(c) ? byId.get(keyOf(c) + c.nodeName) : old[i]?.nodeName === c.nodeName && !keyOf(old[i]) ? old[i] : null;
         if (!same || used.has(same)) return c;
         used.add(same);
         if (same.nodeType === Node.ELEMENT_NODE) morph(same, c);
@@ -189,6 +201,8 @@
       if (next.length !== old.length || next.some((c, i) => c !== old[i])) from.replaceChildren(...next);
     };
     const prepare = () => {
+      document.documentElement.toggleAttribute("data-editable", editable);
+      if (picking) pickOn(editable && [...document.querySelectorAll("[data-command-pick]")].find((el) => el.dataset.commandPick === picking.ways.join(" ")));
       for (const el of document.querySelectorAll("[data-command]")) el.disabled = !editable;
       if (editable) for (const el of document.querySelectorAll("[data-edit]:not([contenteditable])")) el.contentEditable = rich(el) ? "true" : "plaintext-only";
       else for (const el of document.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
@@ -434,10 +448,50 @@
       // What was typed is on its way, so the field is free for the next. It comes back if it was refused and nothing new is there.
       const typed = el.value;
       if ("commandValue" in el.dataset) el.value = "";
-      doing.set(++count, (ok) => { if (!ok && "commandValue" in el.dataset && !el.value) el.value = typed; });
+      const had = el.dataset.commandThen === "type" ? new Set([...document.querySelectorAll("[data-edit]")].map((x) => x.dataset.edit)) : null;
+      doing.set(++count, (ok) => {
+        if (!ok && "commandValue" in el.dataset && !el.value) el.value = typed;
+        // The change is on show before the answer comes. Whoever has begun to type elsewhere isn't pulled away.
+        const put = ok && had && !editing && [...document.querySelectorAll("[data-edit]")].find((x) => !had.has(x.dataset.edit));
+        if (put) { typeIn(put); put.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+      });
       tell({ artifact: "command", n: count, command: el.dataset.command, input: { ...input, ...more } });
     };
-    addEventListener("click", ({ target }) => { const el = target.closest?.("[data-command]"); if (el && at === null && !("commandValue" in el.dataset)) command(el); });
+    addEventListener("click", ({ target }) => { const el = target.closest?.("[data-command]"); if (el && at === null && !("commandValue" in el.dataset)) { if (el.dataset.commandPick) { if (!picking && editable) { picking = { ways: el.dataset.commandPick.split(" "), got: [] }; pickOn(el); } } else command(el); } });
+
+    // ---- A command that needs to know which parts it is about: they are pressed one after the other ----
+    /** Goes on with it, or ends it when there is no button for it any more. */
+    const pickOn = (el) => {
+      if (!el) { picking = null; for (const x of document.querySelectorAll("[data-picked]")) delete x.dataset.picked; }
+      else picking.el = el;
+      if (picking) document.documentElement.dataset.picking = String(picking.got.length); else delete document.documentElement.dataset.picking;
+      for (const b of document.querySelectorAll("[data-command-pick]")) b.setAttribute("aria-pressed", String(b === el));
+    };
+    const pickThis = (target) => {
+      const part = target.closest?.("[data-command-target]"), { el, ways, got } = picking, id = part?.dataset.id;
+      if (!id || got.at(-1) === id) return;
+      got.push(id);
+      part.dataset.picked = "";
+      if (got.length < ways.length) return pickOn(el);
+      pickOn(null);
+      const input = {};
+      ways.forEach((way, i) => {
+        const steps = way.split("."), last = steps.pop();
+        let into = input;
+        steps.forEach((step, n) => { into = into[step] ??= /^\d+$/.test(steps[n + 1] ?? last) ? [] : {}; });
+        into[last] = got[i];
+      });
+      command(el, input);
+    };
+    // Ahead of everything else, so that a press on a text picks it and doesn't begin to edit it.
+    addEventListener("pointerdown", (e) => { if (picking) e.preventDefault(); }, true);
+    addEventListener("mousedown", (e) => { if (picking) e.preventDefault(); }, true);
+    addEventListener("click", (e) => { if (!picking) return; e.preventDefault(); e.stopPropagation(); if (picking.el.contains(e.target)) pickOn(null); else pickThis(e.target); }, true);
+    addEventListener("keydown", (e) => {
+      if (!picking || !["Enter", "Escape"].includes(e.key) || (e.key === "Enter" && e.target.closest?.("button"))) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === "Escape") pickOn(null); else { const { target } = e; target.blur?.(); pickThis(target); }
+    }, true);
     addEventListener("keydown", (e) => {
       const el = e.target;
       if (e.key !== "Enter" || e.isComposing || !el.dataset?.commandValue || !el.value?.trim()) return;

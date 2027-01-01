@@ -350,6 +350,120 @@ describe("the bridge inside the frame", () => {
     });
   });
 
+  describe("beginning something by hand", () => {
+    const row = (n, real, cells = ["A", "B"]) => `<tr data-${real ? "id" : "next"}="${n}"><th>${n}</th>${cells.map((c) => `<td data-${real ? "id" : "next"}="${c}${n}" data-edit="${c}${n}" data-plain></td>`).join("")}</tr>`;
+    const sheet = (...rows) => `<table data-grid><tbody>${rows.join("")}</tbody></table>`;
+    const edits = (f) => f.sent.filter((m) => m.artifact === "edit").map(({ id, value }) => [id, value]);
+    /** As somebody with a keyboard: into it, then what they type. jsdom gives the keyboard to nothing that is only editable. */
+    const into = (f, el) => el.dispatchEvent(new f.window.FocusEvent("focusin", { bubbles: true }));
+    const frameOf = (view, start) => {
+      const f = frame(view, start);
+      f.window.HTMLElement.prototype.focus = function () { f.at = this; into(f, this); };
+      f.window.HTMLElement.prototype.blur = function () { this.dispatchEvent(new f.window.FocusEvent("focusout", { bubbles: true })); };
+      f.window.Element.prototype.scrollIntoView = () => {};
+      f.key = (el, key) => el.dispatchEvent(new f.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      return f;
+    };
+
+    it("what somebody types into goes on being the same element when it comes to be there", () => {
+      const f = frameOf(sheet(row(1), row(2))), cell = f.$("[data-edit=A2]");
+      f.type(f.$("[data-edit=A1]"), (el) => { el.textContent = "Bread"; });
+      into(f, cell);
+      cell.textContent = "Tar";
+      f.receive({ artifact: "show", editable: true, view: sheet(row(1, true), row(2, true), row(3)), changed: ["1"] });
+      assert.equal(f.$("[data-edit=A2]"), cell);
+      assert.equal(cell.textContent, "Tar");
+      cell.textContent = "Tart";
+      cell.dispatchEvent(new f.window.FocusEvent("focusout", { bubbles: true }));
+      same(edits(f), [["A1", "Bread"], ["A2", "Tart"]]);
+      assert.equal(f.$("[data-edit=A2]").dataset.id, "A2");
+    });
+
+    it("Enter goes to the cell below in a table to fill in, and only there", () => {
+      const f = frameOf(`<table data-grid><thead><tr><th></th><th><span data-edit="A" data-plain></span></th><th></th></tr></thead><tbody>${row(1)}${row(2)}</tbody></table>`);
+      const go = (from) => { f.at?.blur(); f.at = null; const el = f.$(`[data-edit=${from}]`); into(f, el); f.key(el, "Enter"); return f.at?.dataset.edit ?? null; };
+      assert.deepEqual([go("A"), go("B1"), go("B2")], ["A1", "B2", null]);
+      const plain = frameOf(`<table><tr><td data-edit="x">1</td></tr><tr><td data-edit="y">2</td></tr></table>`);
+      into(plain, plain.$("[data-edit=x]")); plain.key(plain.$("[data-edit=x]"), "Enter");
+      assert.equal(plain.at, undefined);
+    });
+
+    it("the page says whether it can be changed, for what is only there then", () => {
+      const f = frameOf(sheet(row(1)));
+      assert.ok(f.document.documentElement.hasAttribute("data-editable"));
+      f.receive({ artifact: "show", editable: false, view: sheet(row(1)) });
+      assert.ok(!f.document.documentElement.hasAttribute("data-editable"));
+    });
+
+    const shape = (id, text = id) => `<div class="shape" data-id="${id}" data-command-target><span data-edit="${id}" data-plain>${text}</span></div>`;
+    const ADD = `<button id="add" data-command="edit" data-command-input='{"add":[{"text":""}]}' data-command-then="type">Add</button>`;
+    const JOIN = `<button id="join" data-command="edit" data-command-input="{}" data-command-pick="connect.0.from connect.0.to" aria-pressed="false">Join</button>`;
+    const commands = (f) => f.sent.filter((m) => m.artifact === "command").map(({ command, input }) => ({ command, input }));
+
+    it("what a command has put in is ready to be typed into, unless it was refused or somebody types elsewhere", () => {
+      const f = frameOf(ADD + shape("a"));
+      const press = () => { f.at = null; f.$("#add").click(); return f.sent.at(-1).n; };
+      let n = press();
+      f.receive({ artifact: "show", editable: true, view: ADD + shape("a") + shape("b", "") });
+      assert.equal(f.at, null); // not before the answer
+      f.receive({ artifact: "done", n, ok: true });
+      assert.equal(f.at.dataset.edit, "b");
+      f.at.blur();
+      n = press();
+      f.receive({ artifact: "done", n, ok: false });
+      assert.equal(f.at, null);
+      n = press();
+      into(f, f.$("[data-edit=a]"));
+      f.receive({ artifact: "show", editable: true, view: ADD + shape("a") + shape("b", "") + shape("c", "") });
+      f.receive({ artifact: "done", n, ok: true });
+      assert.equal(f.at, null);
+    });
+
+    it("a command that needs two parts asks for one after the other, and a press there doesn't edit", () => {
+      const f = frameOf(JOIN + shape("a") + shape("b") + `<p id="else">x</p>`), root = f.document.documentElement;
+      f.$("#join").click();
+      assert.deepEqual([root.dataset.picking, f.$("#join").getAttribute("aria-pressed"), commands(f).length], ["0", "true", 0]);
+      const down = new f.window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      f.$("[data-edit=a]").dispatchEvent(down);
+      assert.ok(down.defaultPrevented);
+      f.$("#else").click();
+      assert.equal(root.dataset.picking, "0");
+      f.$("[data-edit=a]").click();
+      assert.equal(root.dataset.picking, "1");
+      f.$("[data-edit=a]").click(); // twice on the same one is no arrow to itself
+      // Somebody else changes something meanwhile. It goes on.
+      f.receive({ artifact: "show", editable: true, view: JOIN + shape("a") + shape("b") + shape("c") });
+      assert.deepEqual([root.dataset.picking, f.$("#join").getAttribute("aria-pressed")], ["1", "true"]);
+      f.$("[data-edit=c]").click();
+      same(commands(f), [{ command: "edit", input: { connect: [{ from: "a", to: "c" }] } }]);
+      assert.deepEqual([root.dataset.picking, f.$("#join").getAttribute("aria-pressed"), f.$("[data-picked]")], [undefined, "false", null]);
+      assert.equal(edits(f).length, 0);
+    });
+
+    it("that can be done with the keyboard, given up, and ends when nothing can be changed any more", () => {
+      const f = frameOf(JOIN + shape("a") + shape("b")), root = f.document.documentElement;
+      f.$("#join").click(); f.key(f.$("[data-edit=b]"), "Enter"); f.key(f.$("[data-edit=a]"), "Enter");
+      same(commands(f), [{ command: "edit", input: { connect: [{ from: "b", to: "a" }] } }]);
+      f.$("#join").click(); f.key(f.document.body, "Escape");
+      assert.equal(root.dataset.picking, undefined);
+      f.$("#join").click(); f.$("#join").click();
+      assert.equal(root.dataset.picking, undefined);
+      f.$("#join").click();
+      f.receive({ artifact: "show", editable: false, view: JOIN + shape("a") + shape("b") });
+      assert.equal(root.dataset.picking, undefined);
+      f.$("#join").disabled = false; f.$("#join").click(); // past the button being off
+      f.$("[data-edit=a]").click(); f.$("[data-edit=b]").click();
+      assert.equal(commands(f).length, 1);
+    });
+
+    it("a part without a name, or something inside a text that looks like one, can't be picked", () => {
+      const f = frameOf(JOIN + `<div data-command-target><b>no name</b></div><p data-id="p" data-edit="p">text <span data-id="a">a</span></p>` + shape("a"));
+      f.$("#join").click();
+      f.$("b").click(); f.$("p span").click();
+      assert.equal(f.document.documentElement.dataset.picking, "0");
+    });
+  });
+
   describe("with a type's own viewer", () => {
     /** Keeps what it was handed, and draws the names as text. */
     const LIST = `window.log = []; window.ended = 0;
@@ -485,7 +599,7 @@ describe("the viewer", () => {
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
-  const TYPES = [["html", "Document", { pictures: true, compares: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
+  const TYPES = [["html", "Document", { pictures: true, compares: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", { starter: { label: "Start with a list", about: "Ticks off things." } }], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
   const HOST = "https://host.example";
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
@@ -1039,6 +1153,110 @@ describe("the viewer", () => {
     assert.deepEqual([await buttons("html"), await buttons("slides"), await buttons("checklist"), await buttons("unheard-of")], [[false, true], [true, true], [false, false], [false, false]]);
   });
 
+  describe("the title in the bar", () => {
+    const named = { ...hello, retitles: true };
+    const press = (v) => v.document.querySelector(".title h1 button").click();
+    const field = (v) => v.document.querySelector(".title input");
+    const key = (v, name) => field(v).dispatchEvent(new v.window.KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
+    const sent = (v) => v.sent.filter((m) => m.t === "title").map((m) => m.text);
+
+    it("becomes a field when it is pressed, and what was typed goes to the server once", async () => {
+      const v = await view(named);
+      press(v);
+      assert.equal(field(v).value, "Plan");
+      field(v).value = "  Plan   B ";
+      key(v, "Enter");
+      assert.equal(field(v), null);
+      assert.deepEqual(sent(v), ["Plan B"]);
+      v.net.receive({ t: "change", entry: entry(2, "Mia"), title: "Plan B", seq: 2, view: null, data: null, restart: false });
+      assert.equal(v.document.querySelector(".title h1").textContent, "Plan B");
+    });
+    it("stays as it was with Escape, with nothing in it or with nothing new, and going elsewhere keeps what was typed", async () => {
+      const v = await view(named);
+      for (const [text, end] of [["X", "Escape"], ["  ", "Enter"], ["Plan", "Enter"]]) { press(v); field(v).value = text; key(v, end); assert.equal(v.document.querySelector(".title h1").textContent, "Plan"); }
+      assert.deepEqual(sent(v), []);
+      press(v); field(v).value = "Plan C"; field(v).blur();
+      assert.deepEqual(sent(v), ["Plan C"]);
+    });
+    it("news from others doesn't take away what somebody is typing, and a refusal is said", async () => {
+      const v = await view(named);
+      press(v); field(v).value = "Mi";
+      v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Theirs", seq: 2, view: null, data: null, restart: false });
+      assert.equal(field(v).value, "Mi");
+      key(v, "Enter");
+      v.net.receive({ t: "done", command: v.sent.at(-1).command, ok: false, text: "the title is too long" });
+      await tick(5);
+      assert.match(v.toast(), /too long/);
+      assert.equal(v.document.querySelector(".title h1").textContent, "Theirs");
+    });
+    it("is in the menu too, and only there for those who may change it, of what has one to change, as it is now", async () => {
+      const v = await view(named);
+      v.button("More").click(); v.button("Rename…").click(); await tick(5);
+      assert.ok(field(v));
+      for (const no of [{ role: "view" }, { retitles: false }, { retitles: undefined }, { draft: "x", merged: 3 }]) { const other = await view({ ...named, ...no }); assert.equal(other.document.querySelector(".title h1 button"), null); assert.equal(other.button("Rename…"), undefined); }
+      const old = await view({ ...named, seq: 2, history: [entry(1, "ann"), entry(2, "ann")] });
+      old.history().at(-1).click();
+      assert.equal(old.document.querySelector(".title h1 button"), null);
+    });
+    it("is text, never markup", async () => {
+      const v = await view({ ...named, title: `<img src=x>` });
+      assert.equal(v.document.querySelector(".title img"), null);
+      press(v);
+      assert.equal(field(v).value, "<img src=x>");
+    });
+  });
+
+  describe("a document that is empty and can't be begun by typing", () => {
+    const blank = { ...hello, type: "app", title: "Board", view: "", data: {}, blank: true };
+    const change = (more) => ({ t: "change", entry: entry(2, "Mia"), title: "Board", seq: 2, view: null, data: null, restart: false, blank: false, ...more });
+
+    it("says so in its place, with what there is to begin with, and is on show when something is there", async () => {
+      const v = await view(blank);
+      assert.equal(v.iframe(), null);
+      assert.match(v.text(), /This app is empty.*An agent can build it\. Or begin with something small\. Ticks off things\./);
+      assert.equal(v.button("Describe it"), undefined); // there is nobody to say it to
+      v.button("Start with a list").click();
+      assert.equal(v.sent.at(-1).t, "begin");
+      v.net.receive(change({ view: full("<p>there</p>"), restart: true }));
+      assert.ok(v.iframe());
+      assert.doesNotMatch(v.text(), /is empty/);
+      // Taken back, it is empty again.
+      v.net.receive(change({ seq: 3, view: full(""), restart: true, blank: true }));
+      assert.equal(v.iframe(), null);
+      assert.match(v.text(), /is empty/);
+      // Something that doesn't show yet, such as an app's records without a page, is something too.
+      v.net.receive(change({ seq: 4, blank: false }));
+      assert.ok(v.iframe());
+    });
+    it("leads to the chat where there is one, also when that comes later", async () => {
+      const v = await view(blank, { chat: { name: "Claude" } });
+      v.button("Describe it").click();
+      assert.equal(v.document.activeElement, v.document.querySelector("#panel textarea"));
+    });
+    it("offers nothing to those who may only look, and a refusal is said", async () => {
+      const reader = await view({ ...blank, role: "view" });
+      assert.match(reader.text(), /This app is empty/);
+      assert.equal(reader.button("Start with a list"), undefined);
+      const v = await view(blank);
+      v.net.receive({ t: "role", role: "view" });
+      assert.equal(v.button("Start with a list"), undefined);
+      v.net.receive({ t: "role", role: "edit" });
+      v.button("Start with a list").click();
+      v.net.receive({ t: "done", command: v.sent.at(-1).command, ok: false, text: "Somebody has begun it already." });
+      await tick(5);
+      assert.match(v.toast(), /begun it already/);
+    });
+    it("is an empty page for every other type, and a document that was closed for what it did doesn't come back with a change", async () => {
+      assert.ok((await view({ ...hello, view: "", blank: true })).iframe());
+      const v = await view({ ...blank, blank: false, view: "<p>x</p>" });
+      const frame = v.iframe();
+      frame.dispatchEvent(new v.window.Event("load")); frame.dispatchEvent(new v.window.Event("load"));
+      assert.equal(v.iframe(), null);
+      v.net.receive(change({}));
+      assert.equal(v.iframe(), null);
+    });
+  });
+
   describe("folders", () => {
     const doc = (name, folder = "", updated = 1000) => ({ name, type: "html", title: name.toUpperCase(), folder, drafts: [], updated, by: "ann", deleted: null, role: "edit" });
     const listed = async (folders, docs = [], more = false, create = true) => {
@@ -1561,7 +1779,7 @@ describe("the built-in types", () => {
     const folder = new URL("../../src/types/", import.meta.url);
     for (const name of readdirSync(folder).filter((n) => n !== "index.ts")) {
       const from = [...readFileSync(new URL(name, folder), "utf8").matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
-      assert.deepEqual(from.filter((f) => !["../contract", "../web.gen", "./formula"].includes(f)), [], name);
+      assert.deepEqual(from.filter((f) => !["../contract", "../web.gen", "./formula", "./app-start"].includes(f)), [], name);
     }
   });
   it("and the rest of the code knows none of them by name", async () => {

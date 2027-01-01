@@ -19,6 +19,8 @@ export interface TypeInfo {
   compares: boolean;
   /** Whether people can add a picture. */
   pictures: boolean;
+  /** What people can begin an empty one with, where they can't just type. */
+  starter?: { label: string; about: string };
   commands: { name: string; tool: string; description: string; input: object; inView: boolean }[];
   queries: { name: string; tool: string; description: string; input: object }[];
 }
@@ -52,6 +54,7 @@ export class Types {
   readonly info = (): TypeInfo[] => this.list.map((type) => ({
     name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), version: versionOf(type), root: type.schema.root,
     markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: (type.viewer ?? type).compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
+    ...(type.starter && { starter: { label: type.starter.label, about: type.starter.about } }),
     commands: Object.entries(type.commands ?? {}).map(([name, { description, input, inView }]) => ({ name, tool: toolName(type, name), description, input, inView: inView === true })),
     queries: Object.entries(type.queries ?? {}).map(([name, { description, input }]) => ({ name, tool: toolName(type, name), description, input })),
   }));
@@ -73,11 +76,11 @@ function contained(type: DocType): DocType {
     }
   }) as F;
   const guards = (what: string, all: Record<string, (...args: any[]) => any>) => Object.fromEntries(Object.entries(all).map(([name, fn]) => [name, guard(`${what} ${name}`, fn, all)]));
-  const own = Object.fromEntries((["title", "start", "build", "check", "follow", "read", "view", "data", "edit", "named"] as const).flatMap((key) => (type[key] ? [[key, guard(key, type[key] as (...args: any[]) => any, type)]] : [])));
+  const own = Object.fromEntries((["title", "start", "build", "check", "follow", "read", "view", "data", "edit", "named", "retitle"] as const).flatMap((key) => (type[key] ? [[key, guard(key, type[key] as (...args: any[]) => any, type)]] : [])));
   // The schema's own checks run on whatever anybody writes, so they are held in the same way.
   const elements = <E extends Element>(all: Record<string, E>) => Object.fromEntries(Object.entries(all).map(([kind, element]) => [kind, element.attribute ? { ...element, attribute: guard(`the attributes of <${kind}>`, element.attribute, element) } : element]));
   return {
-    ...type, ...own, ...(type.viewer && { viewer: { ...type.viewer, data: guard("the data for its viewer", type.viewer.data, type.viewer) } }), schema: { ...type.schema, elements: elements(type.schema.elements), ...(type.schema.inline && { inline: elements(type.schema.inline) }) },
+    ...type, ...own, ...(type.starter && { starter: { ...type.starter, fill: guard("its starter", type.starter.fill, type.starter) } }), ...(type.viewer && { viewer: { ...type.viewer, data: guard("the data for its viewer", type.viewer.data, type.viewer) } }), schema: { ...type.schema, elements: elements(type.schema.elements), ...(type.schema.inline && { inline: elements(type.schema.inline) }) },
     ...(type.upgrades && { upgrades: guards("the upgrade to version", type.upgrades) }),
     ...(type.commands && { commands: Object.fromEntries(Object.entries(type.commands).map(([name, command]) => [name, { ...command, run: guard(`the command ${name}`, command.run, command) }])) }),
     ...(type.queries && { queries: Object.fromEntries(Object.entries(type.queries).map(([name, query]) => [name, { ...query, run: guard(`the query ${name}`, query.run, query) }])) }),

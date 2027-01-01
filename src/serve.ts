@@ -320,7 +320,7 @@ function viewPage(base: string, frameAncestors: string[], types: Types, chats?: 
   const page = FILES["view.html"]!.replaceAll("%V%", VERSION).replace("%EMBEDDERS%", frameAncestors.join(" ")).replaceAll("%BASE%", new URL(base).pathname.replace(/\/$/, ""))
     .replace("<html ", chats ? `<html data-chats="${chats}" ` : "<html ")
     // What the viewer has to know about the types. Last, so that nothing in it is taken for one of the marks above.
-    .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, compares, pictures }) => ({ name, label, about, icon, presents, compares, pictures })))));
+    .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, compares, pictures, starter }) => ({ name, label, about, icon, presents, compares, pictures, starter })))));
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });
 }
 

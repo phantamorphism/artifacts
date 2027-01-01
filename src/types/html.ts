@@ -12,6 +12,7 @@ export const html = defineType({
   icon: "M13.5 2.63H9a4.5 4.5 0 0 0-4.5 4.5v14.25h10.5a4.5 4.5 0 0 0 4.5-4.5v-8.25zM13.5 2.63v4.13a1.88 1.88 0 0 0 1.88 1.88H19.5M8.63 13.13h6.75M8.63 16.88h3.75",
   schema: { root: "article", elements, inline },
   title: (doc) => plain([...doc.nodes.values()].find((n) => n.kind === "h1")?.props["#text"] ?? ""),
+  retitle(edit, title) { const h1 = [...edit.doc.nodes.values()].find((n) => n.kind === "h1"); if (h1) edit.set(h1.id, "#text", escape(title)); },
   start: (title) => `<article><h1>${escape(title)}</h1></article>`,
 
   check(doc) {
