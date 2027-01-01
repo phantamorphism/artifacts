@@ -17,6 +17,7 @@
         "CHATS": { "object": "Chat" },
         "CHAT_DESKS": { "object": "ChatDesk" },
         "CHAT_HELPER": { "service": "chat-helper" },
+        "ACCOUNT_NAME": { "job": "account-name" },
         "ARTIFACTS_CHAT": { "secret": "ARTIFACTS_CHAT" },
         "ARTIFACTS_CHAT_MODEL": { "secret": "ARTIFACTS_CHAT_MODEL" },
         "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" },
@@ -28,6 +29,9 @@
   },
   "services": {
     "chat-helper": { "command": ["./scripts/desktop-helper.sh"] }
+  },
+  "jobs": {
+    "account-name": { "command": ["{app}/scripts/account-name.sh"], "timeout": 10, "keepDays": 1 }
   },
   "windows": {
     "main": { "title": "Artifacts", "path": "/start", "width": 1200, "height": 820 }

@@ -102,7 +102,7 @@ describe("where nobody does", () => {
     assert.match(p.window.document.body.textContent, /This page needs a pass/);
     const q = page(null, { hash: `#pass=${pass()}` });
     await until(() => q.$("#you"));
-    assert.equal(q.$("#you .ui-item-text").textContent, "You");
+    await until(() => q.$("#you .ui-item-text").textContent === "Mia Jansen"); // also there, it says who the pass is for
     assert.ok(!buttonsOf(q.window.document).some((b) => nameOf(b) === "Sign out"));
   });
 });

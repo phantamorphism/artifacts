@@ -23,6 +23,8 @@ const MAC = /Mac|iP(hone|ad)/.test(navigator.platform), CMD = MAC ? "⌘" : "Ctr
 useFonts();
 
 let me = "";
+/** What the server calls the reader in this document, beside everything that is theirs: see isMe. */
+let mine;
 let mayCreate = false;
 let open = null; // the document on the stage
 
@@ -48,11 +50,13 @@ function redraw(el, says, make) {
 
 // ---- Who somebody is, and when ----
 const WHO = [1, 4, 5, 7, 8, 6]; // Palette has eight. Two of them are close to "you" and "an agent"
-const hueOf = ({ who, name = who, kind, chat: said }) => (kind === "agent" || said ? "var(--ui-agent)" : name === me ? "var(--ui-focus)" : `var(--ui-who-${WHO[[...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % WHO.length]})`);
+/** Whether this is the reader, or something that they did themselves. Not by the name: another may have the same, and theirs may have changed. */
+const isMe = (p) => p.by !== undefined && p.by === mine && !p.for;
+const hueOf = (p) => (p.kind === "agent" || p.chat ? "var(--ui-agent)" : isMe(p) ? "var(--ui-focus)" : `var(--ui-who-${WHO[[...p.name ?? p.who].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % WHO.length]})`);
 /** The same for the frame of a document, which has none of this page's styles. */
 const inFrame = (hue) => getComputedStyle(document.documentElement).getPropertyValue(hue.slice(4, -1)).trim();
-const named = ({ who, name = who }) => (name === me ? "You" : name);
-const whom = (e) => (e.for ? (e.for === me ? "you" : e.for) : null);
+const named = (p) => (isMe(p) ? "You" : p.name ?? p.who);
+const whom = (e) => (e.for ? (e.by === mine ? "you" : e.for) : null);
 /** Round for a person. An agent has its own drawing. */
 function face(p, { big = false, working = false, ...rest } = {}) {
   return h("span", { class: `face ${p.kind === "agent" || p.chat ? "is-agent" : "is-person"}${big ? " big" : ""}`, style: { "--who": hueOf(p) }, ...rest },
@@ -356,8 +360,8 @@ function drawList() {
   pane.body.scrollTop = top;
   if (key) [...pane.body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
   if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.fold.before(pane.make);
-  // Where people sign in, it says who that was. Elsewhere there is no more to say about it yet than that it is you.
-  if (me && signsIn && !framed) pane.you.querySelector(".ui-item-text").textContent = me;
+  // Who the pass is for. "Me" stands for nobody's name: it is what the one person at a computer gets when it can't tell theirs.
+  pane.you.querySelector(".ui-item-text").textContent = !me || me === "Me" ? "You" : me;
   pane.foot.hidden = !me;
   pane.you.disabled = isTheme(given); // then the page around this one has decided
   if (me && !pane.you.querySelector(".face")) pane.you.prepend(face({ name: me, kind: "person" }));
@@ -542,6 +546,7 @@ class OpenDocument {
       const before = this.info;
       this.info = m;
       me = m.me ?? me;
+      mine = m.mine;
       document.title = m.title || m.name;
       if (!before && !alone) { shelf.reveal(m.folder ?? ""); drawList(); }
       document.body.classList.toggle("presents", !!typeOf(m.type)?.presents);
@@ -565,7 +570,7 @@ class OpenDocument {
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
-      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who === me ? undefined : m.entry.who, inFrame(hueOf(m.entry))); }
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, isMe(m.entry) ? undefined : m.entry.who, inFrame(hueOf(m.entry))); }
       this.say(m.entry);
       this.drawBar();
     } else if (m.t === "compared") {
@@ -578,7 +583,7 @@ class OpenDocument {
         this.both = { before, data };
       }
       this.effect = m;
-      this.refresh(m.entry?.ids, m.entry && m.entry.who !== me ? m.entry.who : undefined, m.entry && inFrame(hueOf(m.entry)));
+      this.refresh(m.entry?.ids, m.entry && !isMe(m.entry) ? m.entry.who : undefined, m.entry && inFrame(hueOf(m.entry)));
       this.drawBar();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
@@ -736,9 +741,9 @@ class OpenDocument {
     toast(done.ok && !said.startsWith("Taken back, except") ? "Taken back." : said, !done.ok);
   }
   /** What an agent did for the reader is said, unless they are looking at the chat, which says it. */
-  say(e) { if (panel !== "chat" && this.at === null && e.for === me && e.undone === undefined && e.tool !== "artifact_create") toast(`${e.who}: ${sayWhat(e)}`, false, this.isMine(e) && { label: "Undo", run: () => this.undo(e.seq) }); }
-  /** Whether the reader can take it back. By name, so the server has the last word. */
-  isMine(e) { return (e.chat ? e.for === me : e.who === me && !e.for) && e.tool !== "artifact_create" && e.undone === undefined && !this.info.history.some((x) => x.undone === e.seq); }
+  say(e) { if (panel !== "chat" && this.at === null && e.for && e.by === mine && e.undone === undefined && e.tool !== "artifact_create") toast(`${e.who}: ${sayWhat(e)}`, false, this.isMine(e) && { label: "Undo", run: () => this.undo(e.seq) }); }
+  /** Whether the reader can take it back. The server has the last word. */
+  isMine(e) { return (e.chat ? e.by === mine : isMe(e)) && e.tool !== "artifact_create" && e.undone === undefined && !this.info.history.some((x) => x.undone === e.seq); }
   /** Slides, one at a time, on the whole screen where the browser and the page around this one allow it. */
   presentation(on) {
     document.body.classList.toggle("presenting", on);
@@ -798,7 +803,7 @@ class OpenDocument {
     });
 
     // Who else is here.
-    const others = all.filter((p) => p.kind !== "person" || p.name !== me).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
+    const others = all.filter((p) => p.kind !== "person" || !isMe(p)).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
     redraw(parts.people, others.map((p) => [p.name, p.for, p.kind, doing(p)]), () => {
       const rest = others.slice(most).map((p) => p.name).join(", ");
       return [...others.slice(0, most).map((p) => { const about = `${p.name}${p.for ? ` for ${whom(p)}` : ""}, ${doing(p)}`; return face(p, { big: true, working: doing(p) === "working", role: "img", tabindex: 0, "aria-label": about, "data-ui-tip": about }); }),
@@ -828,7 +833,7 @@ class OpenDocument {
   sayNotice() {
     const { info, at } = this;
     if (!info) return [];
-    if (at !== null) { const e = this.comparing && info.history.find((x) => x.seq === at); return e ? [`What has changed since ${e.who === me ? "your" : `${e.who}'s`} change, ${when(e.ts)}.`] : []; }
+    if (at !== null) { const e = this.comparing && info.history.find((x) => x.seq === at); return e ? [`What has changed since ${isMe(e) ? "your" : `${e.who}'s`} change, ${when(e.ts)}.`] : []; }
     if (this.effect) return this.sayEffect();
     return info.merged && this.draft !== "main" ? ["This draft has been merged. It can't be changed any more."] : [];
   }
@@ -847,7 +852,7 @@ class OpenDocument {
     const compares = this.canCompare && { name: at === null ? "Changes" : "What changed", pressed: this.comparing, run: () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); } };
     if (at !== null) {
       const e = info.history.find((x) => x.seq === at);
-      return { who: e, says: when(e.ts), short: day(e.ts), tip: `As it was after ${e.who === me ? "your" : `${e.who}'s`} change: ${sayWhat(e)}`, acts: [compares,
+      return { who: e, says: when(e.ts), short: day(e.ts), tip: `As it was after ${isMe(e) ? "your" : `${e.who}'s`} change: ${sayWhat(e)}`, acts: [compares,
         edits && this.isMine(e) && { name: "Undo this change", run: () => { this.show(null); this.undo(at); } },
         { name: "Back to now", run: () => this.show(null) },
         edits && { name: "Restore", main: true, run: async () => { this.show(null); const done = await this.ask({ t: "restore", at }); toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok); } }] };

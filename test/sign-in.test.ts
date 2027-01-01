@@ -59,6 +59,21 @@ describe("proof for a pass", () => {
     const leo = await passOf(mia({ sub: LEO, email: "leo@example.com" }));
     expect([await sees(pass), await sees(leo)]).toEqual([["hers: manage"], []]);
   });
+  it("gives them the same ID whatever their team or they themselves are called by then, because it is in the history for good", async () => {
+    const before = claimsIn(await passOf(mia())).sub, renamed = "https://new-name.cloudflareaccess.com";
+    make({ with: [cloudflareAccess({ team: renamed, audience: "another" })] });
+    const after = claimsIn(await passOf(mia({ iss: renamed, aud: ["another"], email: "mia.jansen@example.com" }))).sub;
+    expect([before, after]).toEqual([`access:${MIA}`, `access:${MIA}`]);
+  });
+  it("takes somebody who was removed and added again for somebody new, until they are linked to who they were", async () => {
+    const again = "b2f6b1de-0000-4000-8000-000000000001", was = `access:${MIA}`;
+    const old = await passOf(mia());
+    await as(old, "documents", { method: "POST", body: JSON.stringify({ name: "hers", type: "html", title: "Hers" }) });
+    expect(await sees(await passOf(mia({ sub: again })))).toEqual([]); // the same address, and maybe somebody else's by now
+    await artifacts.linkLogin(`access:${again}`, was);
+    const pass = await passOf(mia({ sub: again }));
+    expect([claimsIn(pass).sub, await sees(pass)]).toEqual([was, ["hers: manage"]]);
+  });
   it("calls them by the part of their address before the @ when the token has no name", async () => {
     expect(claimsIn(await passOf(mia())).name).toBe("mia");
     expect(claimsIn(await passOf(mia({ email: undefined }))).name).toBeUndefined();
@@ -220,6 +235,7 @@ describe("a plugin", () => {
   it("can't make two people one, or somebody out of nobody", async () => {
     expect(await idFrom({ id: "auth0|a b/c" })).toBe("x:auth0|a%20b%2Fc");
     expect(await idFrom({ id: "auth0|a%20b%2Fc" })).toBe("x:auth0|a%2520b%252Fc");
+    expect(await idFrom({ id: "me" })).toBe("x:me"); // never the one person at a computer
     expect(await idFrom({ id: "é".repeat(300) })).toBe("too_long");
     for (const id of ["", " ", undefined, null, 5]) expect(await idFrom({ id })).toBe("nobody");
     expect(await idFrom({ id: "1", until: Date.now() - 1 })).toBe("expired");

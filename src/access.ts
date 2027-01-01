@@ -81,6 +81,8 @@ export function ownOf(id: string): { id: string; runs: string | null } {
   return { id, runs: kind === "user" ? `agent/${person}/${CHAT}/` : kind === "agent" && person && agent === CHAT ? `agent/${person}/${CHAT}/` : null };
 }
 export const isOwn = (me: string, who: string): boolean => { const { id, runs } = ownOf(me); return who === id || (runs !== null && who.startsWith(runs)); };
+/** Whose work it is: the person's, also when an agent did it for them, and otherwise the agent's own. */
+export const personOf = (who: string): string => { const [kind, person] = who.split("/"); return kind === "agent" && person ? `user/${person}` : who; };
 /** Whether the viewer's chat did this, for whoever it was. */
 export const byChat = (who: string): boolean => /^agent\/[^/]+\/chat\//.test(who);
 
