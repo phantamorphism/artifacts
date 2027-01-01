@@ -435,6 +435,7 @@ describe("the viewer", () => {
     net.asked = [];
     net.list = (fn, onEnd) => { net.toList = fn; net.listEnds = onEnd; return { send: (m) => { net.asked.push(structuredClone(m)); return true; } }; };
     net.place = async (name, folder) => { net.placed = [name, folder]; return net.answers?.shift() ?? { ok: true }; };
+    net.bringBack = async (address) => { net.back = address; return net.answers?.shift() ?? { ok: true }; };
     net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
     net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
     net.fill = (frame, type) => net.frames.push({ frame, type });
@@ -749,7 +750,7 @@ describe("the viewer", () => {
   it("deleting is asked about first, and says what went wrong", async () => {
     const v = await view();
     v.button("Delete…").click();
-    assert.match(v.dialog().textContent, /Delete “Plan”\?.*For 30 days/);
+    assert.match(v.dialog().textContent, /Delete “Plan”\?.*bring it back.*30 days/);
     v.button("Cancel").click(); await tick();
     assert.deepEqual([v.dialog(), real(v.sent)], [null, []]);
     v.button("Delete…").click(); v.submit("dialog footer"); await tick();
@@ -759,7 +760,26 @@ describe("the viewer", () => {
     assert.match(v.dialog().textContent, /you may not/);
     v.submit("dialog footer"); await tick();
     v.net.onEnd("This document was deleted."); await tick(5); // comes instead of an answer, or before it
-    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted.", null]);
+    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted “Plan”.", null]);
+  });
+
+  it("what was deleted can be brought back at once, and is on show again", async () => {
+    const draft = { ...hello, draft: "short", drafts: [{ name: "short", merged: null }] };
+    for (const [first, address, button, said] of [[hello, "plan", "Delete…", "Deleted “Plan”."], [draft, "plan@short", "Delete draft…", "Deleted the draft “short”."]]) {
+      const v = await view(first);
+      const remove = async () => { v.button(button).click(); v.submit("dialog footer"); v.net.onEnd("This was deleted."); await tick(5); };
+      await remove();
+      assert.equal(v.toast(), said);
+      v.net.answers = [{ ok: false, code: "not_allowed", text: "only somebody who manages it may" }, { ok: true }, { ok: false, code: "no_change", text: "It isn't deleted." }];
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.back, v.toast()], [address, "only somebody who manages it may"]);
+      await v.window.artifactViewer.go(address); await tick(20); await remove();
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
+      await remove(); // and when somebody else has been quicker
+      v.button("Bring it back").click(); await tick(20);
+      assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
+    }
   });
 
   it("colors: as the device has it, as somebody chooses, and as the page around it says above all", async () => {

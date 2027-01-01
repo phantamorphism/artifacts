@@ -53,6 +53,8 @@ it("values that don't fit the fields are refused, whole", async () => {
   for (const input of [
     { put: [{ collection: "nope", fields: {} }] }, { put: [{ collection: "options", fields: { color: "red" } }] }, { put: [{ collection: "options", fields: { votes: "many" } }] },
     { put: [{ collection: "options", fields: { title: "ok" } }, { collection: "options", fields: { openToAll: "maybe" } }] }, { add: [{ id, field: "title", by: 1 }] }, { remove: ["nope"] },
+    // What isn't a record can't be taken away as one: the collection, and the code itself.
+    ...(await Promise.all(["<collection", "<script", "<app"].map(async (tag) => ({ remove: [idIn(await doc.line(tag))] })))),
   ]) expect((await doc.tool("ann", TOOL, input)).ok).toBe(false);
   expect(await doc.markup()).toBe(before);
 });
