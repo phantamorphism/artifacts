@@ -210,6 +210,7 @@ export class ArtifactIndex extends documents.ArtifactIndex {}
 
 - **A command comes down to a few operations** on a tree of nodes: insert, set, add, rename, move, remove. That is why your type has history, drafts, merging, live viewers and protection against stale edits without a line about them.
 - **Agents get each command as a tool**, `artifact_checklist_tick` here, and your guide from `artifact_guide`. They can also edit the markup and move parts, as in any type. If markup isn't a good way to read it, give the type a `read`, and then only its commands change it.
+- **A new one is made from a card** in the viewer, with the type's `label`, its `about` and its `icon`, large. To show what one looks like instead, give the type a `preview`: a few lines and shapes on a sheet of 160 by 100, as in `example/checklist.ts`. The viewer colors them for light and dark.
 - **A question that reading doesn't answer** goes into `queries`: `{ path: query({ description, input, run(doc, { from, to }) { … } }) }`. Agents get each as a tool too, marked as one that only reads, so somebody who may only view can ask. It returns text, or `{ text, read: ids }` with the nodes that it shows whole.
 - **People** type into elements with `data-edit` and press those with `data-command`. A press runs only commands with `inView`, with that person's access.
 - **The history says what was changed** by the first words in it. Where a part holds none, such as an arrow, or they say too little, such as a number in a cell, `named(doc, id)` returns what people call it.
@@ -607,7 +608,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
-| `src/web/parts/` | What the viewer is drawn with: icons, letters, and `agent.js`, the mark of an agent |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
 
