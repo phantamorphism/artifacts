@@ -23,8 +23,8 @@ const problem = (status: number, code: string, text: string) => json({ ok: false
 export interface SignInPage { signOut: string | null }
 export interface SignInRoutes {
   page: SignInPage;
-  /** null: that isn't one of its addresses. asSystem: whether the one who asks holds the secret. server: the whole server, for what it can do already. */
-  answer(request: Request, env: ArtifactsEnv, at: { base: string; rest: string[]; asSystem: () => Promise<boolean>; server: (request: Request) => Promise<Response> }): Promise<Response | null>;
+  /** null: that isn't one of its addresses. systemOf: the space that whoever asks may do everything in, if they hold a pass of that kind. server: the whole server, for what it can do already. */
+  answer(request: Request, env: ArtifactsEnv, at: { base: string; rest: string[]; systemOf: () => Promise<string | null>; server: (request: Request) => Promise<Response> }): Promise<Response | null>;
 }
 
 export function signInRoutes({ with: plugins, space = "main", seconds = HOUR }: SignIn): SignInRoutes {
@@ -101,11 +101,11 @@ export function signInRoutes({ with: plugins, space = "main", seconds = HOUR }: 
 
   return {
     page: { signOut: plugins.find((p) => p.signOut)?.signOut ?? null },
-    async answer(request, env, { base, rest, asSystem, server }) {
+    async answer(request, env, { base, rest, systemOf, server }) {
       if (rest.length !== 1) return null;
       if (rest[0] === "sign-in") return signIn(request, env, base);
       if (rest[0] !== "logins") return null;
-      return await asSystem() ? logins(request, env, base, server) : problem(403, "not_allowed", 'Only a pass of the kind "system" may do that.');
+      return await systemOf() === space ? logins(request, env, base, server) : problem(403, "not_allowed", 'Only a pass of the kind "system" may do that, for the space that people sign in to.');
     },
   };
 }

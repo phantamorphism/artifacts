@@ -88,7 +88,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
         if (root === "live" && request.headers.get("upgrade") === "websocket") return await live(request, env, url);
         if (root === "mcp") return await mcp(request, env, base, toolbox);
         if (root === "v1" && rest[0] === "chat" && rest.length === 1) return await talk(chat, request, env, base, (r) => served.fetch(r, env));
-        const own = outside && root === "v1" && await outside.answer(request, env, { base, rest, asSystem: async () => (await callerFrom(env, bearer(request))).system, server: (r) => served.fetch(r, env) });
+        const own = outside && root === "v1" && await outside.answer(request, env, { base, rest, systemOf: async () => { const { system, space } = await callerFrom(env, bearer(request)); return system ? space : null; }, server: (r) => served.fetch(r, env) });
         if (own) return own;
         if (root === "v1") return await api(request, env, url, base, rest, types, toolbox);
         return new Response("Not found", { status: 404 });

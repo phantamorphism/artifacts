@@ -315,6 +315,7 @@ describe("linking logins by hand", () => {
     for (const method of ["GET", "POST", "DELETE"]) expect((await as(pass, "logins", { method, ...(method !== "GET" && { body: JSON.stringify({ login: "access:mallory", person: hers }) }) })).status, method).toBe(403);
     const agent = await artifacts.passFor({ agent: "claude", for: { id: "me" } }, { max: "manage" });
     expect((await as(agent, "logins")).status).toBe(403);
+    await expect(artifacts.space("another").linkLogin("access:mallory", hers)).rejects.toMatchObject({ status: 403 }); // who runs one space has no say in the others
     for (const [login, person] of [["me", "x"], ["access:a b", "x"], ["access:", "x"], ["access:a", "x y"], ["access:a", ""]]) await expect(artifacts.linkLogin(login!, person!), `${login} ${person}`).rejects.toMatchObject({ status: 400 });
   });
   it("the list says who has been here, without an address", async () => {
