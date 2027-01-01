@@ -23,6 +23,13 @@ export const sheet = defineType({
   about: "A spreadsheet with formulas. For numbers, budgets, trackers and anything in rows and columns.",
   guide: GUIDES["artifact-sheet"]!,
   icon: "M7.13 4.13h9.75a4.5 4.5 0 0 1 4.5 4.5v6.75a4.5 4.5 0 0 1-4.5 4.5h-14.25v-11.25a4.5 4.5 0 0 1 4.5-4.5zM2.63 9.38h18.75M2.63 14.63h18.75M9 9.38v10.5",
+  preview: [
+    { as: "panel", d: "M0 0h160v20h-160zM0 20h26v80h-26z" },
+    { as: "line", d: "M0 20h160M0 40h160M0 60h160M0 80h160M26 0v100M71 0v100M116 0v100" },
+    { as: "text", d: "M36 10h18M81 10h24M126 10h20" },
+    { as: "text", d: "M36 30h24M36 50h16M36 70h26M90 30h16M84 50h22M94 70h12M134 30h16M130 50h20M138 70h12" },
+    { as: "heading", d: "M36 90h16M128 90h22" },
+  ],
   schema: {
     root: "sheet",
     elements: {

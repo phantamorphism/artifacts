@@ -324,8 +324,9 @@ describe("three people", () => {
     mia.button("New document").click();
     const $new = (selector) => mia.viewer().querySelector(`dialog ${selector}`);
     $new("[name=title]").value = "Shopping";
-    $new("[value=checklist]").checked = true;
-    $new("[name=title]").closest("form").dispatchEvent(new (mia.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    // The example's own types have cards like any other: one with a preview, and one without.
+    assert.ok($new("article:has([value=checklist]) .as-ink") && $new("article:has([value=board]) ui-icon"));
+    $new("[value=checklist]").click();
     await until(() => /0 of 0 done/.test(mia.text()), "the new list");
     assert.ok(mia.titles().includes("Shopping") && !leo.titles().includes("Shopping"));
   });

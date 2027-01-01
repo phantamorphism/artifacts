@@ -31,6 +31,14 @@ export const app = defineType({
   about: "An HTML page with its own script and shared data: a board, a poll, a tracker, a calculator, a dashboard.",
   guide: GUIDES["artifact-app"]!,
   icon: "M5.7 2.85h2.1a2.85 2.85 0 0 1 2.85 2.85v2.1a2.85 2.85 0 0 1-2.85 2.85h-4.95v-4.95a2.85 2.85 0 0 1 2.85-2.85zM16.2 2.85h2.1a2.85 2.85 0 0 1 2.85 2.85v2.1a2.85 2.85 0 0 1-2.85 2.85h-4.95v-4.95a2.85 2.85 0 0 1 2.85-2.85zM5.7 13.35h2.1a2.85 2.85 0 0 1 2.85 2.85v2.1a2.85 2.85 0 0 1-2.85 2.85h-4.95v-4.95a2.85 2.85 0 0 1 2.85-2.85zM16.2 13.35h2.1a2.85 2.85 0 0 1 2.85 2.85v2.1a2.85 2.85 0 0 1-2.85 2.85h-4.95v-4.95a2.85 2.85 0 0 1 2.85-2.85z",
+  preview: [
+    { as: "heading", d: "M16 18h40" },
+    { as: "ink", d: "M122 11h20a7 7 0 0 1 0 14h-20a7 7 0 0 1 0-14z" },
+    { as: "panel", d: "M12 34h84v56h-84zM104 34h44v24h-44zM104 66h44v24h-44z" },
+    { as: "ink", d: "M24 66h10v16h-10zM42 56h10v26h-10zM60 62h10v20h-10zM78 46h10v36h-10z" },
+    { as: "heading", d: "M114 46h14" },
+    { as: "text", d: "M114 78h24" },
+  ],
   schema: {
     root: "app",
     elements: {

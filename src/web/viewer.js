@@ -7,11 +7,12 @@
 import { ask as dialog, find, h, icon, defineIcons, toast as toasted } from "@phantamorphism/palette";
 import { agent } from "./parts/agent.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
+import { kindCards } from "./parts/kinds.js";
 import "./parts/icons.js";
 import { fetchPass, signOut, signsIn } from "./parts/sign-in.js";
 
 const $ = (id) => document.getElementById(id);
-/** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
+/** The types this server has: name, label, about, icon, preview, presents, compares, pictures, starter. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
 defineIcons(Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])));
@@ -470,22 +471,34 @@ async function create(type, title, folder) {
     if (made.ok || made.code !== "exists" || again) return made;
   }
 }
+/** One press on a card makes the document and opens it. A title, a folder and an agent's first version can be said before that, and needn't be. */
 async function makeNew(folder = shelf.at) {
-  let fill = false; // whether an agent is to write the first version
-  const about = h("p", { class: "about" }, TYPES[0]?.about ?? "");
-  const title = h("input", { class: "title", name: "title", maxlength: 200, placeholder: "Untitled", "aria-label": "Title", autocomplete: "off", autofocus: true });
-  const kinds = h("div", { class: "kinds", role: "radiogroup", "aria-label": "Kind" }, TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "type", value: t.name, checked: i === 0, onchange: () => { about.textContent = t.about; } }), icon(typeIcon(t.name)), t.label)));
+  const only = TYPES.length === 1 ? TYPES[0].name : null;
+  let kind = only, fill = false; // what was picked, and whether an agent is to write the first version
+  // With a finger the keyboard would come up over the cards, so there the title waits until it is touched.
+  const finger = phone.matches || matchMedia("(pointer: coarse)").matches;
+  const title = h("input", { class: "title", name: "title", maxlength: 200, placeholder: "Untitled", "aria-label": "Title", autocomplete: "off", autofocus: !finger, onkeydown: (e) => { if (e.key === "ArrowDown" && !e.isComposing) { e.preventDefault(); cards.first(); } } });
+  const cards = kindCards(TYPES, { drawing: typeIcon, above: title, pick(name) { kind = name; title.form.requestSubmit(); } });
+  if (finger) cards.el.querySelector("button").setAttribute("autofocus", "");
   const paths = [...new Set(["", folder, ...[...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b))])];
   const where = h("select", { class: "ui-input", name: "folder", "aria-label": "Folder" }, paths.map((path) => h("option", { value: path, selected: path === folder }, path ? `In ${spaced(path)}` : "In no folder")));
-  const asks = canAsk(true) && h("button", { type: "button", class: "ui-button", onclick: (e) => { fill = true; e.target.closest("form").requestSubmit(); } }, "Ask for a first version");
-  const answer = dialog({ title: "New document", className: "make", body: h("div", {}, title, kinds, about), yes: "Create", no: null, async run(data) {
-    const title = data.get("title").trim() || "Untitled", done = await create(data.get("type"), title, data.get("folder"));
-    if (!done.ok) { fill = false; throw new Error(done.text); }
-    return { ...done.document, title };
+  const asks = canAsk(true) && h("label", { class: "ui-check" }, h("input", { type: "checkbox", name: "fill" }), h("span", {}, "Let an agent write the first version"));
+  const answer = dialog({ title: "New document", className: "make", body: h("div", {}, title, h("p", { class: "lead" }, only ? "Press it, or Enter, to make one." : "Pick what to make. It opens right away."), cards.el), yes: null, no: null, async run(data) {
+    const type = kind, title = data.get("title").trim() || "Untitled";
+    cards.busy(type);
+    try {
+      const done = await create(type, title, data.get("folder"));
+      if (!done.ok) throw new Error(done.text);
+      fill = data.has("fill");
+      return { ...done.document, title };
+    } finally { kind = only; cards.busy(null); }
   } });
-  title.closest("form").querySelector("footer").prepend(...[where, asks].filter(Boolean));
   const shown = title.closest("dialog");
+  shown.style.setProperty("--across", cards.across);
+  title.form.querySelector("footer").append(...[where, asks].filter(Boolean));
   title.before(tool("close", "Close", () => shown.close(), { keys: "Esc", cls: "shut" }));
+  // Enter in the title doesn't say which kind, so it leads on to the cards. With one kind there is nothing to ask.
+  shown.addEventListener("submit", (e) => { if (!kind) { e.preventDefault(); e.stopPropagation(); cards.first(); } }, true);
   shown.addEventListener("click", (e) => { if (e.target === shown && !title.value) shown.close(); }); // beside it, when there is nothing to lose
   const made = await answer;
   if (!made) return;

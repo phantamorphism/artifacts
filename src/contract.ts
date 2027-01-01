@@ -125,6 +125,17 @@ export interface Viewer {
   compares?: boolean;
 }
 
+/** A part of a type's preview. */
+export interface PreviewPart {
+  /** As in the d of an SVG path, on a sheet 160 wide and 100 high. */
+  d: string;
+  /**
+   * How it is drawn. Three are lines: heading is thick and strong, text is a paler stroke for a line of writing, and line is thin,
+   * for edges and arrows. Two are filled: panel is pale, and ink is strong. The colors are the viewer's, so they fit light and dark.
+   */
+  as: "heading" | "text" | "line" | "panel" | "ink";
+}
+
 export interface DocType {
   /** Lower case letters and digits, 20 at most. Permanent: it is stored in every document of this type. */
   name: string;
@@ -136,6 +147,11 @@ export interface DocType {
   guide: string;
   /** The path of an icon, as in the d of an SVG path. Drawn as a line in a square of 24. */
   icon?: string;
+  /**
+   * What one looks like, roughly, for the card that people make a new one from. Drawn in this order, later parts over earlier ones.
+   * Left out, the card has the icon, large. So it is only worth it for a type whose looks say more than that.
+   */
+  preview?: PreviewPart[];
 
   /** 1 if left out. Raise it when documents that exist wouldn't fit the new contract, and say in upgrades how they get there. */
   version?: number;
@@ -264,6 +280,7 @@ function contractProblem(type: DocType): string | null {
   if (!/^[a-z][a-z0-9]{0,19}$/.test(type.name)) return "its name must be lower case letters and digits, 20 at most, and start with a letter";
   for (const key of ["label", "about", "guide"] as const) if (typeof type[key] !== "string" || !type[key].trim()) return `it has no ${key}`;
   if (type.icon !== undefined && !/^[a-zA-Z0-9\s.,-]+$/.test(type.icon)) return "its icon is not the path of an SVG";
+  if (type.preview !== undefined && !(Array.isArray(type.preview) && type.preview.length && type.preview.length <= 20 && type.preview.every((part) => ["heading", "text", "line", "panel", "ink"].includes(part?.as) && typeof part.d === "string" && part.d.length <= 2000 && /^[a-zA-Z0-9\s.,-]+$/.test(part.d)))) return "its preview is not a list of 1 to 20 parts, each with the path of an SVG as d, and heading, text, line, panel or ink as as";
   for (const key of ["title", "view"] as const) if (typeof type[key] !== "function") return `it has no ${key}`;
   if (!type.start === !type.build) return "it needs either start or build";
   if (type.starter !== undefined && (typeof type.starter?.fill !== "function" || ![type.starter.label, type.starter.about].every((text) => typeof text === "string" && text.trim()))) return "its starter needs a label, an about and a fill";

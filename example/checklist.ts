@@ -15,6 +15,13 @@ export const checklist = defineType({
   label: "Checklist",
   about: "Things to do or to bring, ticked off together.",
   icon: "M4 6l1.500 1.500L8 5M11 6h9M4 12l1.500 1.500L8 11M11 12h9M4 18l1.500 1.500L8 17M11 18h9",
+  // For the card that people make a new one from. Without it the card has the icon, as the board's does.
+  preview: [
+    { as: "heading", d: "M18 18h48" },
+    { as: "ink", d: "M18 32h12v12h-12zM18 52h12v12h-12z" },
+    { as: "line", d: "M18 72h12v12h-12z" },
+    { as: "text", d: "M42 38h66M42 58h88M42 78h54" },
+  ],
   guide: `## A good checklist
 
 - One thing per item, short enough to read at a glance. Start with a verb for things to do.
