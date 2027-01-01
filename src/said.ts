@@ -22,19 +22,21 @@ export function said(type: DocType, before: Doc, after: Doc, ops: Op[]): string 
     if (then && now && op.op === "set") set.set(op.id, (set.get(op.id) ?? new Set()).add(op.prop));
     if (then && now && op.op === "move") had.add(op.id);
   }
-  // What is in something that came or went isn't named by itself.
-  const outer = (ids: Set<string>, doc: Doc) => [...ids].filter((id) => !ids.has(doc.nodes.get(id)!.parent ?? ""));
   const edited = (id: string) => (id === after.root && [...set.get(id)!].every((prop) => prop === "title") ? "the title" : nameOf(type, after, id, before));
   return [
     list("edited", [...set.keys()], edited),
     list("added", outer(come, after), (id) => nameOf(type, after, id)),
     list("moved", [...had].filter((id) => !set.has(id)), (id) => nameOf(type, after, id)),
-    list("deleted", outer(gone, before), (id) => nameOf(type, before, id)),
+    gone.size > 0 && `deleted ${saidGone(type, before, after, gone)}`,
   ].filter(Boolean).join(", ");
 }
+/** What a change takes away: '“Rye rolls” and 2 more'. */
+export const saidGone = (type: DocType, before: Doc, after: Doc, ids: Iterable<string>) => list("", outer(new Set([...ids].filter((id) => before.nodes.has(id) && !after.nodes.has(id))), before), (id) => nameOf(type, before, id));
 
+/** What is in something that came or went isn't named by itself. */
+const outer = (ids: Set<string>, doc: Doc) => [...ids].filter((id) => !ids.has(doc.nodes.get(id)!.parent ?? ""));
 const list = (did: string, ids: string[], name: (id: string) => string) =>
-  ids.length && `${did} ${ids.length === 2 ? ids.map(name).join(" and ") : name(ids[0]!) + (ids.length > 1 ? ` and ${ids.length - 1} more` : "")}`;
+  ids.length === 0 ? "" : `${did}${did && " "}${ids.length === 2 ? ids.map(name).join(" and ") : name(ids[0]!) + (ids.length > 1 ? ` and ${ids.length - 1} more` : "")}`;
 
 /** By what the type calls it, by the first words in it, or by what kind of thing it is. then: where to look when there are no words in it now. */
 function nameOf(type: DocType, doc: Doc, id: string, then?: Doc): string {

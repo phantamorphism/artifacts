@@ -2,7 +2,8 @@
 // src/desktop.ts is the one of this repository. An app with types of its own is made the same way, see the README.
 //
 // Two things are different there. Nobody is around to make a secret, so the app makes its own on the first start. And
-// only the app's own windows get past Cell's gate, so whoever opens /start is the person at this computer.
+// only the app's own windows get past Cell's gate, so whoever opens /start is the person at this computer: "me", by the
+// name that their account has.
 import { DurableObject } from "cloudflare:workers";
 import type { ChatEnv } from "chat-component/server";
 import { serveChats } from "../chats";
@@ -21,9 +22,15 @@ export interface DesktopOptions {
   /** Puts in documents on the first start. Not when there are some already, such as ones brought over from another server. */
   examples?(artifacts: Artifacts): Promise<void>;
 }
-type Env = Omit<ArtifactsEnv, "ARTIFACTS_SECRET"> & ChatEnv & { ARTIFACTS_SECRET?: string; DESK: DurableObjectNamespace<DeskObject> };
-declare class DeskObject extends DurableObject<Env> { secret(): string; examples(origin: string): Promise<void> }
+type Env = Omit<ArtifactsEnv, "ARTIFACTS_SECRET"> & ChatEnv & { ARTIFACTS_SECRET?: string; DESK: DurableObjectNamespace<DeskObject>; ACCOUNT_NAME?: NameJob };
+/** A job of Cell's that prints the name of whoever's account this is. An app can go without. */
+interface NameJob { create(): Promise<{ wait(): Promise<{ status: string; output?: string }> }> }
+declare class DeskObject extends DurableObject<Env> { secret(): string; person(): Promise<string | undefined>; examples(origin: string): Promise<void> }
 
+/** How long a window waits for a name. */
+const NAME_MS = 2000;
+/** What proxies and tunnels add: nothing that comes from this computer itself has one of these. */
+const FROM_AFAR = ["forwarded", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "via", "cdn-loop", "cf-ray", "cf-access-jwt-assertion", "tailscale-user-login"];
 const YEAR = 365 * 24 * 3600;
 
 export function serveDesktop({ id, types, examples }: DesktopOptions) {
@@ -41,6 +48,17 @@ export function serveDesktop({ id, types, examples }: DesktopOptions) {
       const made = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, "0")).join("");
       this.ctx.storage.kv.put("secret", made);
       return made;
+    }
+    /** The name of whoever sits here, or the last one there was. Only to show: they are "me" under any name. */
+    async person(): Promise<string | undefined> {
+      const { kv } = this.ctx.storage;
+      const asked = (async () => {
+        const { status, output } = await (await this.env.ACCOUNT_NAME!.create()).wait();
+        const name = status === "complete" ? output?.trim() : undefined;
+        if (name) kv.put("person", name);
+      })().catch((e) => { if (this.env.ACCOUNT_NAME) console.error("No name for whoever is at this computer:", e); });
+      await Promise.race([asked, new Promise((done) => setTimeout(done, NAME_MS))]);
+      return kv.get<string>("person");
     }
     private adding: Promise<void> | undefined;
     /** Once, so that somebody who deletes the examples is rid of them. */
@@ -89,9 +107,11 @@ export function serveDesktop({ id, types, examples }: DesktopOptions) {
       }
 
       // This hands out full access. If the app is ever put on the web, there is no gate in front of it, so not there.
-      if (around === undefined) return new Response("This address is only for the desktop app.", { status: 403 });
+      // A tunnel can make a request look as if it came from here. Cell must keep those out, and this is for when it doesn't.
+      if (around === undefined || FROM_AFAR.some((name) => request.headers.has(name))) return new Response("This address is only for the desktop app.", { status: 403 });
       await desk.examples(url.origin).catch((e) => console.error("The examples are not in:", e)); // the app is good without them
-      const pass = await new Artifacts({ url: url.origin, secret: env.ARTIFACTS_SECRET }).passFor({ id: "me", name: "Me" }, { seconds: YEAR, share: "manage" });
+      const name = (await desk.person().catch(() => undefined)) ?? "Me";
+      const pass = await new Artifacts({ url: url.origin, secret: env.ARTIFACTS_SECRET }).passFor({ id: "me", name }, { seconds: YEAR, share: "manage" });
       return new Response(null, { status: 303, headers: { location: `/#pass=${pass}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
     },
   };

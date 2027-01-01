@@ -41,6 +41,9 @@ h1, h2, h3, p { margin: 0; }
 .holder { flex: 1; min-height: 0; display: flex; background: var(--ui-page); } .holder iframe { flex: 1; min-width: 0; width: 100%; height: 100%; border: 0; color-scheme: inherit; } .presents .holder { background: light-dark(#f9f8f6, var(--ui-page)); }
 /* A draft is drawn with a broken edge, because it isn't the document yet. */
 .drafted #sheet::before { content: ""; position: absolute; inset: 0; z-index: 3; border: 1.5px dashed var(--ui-mark); border-radius: var(--ui-round-card); pointer-events: none; }
+/* ---- Nobody is signed in: there is nothing else to see ---- */
+#sign-in { position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; background: var(--ui-surface); text-align: center; } #sign-in h1, #sign-in p { margin: 0; } #sign-in p { color: var(--ui-soft); } #sign-in .why { max-width: 46ch; color: var(--ui-wait); } #sign-in .ui-button { margin-top: 8px; }
+
 /* The document fades out under the bar at its foot. */
 .docked #sheet::after { content: ""; position: absolute; inset: auto 0 0; height: 104px; pointer-events: none; background: linear-gradient(to top, var(--ui-page) 42%, transparent); } .docked.presents #sheet::after { content: none; }
 /* An app, or a type's own viewer, can fill its frame. It ends above the bar. */

@@ -1,7 +1,7 @@
 // One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { atLeast, byChat, changeAccess, cutOffNames, firstAccess, isCutOff, isOwn, mayCreate, NAME, roleIn } from "./access";
+import { atLeast, byChat, changeAccess, cutOffNames, firstAccess, isCutOff, isOwn, mayCreate, NAME, personOf, roleIn } from "./access";
 import type { Access, AccessChange, Caller, Role } from "./access";
 import { finder } from "./core/find";
 import { merge } from "./core/merge";
@@ -14,6 +14,7 @@ import { build, translate } from "./core/translate";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
 import { blend } from "./core/words";
+import { sha256 } from "./core/chain";
 import type { Link } from "./core/chain";
 import type { ArtifactsEnv } from "./env";
 import { folderPath } from "./folders";
@@ -28,7 +29,7 @@ import type { Command as TypeCommand, Data, DocType } from "./contract";
 import { readInput } from "./core/input";
 import { builtIn, upgraded } from "./registry";
 import type { Types } from "./registry";
-import { said } from "./said";
+import { said, saidGone } from "./said";
 
 /**
  * What one agent has read, kept here so that no harness has to track or send versions.
@@ -82,7 +83,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   constructor(ctx: DurableObjectState, env: ArtifactsEnv) {
     super(ctx, env);
     this.store = new Store(ctx.storage);
-    this.live = new Live(ctx);
+    this.live = new Live(ctx, (id) => this.mark(id));
     if (this.store.get("type")) this.upgrade();
     if (this.store.get("unlisted")) ctx.waitUntil(this.report());
   }
@@ -1140,15 +1141,30 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const pictures = this.pictures(caller);
     const shown = this.look(type, doc);
     this.shown.set(draft, shown);
-    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
+    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, mine: this.mark(caller.actor.id), left: caller.until - Date.now(),
       ...shown, pictures, drafts: this.draftList(), ...this.entries(draft) };
   }
   /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
   private script: string | null = null;
   private drawnBy({ viewer }: DocType): string | null { return viewer ? (this.script ??= sum(viewer.script).toString(36)) : null; }
-  private entries(draft: string, before?: number): { history: ReturnType<typeof entry>[]; more: boolean } {
+  private listed = (c: Brief) => ({ ...entry(c), by: this.mark(c.who) });
+  /**
+   * Tells a viewer whose something is, without the IDs in the passes: the same for a person and for the agents that work
+   * for them, and different in every document. A name can't tell that. Two people may share one, and it may change.
+   */
+  private mark(id: string): string {
+    const person = personOf(id);
+    let mark = this.marks.get(person);
+    if (mark) return mark;
+    let salt = this.store.get("salt");
+    if (!salt) this.store.set("salt", salt = random(16));
+    this.marks.set(person, mark = sha256(`${salt} ${person}`).slice(0, 16));
+    return mark;
+  }
+  private marks = new Map<string, string>();
+  private entries(draft: string, before?: number): { history: object[]; more: boolean } {
     const list = this.store.recent(draft, HISTORY + 1, before);
-    return { history: list.slice(-HISTORY).map(entry), more: list.length > HISTORY };
+    return { history: list.slice(-HISTORY).map((c) => this.listed(c)), more: list.length > HISTORY };
   }
   private draftList = () => this.store.drafts().map(({ name, by, merged }) => ({ name, by, merged }));
 
@@ -1156,9 +1172,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const line = this.line(draft);
     return at >= (line.forked || 1) && at <= this.store.seq ? this.at(draft, at) : null;
   }
-  private version(draft: string, at: number): (Shown & { title: string }) | null {
+  private version(draft: string, at: number): (Shown & { title: string; was?: ReturnType<typeof difference> }) | null {
     const doc = this.versionDoc(draft, at);
-    return doc && { ...this.look(this.type, doc), title: this.type.title(doc) };
+    if (!doc) return null;
+    const { type } = this, shown = this.look(type, doc);
+    // What it was before, for a view that can mark what the change did. The first version has none.
+    const before = type.compares ? this.versionDoc(draft, at - 1) : null;
+    return { ...shown, title: type.title(doc), ...(before && { was: difference(shown.view, this.withPictures(type.view(before))) }) };
   }
 
   private announce(line: Line, before: Doc, command: Command): void {
@@ -1169,7 +1189,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const had = this.shown.get(line.name) ?? this.look(type, before);
       const now = this.look(type, doc);
       this.shown.set(line.name, now);
-      this.live.tell(line.name, { t: "change", entry: entry(command), title: type.title(doc), seq: command.seq, key: this.imageKey(),
+      this.live.tell(line.name, { t: "change", entry: this.listed(command), title: type.title(doc), seq: command.seq, key: this.imageKey(),
         view: difference(had.view, now.view), data: now.data === null ? null : difference(had.data!, now.data),
         // New code means that a running page has to start again. New data doesn't.
         restart: type.data !== undefined && type.view(before) !== type.view(doc) });
@@ -1192,15 +1212,17 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private comparison(draft: string, first: boolean): object | null {
     let main, line, type;
     try { ({ type } = this); [main, line] = [this.line(MAIN), this.line(draft)]; } catch (e) { return this.incomparable(draft, e); }
-    if (draft === MAIN || line.merged || !type.viewer?.compares) return null;
+    if (draft === MAIN || line.merged || !(type.viewer ?? type).compares) return null;
+    // What is compared is what the type's own viewer gets, or the view where there is none.
+    const part = (doc: Doc) => (type.viewer ? forViewer(type, doc) : this.withPictures(type.view(doc)));
     try {
       const merged = merge(type, this.at(draft, line.forked), main.doc, line.doc);
-      const now: Compared = { before: forViewer(type, main.doc), data: forViewer(type, merged.doc) };
+      const now: Compared = { before: part(main.doc), data: part(merged.doc) };
       const known = first ? undefined : this.compared.get(draft);
-      const own = known ? "" : this.shown.get(draft)?.data ?? forViewer(type, line.doc);
+      const own = known ? "" : this.shown.get(draft)?.[type.viewer ? "data" : "view"] ?? part(line.doc);
       const had = known ?? { before: own, data: own };
       this.compared.set(draft, now);
-      return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), conflicts: merged.conflicts.length,
+      return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), ...(!type.viewer && { ids: changedIn(merged.ops), gone: saidGone(type, main.doc, merged.doc, merged.ops.map((op) => op.id)) }), conflicts: merged.conflicts.length,
         problem: merged.conflicts.length ? null : this.problem(type, merged.doc, merged.ops) };
     } catch (e) { return this.incomparable(draft, e); }
   }
@@ -1212,13 +1234,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   }
   /** After a change to main or to a draft, for whoever is comparing. When nobody is, nothing is worked out. */
   private compareAgain(changed: string, command: Command): void {
-    const { who, ids, draft: merged } = entry(command);
+    const { who, for: person, by, ids, draft: merged } = this.listed(command);
     const all = this.live.compared();
     for (const draft of this.compared.keys()) if (!all.includes(draft)) this.compared.delete(draft);
     for (const draft of all) {
       if (draft === merged) continue; // it is in main now, and closed in a moment
       const news = changed === MAIN || changed === draft ? this.comparison(draft, false) : null;
-      if (news) this.live.tellComparing(draft, { ...news, entry: { who, ids } });
+      if (news) this.live.tellComparing(draft, { ...news, entry: { who, for: person, by, ids } });
     }
   }
 
@@ -1330,8 +1352,10 @@ function count(ops: Op[]): Counts {
 }
 const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
 
+/** What is there after these that they did something to. */
+const changedIn = (ops: Op[]) => [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500);
 /** What the history says about a command, worked out once and stored with it, because its operations can be large. */
-const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number; said?: string } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
+const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number; said?: string } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: changedIn(ops), ...more }) });
 /** One command, as the viewer lists it. */
 const entry = ({ seq, who, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), ...(byChat(who) && { chat: true }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number; /** In words, see said.ts. Changes from before there was this have none. */ said?: string }) });
 

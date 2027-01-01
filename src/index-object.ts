@@ -10,6 +10,8 @@ import type { ArtifactsEnv } from "./env";
 import { folderPath, isUnder } from "./folders";
 import { Budget, CLOSE, hangUp } from "./live";
 import { EVERYWHERE } from "./pass";
+import { People } from "./people";
+import type { KnownLogin } from "./people";
 import { INDEX_STEPS, isEmpty, takeSteps } from "./schema-steps";
 
 export interface Listed { name: string; type: string; title: string; /** "" is the top level. */ folder: string; drafts: string[]; updated: number; by: string; deleted: number | null }
@@ -144,6 +146,24 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     const { kv } = this.ctx.storage;
     if (space !== undefined && !kv.get(SPACES + space)) kv.put(SPACES + space, true);
     return subs.map((sub) => (this.ready ? this.sql.exec<{ before: number }>("SELECT before FROM cut_off WHERE sub = ?", sub).toArray()[0]?.before ?? null : null));
+  }
+
+  // Who has signed in, see people.ts. Only the object that keeps a space's people is asked these four, and it has no documents.
+  private readonly people = new People(this.ctx.storage);
+  signedIn(login: string, name: string | null): string { return this.people.signedIn(login, name); }
+  logins(): KnownLogin[] { return this.people.logins(); }
+  link(login: string, person: string): { person: string } | { problem: string } { return this.people.link(login, person); }
+  unlink(login: string): { person: string } | { problem: string } { return this.people.unlink(login); }
+  /** The documents that are shared with this name itself, deleted ones too, some at a time. */
+  sharedWith(subject: string, after: string, limit: number): { documents: { name: string; access: Access }[]; next: string | null } {
+    const documents: { name: string; access: Access }[] = [];
+    if (this.ready) for (const { name, access: kept } of this.sql.exec<Pick<Row, "name" | "access">>("SELECT name, access FROM docs WHERE name > ? ORDER BY name", after)) {
+      const access = JSON.parse(kept) as Access;
+      if (!Object.hasOwn(access.members, subject)) continue;
+      if (documents.length === limit) return { documents, next: documents.at(-1)!.name };
+      documents.push({ name, access });
+    }
+    return { documents, next: null };
   }
 
   async fetch(request: Request): Promise<Response> {

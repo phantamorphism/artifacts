@@ -88,6 +88,8 @@ ${notes ? `<p class="notes" data-id="${notes}" data-edit="${notes}">${doc.nodes.
     return `<main class="deck ${look}"${accent ? ` style="--accent:${accent}"` : ""}>\n${all.join("\n") || "<p>There are no slides yet.</p>"}\n</main>`;
   },
 
+  compares: true,
+
   css: `
 html,body{background:light-dark(#f9f8f6,#1c1c1a)}body{padding:clamp(12px,2.5vw,24px) clamp(12px,2.5vw,24px) calc(24px + var(--room,0px))}
 .deck{--accent:#1f5fd0;--paper:#fff;--text:#151a21;--quiet:#5a6470;--rule:#d9dee4;max-width:920px;margin:0 auto;display:grid;gap:clamp(16px,2.5vw,24px)}

@@ -590,6 +590,28 @@ describe("a type's own viewer", () => {
       expect(v.all("compared")).toHaveLength(1);
     }));
 
+    it("a type without a viewer is compared by its view, and says which parts changed and what would go", () => on(fresh("both"), [note({ compares: true })], async (o) => {
+      await start(o);
+      change(o, "one", "ONE", "d"); add(o, "from the draft", "d");
+      o.read(ann, "d");
+      const gone = (o.content(ann, "d").markup as string).split("\n").find((l) => l.includes(">two<"))!;
+      expect((o.edit(ann, "d", [{ old_string: `${gone}\n`, new_string: "" }]) as R).ok).toBe(true);
+      change(o, "three", "THREE");
+      const v = await look(o);
+      v.ask({ t: "compare", on: true });
+      await until(() => v.all("compared").length > 0);
+      const [m] = v.all("compared"), own = o.content(ann, "d").html, seen = (c: any, had = own) => (!c ? had : c.full ?? applyLines(had, c.patch));
+      expect(seen(m.before)).toBe(o.content(ann, "main").html);
+      expect(seen(m.data)).toContain("ONE"); expect(seen(m.data)).toContain("THREE"); expect(seen(m.data)).not.toContain("two");
+      expect(m).toMatchObject({ first: true, ids: [expect.any(String), expect.any(String)], gone: "“two”", changes: { set: 1, insert: 1, delete: 1 } });
+      expect(JSON.stringify(v.got)).not.toContain('"viewer":"');
+      // An earlier version comes with what it was before. The first, and the one a draft starts from, have none.
+      const at = (draft: string, seq: number) => { const { view, was } = o.version(draft, seq); return was === undefined ? undefined : seen(was, view); };
+      expect([at("main", 1), at("d", o.store.line("d").forked)]).toEqual([undefined, undefined]);
+      expect(at("d", o.store.recent("d", 1)[0].seq)).toContain("two");
+      expect(at("main", o.store.recent("main", 1)[0].seq)).toContain("three");
+    }));
+
     it("follows both, sends only the lines that changed, and nothing to or because of whoever doesn't ask", () => {
       const made = { n: 0 };
       return on(fresh("both"), [both({}, (doc) => { made.n++; return { lines: lines(doc) }; })], async (o) => {
@@ -730,6 +752,7 @@ describe("what a contract has to be", () => {
     ["a version without its step", { version: 2 }, "no step to version 2"], ["a step too many", { upgrades: { 2: () => {} } }, "step to version 2"], ["half a version", { version: 1.5 }, "whole number"],
     ["read without commands", { read: () => "" }, "no commands"], ["a command's name", { commands: { "do-it": say } }, "not a name for a command"], ["a command that takes artifact", { commands: { go: { ...say, input: { type: "object", properties: { artifact: { type: "string" } } } } } }, "artifact"],
     ["a viewer without its script", { viewer: { script: " ", data: () => 1 } }, "no script"], ["a function in place of the script", { viewer: { script: (() => {}) as never, data: () => 1 } }, "not a function"], ["a viewer without data", { viewer: { script: "1" } as never }, "no data"],
+    ["a compares that isn't yes or no", { compares: "yes" as never }, "neither true nor false"], ["compares beside a viewer", { compares: true, viewer: { script: "1", data: () => 1 } }, "it is the viewer that says"], ["compares for documents that draw themselves", { compares: true, data: () => ({}) }, "draw themselves"],
     ["a viewer that may compare", { viewer: { script: "1", data: () => 1, compares: "yes" as never } }, "neither true nor false"], ["a viewer beside documents that bring scripts", { viewer: { script: "1", data: () => 1 }, data: () => ({}) }, "both data and a viewer"], ["a viewer beside presents", { viewer: { script: "1", data: () => 1 }, presents: true }, "both presents and a viewer"],
     ["a rule that nothing checks", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "string", format: "email" } as Input } } } } }, `"format"`], ["input that isn't an object", { commands: { go: { ...say, input: { type: "string" } as never } } }, `type "object"`],
     ["a rule beside anyOf", { commands: { go: { ...say, input: { type: "object", properties: {}, anyOf: [{ type: "object" }] } } } }, "beside anyOf"], ["a rule with a value that means nothing", { commands: { go: { ...say, input: { type: "object", properties: { x: { type: "number", minimum: "3" } as never } } } } }, `"minimum"`],

@@ -1,6 +1,6 @@
 {
   "name": "artifacts",
-  "version": "0.3.8",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -63,6 +63,10 @@
       "types": "./dist/desktop.d.ts",
       "default": "./dist/desktop.js"
     },
+    "./identity": {
+      "types": "./dist/identity.d.ts",
+      "default": "./dist/identity.js"
+    },
     "./helper": {
       "types": "./dist/helper.d.ts",
       "default": "./dist/helper.js"
@@ -71,6 +75,8 @@
   "scripts": {
     "prepare": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
+    "try-sign-in": "node scripts/try-sign-in.mjs",
+    "people": "node scripts/people.mjs",
     "build": "node scripts/build.mjs",
     "pack": "npm run build && npm pack",
     "test": "npm run build && npm run test:browser && npm run test:helper && npm run test:server",
