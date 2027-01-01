@@ -259,7 +259,9 @@ The types are in `artifacts/viewer`. What to know:
 
 ### Show what a draft changes
 
-If your viewer can draw two versions at once, say so, and people get a button for it, **Changes** in a draft and **What changed** in an earlier version:
+For a type that only has a view, `compares: true` is all it takes. Then a draft has the button **Changes**: the words that merging it would bring are marked, in the color of whoever wrote them, those that go are struck out, and so is a part that would be deleted. An earlier version shows in the same way what was changed in it. It goes by `data-id`, so give one to every part that can change by itself. The built-in types have it, except for `app`, whose documents draw themselves.
+
+If your own viewer can draw two versions at once, say so there, and people get a button for it, **Changes** in a draft and **What changed** in an earlier version:
 
 ```ts
 viewer: { script, compares: true, data: (doc) => ({ notes: notesOf(doc) }) },
@@ -449,6 +451,8 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 ### Access
 
 `view` reads. `edit` also changes, drafts and merges. `manage` also shares and deletes. Whoever makes a document manages it, and nobody else sees it until it is shared. A document that somebody may not see doesn't exist for them, except that they can't use its name. If names could give something away, use random ones.
+
+Taking somebody off with `share` ends what they have of that document at once: an open view closes, and the addresses they got of its pictures, or for sending one, stop working. For that, whoever else has it open gets new addresses, and an app with pictures in it starts anew.
 
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
 
