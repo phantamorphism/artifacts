@@ -35,7 +35,8 @@ cell . --standalone    # by itself, with documents of its own
 - **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because Cell lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
 - **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
-- **In a browser it works too**, when you open Cell's manager in one. In Chrome, pictures in a document don't show there yet, because the sandboxed frame asks for them without the app's session. In Cell's own window they do.
+- **In a browser it works too**, when you open Cell's manager in one. A document's frame has no session there, so `"public": ["/files/"]` in `app.json` lets Cell hand out pictures without one. Each picture still asks for its own key, which only somebody who can open the document gets.
+- **It needs Cell 0.1.2 or later.** An older one stops at `unknown field "public"` and doesn't start it. Its documents stay, so update Cell and start it again.
 - **Its documents are its own.** They are where Cell keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
 
@@ -61,7 +62,7 @@ export default { fetch: app.fetch };
 
 ## Integrate it
 
-`npm run pack` makes `artifacts-0.3.0.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-0.3.0.tgz`. It has no dependencies.
+`npm run pack` makes `artifacts-<version>.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-<version>.tgz`. It has no dependencies.
 
 ### 1. Give it a place to run
 
@@ -456,8 +457,9 @@ If you would rather decide yourself, put it in the pass: `passFor(user, { grant:
 `cutOff` ends what a user or an agent has in every space, whichever one the client is for, and in spaces that are new later. A user's agents end with them.
 
 - **Passes from before stop working.** New ones work, from the next second on, so stop making them first. Where the server runs in many places at once, as on Cloudflare, each of them notices within ten seconds.
-- **What they have open closes**: documents, the list, and an agent's `artifact_wait`. An open chat of the [chat component](#the-chat-of-this-server) stays on their screen until their pass runs out, but nothing answers in it any more.
-- **Two addresses need no pass and live on.** A picture's works until the end of the next day, for whoever has it. One for sending a picture to a document works once, for ten minutes at most.
+- **What they have open closes**: documents, the list, and an agent's `artifact_wait`. An open chat of the [chat component](#the-chat-of-this-server) closes with the next thing they do in it. Until then it shows what it did, and an answer that was being written is finished there.
+- **The addresses they got stop working**: the ones of pictures, and those for sending a picture to a document. Whoever else has such a document open gets new ones, and an app with pictures in it starts anew for that.
+- **Clocks count.** If the machine that signs passes is ahead of the server, by up to the 30 seconds that are allowed, a pass from just before counts as one from after.
 - **Documents stay shared with them.** Take them off with `share` if they may get passes again.
 - **If two of your users have one ID** in different spaces, both are cut off. Give them different ones.
 

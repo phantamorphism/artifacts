@@ -1,7 +1,7 @@
 // One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { atLeast, byChat, changeAccess, firstAccess, isOwn, mayCreate, NAME, roleIn } from "./access";
+import { atLeast, byChat, changeAccess, cutOffNames, firstAccess, isCutOff, isOwn, mayCreate, NAME, roleIn } from "./access";
 import type { Access, AccessChange, Caller, Role } from "./access";
 import { finder } from "./core/find";
 import { merge } from "./core/merge";
@@ -95,7 +95,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private role(caller: Caller): Role | null {
     const name = this.store.get("name");
     // The Worker finds this object by the caller's space, so the second test can't fail. It would be the worst mistake to make, so it stays.
-    if (!this.store.get("type") || name === null || this.store.get("wiping") || this.store.get("space") !== caller.space || caller.until <= Date.now()) return null;
+    if (!this.store.get("type") || name === null || this.store.get("wiping") || this.store.get("space") !== caller.space || caller.until <= Date.now() || this.live.hasEnded(caller)) return null;
     return roleIn(caller, name, this.access);
   }
 
@@ -634,7 +634,21 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   }
   private get folder(): string { return this.store.get("folder") ?? ""; }
 
-  hangUp(sub: string, before = Date.now()): void { this.live.hangUp(sub, before); }
+  /** Somebody's access to everything has ended. What they have open closes, and the addresses they got here stop working, for which nobody needs a pass. */
+  hangUp(sub: string, before = Date.now()): void {
+    this.live.hangUp(sub, before);
+    if (!this.store.get("type")) return;
+    for (const [ticket, kept] of this.store.prefixed("ticket:")) if (isCutOff(JSON.parse(kept).caller, sub, before)) this.store.set(ticket, null);
+    const keys = this.store.prefixed("key:"), holders = this.store.prefixed("had:");
+    // A key from before it was kept who has it, may be anybody's.
+    if (!holders.some(([, names]) => JSON.parse(names).includes(sub)) && keys.length === holders.length) return;
+    for (const [name] of [...keys, ...holders]) this.store.set(name, null);
+    // The others get a new key, in all that they have on show.
+    if (this.store.imageBytes()) for (const socket of this.live.sockets(null)) {
+      const { caller, draft, role } = this.live.who(socket);
+      try { socket.send(JSON.stringify(this.hello(caller, draft, role))); } catch (e) { if (!(e instanceof EditError)) throw e; hangUp(socket, CLOSE.gone, e.message); }
+    }
+  }
 
   info(caller: Caller): Info | null {
     const role = this.role(caller);
@@ -690,14 +704,21 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   /**
    * The browser loads pictures by itself, from inside a frame that has no pass. So the address of a picture carries a
    * key of its own, which only somebody who can open the document gets to see, and which works until the end of tomorrow.
+   * Who got it is kept beside it, so that it ends when one of them is cut off. `caller` is somebody who connects. Whoever
+   * is connected already hears of a new day's key with the next change.
    */
-  private imageKey(): string {
+  private imageKey(caller?: Caller): string {
     const today = Math.floor(Date.now() / DAY);
-    const known = this.store.get(`key:${today}`);
-    if (known) return known;
-    for (const [name] of this.store.prefixed("key:")) if (Number(name.slice(4)) < today - 1) this.store.set(name, null);
-    const key = random(16);
-    this.store.set(`key:${today}`, key);
+    let key = this.store.get(`key:${today}`);
+    const had = this.store.get(`had:${today}`), names = new Set<string>(JSON.parse(had ?? "[]")), get = (c: Caller) => cutOffNames(c).forEach((name) => names.add(name));
+    if (!key) {
+      for (const [name] of [...this.store.prefixed("key:"), ...this.store.prefixed("had:")]) if (Number(name.slice(4)) < today - 1) this.store.set(name, null);
+      this.store.set(`key:${today}`, key = random(16));
+      this.live.sockets(null).forEach((socket) => get(this.live.who(socket).caller));
+    } else if (had === null) return key; // from before this was kept
+    if (caller) get(caller);
+    const now = JSON.stringify([...names]);
+    if (now !== had) this.store.set(`had:${today}`, now);
     return key;
   }
 
@@ -1102,15 +1123,16 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     return html.replace(IMAGE_REF, (_all, id) => `${base}${id}?k=${key}`);
   }
   /** Seen from the frame, whose own address is .../frame/<type>. */
-  private pictures() { return { base: `../files/${encodeURIComponent(this.store.get("space")!)}/${this.store.get("name")}/`, key: this.imageKey() }; }
+  private pictures(caller?: Caller) { return { base: `../files/${encodeURIComponent(this.store.get("space")!)}/${this.store.get("name")}/`, key: this.imageKey(caller) }; }
 
   private hello(caller: Caller, draft: string, role: Role) {
     const { type } = this;
     const { doc, merged } = this.line(draft);
+    const pictures = this.pictures(caller);
     const shown = this.look(type, doc);
     this.shown.set(draft, shown);
     return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
-      ...shown, pictures: this.pictures(), drafts: this.draftList(), ...this.entries(draft) };
+      ...shown, pictures, drafts: this.draftList(), ...this.entries(draft) };
   }
   /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
   private script: string | null = null;

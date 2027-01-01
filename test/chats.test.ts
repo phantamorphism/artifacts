@@ -117,7 +117,7 @@ describe("what an agent may do in it", () => {
     await page.answer();
     expect(sent[1].messages.at(-1).content[0]).toMatchObject({ is_error: true, content: expect.stringContaining("Your access has ended.") });
     page.ask("Again");
-    expect((await page.answer("failed")).error).toContain("Your access has ended.");
+    await vi.waitFor(() => expect(page.closed).toBe(4401));
     expect(sent.length).toBe(2);
   });
   it("the main chat has the same limits when it goes on by itself", async () => {
@@ -131,6 +131,28 @@ describe("what an agent may do in it", () => {
     expect(sent[3].messages.at(-1).content.filter((b: any) => b.type === "tool_result").map((r: any) => !r.is_error)).toEqual([true, true, false, false, false, false]);
     expect((await artifacts.changes("mine")).at(-1)).toMatchObject({ kind: "agent", for: "Mia" });
     expect((await artifacts.changes("other")).length).toBe(1);
+  });
+  it("what was open when somebody was cut off closes at the next thing they want, and gives them nothing", async () => {
+    const { space, artifacts } = place(), pass = await passOf({ space, sub: "ada" }), page = await connect(pass), list = await connect(pass, ""), leo = await connect(await passOf({ space, sub: "leo" }));
+    await scripted(`${space}||ada`, [turn([{ text: "The unicorn walks at dawn" }])]);
+    page.ask("Tell me");
+    await page.answer();
+    await artifacts.cutOff({ user: "ada" });
+    const heard = [page.heard.length, list.heard.length];
+    page.say({ t: "older", before: 99 });
+    list.say({ t: "find", id: "f", text: "unicorn" });
+    list.say({ t: "new", id: "c-more", name: "More" });
+    await vi.waitFor(() => expect([page.closed, list.closed]).toEqual([4401, 4401]));
+    expect([page.heard.length, list.heard.length]).toEqual(heard);
+    const again = await connect(await passOf({ space, sub: "ada" }, 600, Date.now() + 1000), "");
+    expect(again.heard[0].chats.map((c: any) => c.name)).toEqual(["Main"]);
+    leo.say({ t: "older", before: 99 });
+    await vi.waitFor(() => expect(leo.heard.at(-1).t).toBe("older"));
+  });
+  it("what somebody sends at once arrives in its order", async () => {
+    const { space } = place(), pass = await passOf({ space }), list = await connect(pass, ""), names = Array.from({ length: 12 }, (_, i) => `n${i}`);
+    for (const name of names) list.say({ t: "new", id: `c-${name}`, name });
+    await vi.waitFor(() => expect(list.heard.filter((m) => m.t === "chat").map((m) => m.chat.name)).toEqual(names));
   });
   it("and does nothing by itself for somebody who was cut off", async () => {
     const { space, artifacts } = place(), page = await connect(await passOf({ space, sub: "ivy" }));
