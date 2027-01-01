@@ -1,7 +1,9 @@
 // The server's side of the chat: who may use it, what a browser may send, and the answer as a stream. What answers is the
 // host's choice, see artifacts/chat. Nothing in here knows a model.
+import { waitUntil } from "cloudflare:workers";
 import type { Asked, Chat, Provider, Tools } from "../types/chat";
 import { Artifacts } from "./client";
+import type { Session } from "./client";
 import { atLeast } from "./access";
 import type { ArtifactsEnv } from "./env";
 import { CHAT, openPass } from "./pass";
@@ -12,6 +14,18 @@ const refuse = (status: number, text: string) => Response.json({ ok: false, text
 
 /** Whether the chat is for whoever has this pass. Whoever has only a link to look at something doesn't spend what the chat costs. */
 export const mayChat = (pass: Pick<Pass, "kind" | "max" | "grant">): boolean => pass.kind === "person" && pass.max !== "view" && (!pass.grant || Object.values(pass.grant).some((role) => atLeast(role, "edit")));
+
+/**
+ * For whoever answers in a chat. Others see an agent at work in a document for a minute after its last call, so it says
+ * when it has finished. If it can't any more, the minute does it. `in` takes each call that it makes.
+ */
+export function presence(session: Session): { in(input: unknown): void; finished(): Promise<unknown> } {
+  const touched = new Set<string>(); // also where it was refused something, because it was there
+  return {
+    in(input) { const about = (input as { artifact?: unknown } | null)?.artifact; if (typeof about === "string") touched.add(about); },
+    finished: () => Promise.all([...touched].map((artifact) => session.call("artifact_wait", { artifact, seconds: 1, done: true }).catch(() => {}))),
+  };
+}
 
 /** GET says who answers here, if anybody does. POST has it answer the person whose pass it is, with their access and never more. */
 export async function talk(chat: Chat | undefined, request: Request, env: ArtifactsEnv, base: string, server: (request: Request) => Promise<Response>): Promise<Response> {
@@ -35,10 +49,11 @@ export async function talk(chat: Chat | undefined, request: Request, env: Artifa
   // A run of its own for each request: what it read for an earlier one, the model no longer has before it.
   const session = new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: person.space, fetch: server })
     .as({ agent: CHAT, name: behind.name, for: { id: person.sub, name: person.name, groups: person.groups }, session: crypto.randomUUID().slice(0, 8) }, { max: "edit", document: person.doc, grant: person.grant, share: person.share });
+  const here = presence(session);
   return answer(behind.provider, asked, {
     tools: session.tools,
-    call: async (...call) => { if (await refused()) throw new Error("Your access has ended."); return session.call(...call); },
-  });
+    call: async (...call) => { if (await refused()) throw new Error("Your access has ended."); here.in(call[1]); return session.call(...call); },
+  }, () => waitUntil(here.finished())); // the answer doesn't wait for it
 }
 
 /** Checks what a browser sent, because anybody with a pass can send anything. Null when it isn't a request. */
@@ -62,8 +77,8 @@ export async function readAsked(request: Request): Promise<Asked | null> {
 /** An empty line now and then, while the provider thinks. It keeps the connection from being closed for its silence, and only by writing does a server find out that the browser has hung up. */
 const PULSE_MS = 2000;
 
-/** The answer to a browser: a line of JSON per event. When the browser hangs up, the provider stops. */
-export function answer(provider: Provider, asked: Asked, tools: Tools): Response {
+/** The answer to a browser: a line of JSON per event. When the browser hangs up, the provider stops. over: it has ended, in whatever way. */
+export function answer(provider: Provider, asked: Asked, tools: Tools, over = () => {}): Response {
   const stop = new AbortController();
   const events = provider(asked, tools, stop.signal)[Symbol.asyncIterator]();
   const bytes = new TextEncoder(), line = (value: object) => bytes.encode(`${JSON.stringify(value)}\n`);
@@ -73,14 +88,15 @@ export function answer(provider: Provider, asked: Asked, tools: Tools): Response
     async pull(stream) {
       try {
         const { value, done } = await events.next();
-        if (done) { clearInterval(pulse); stream.close(); } else stream.enqueue(line(value));
+        if (done) { clearInterval(pulse); over(); stream.close(); } else stream.enqueue(line(value));
       } catch (e) {
         clearInterval(pulse);
         if (stop.signal.aborted) return;
+        over();
         stream.enqueue(line({ error: e instanceof Error ? e.message : String(e) }));
         stream.close();
       }
     },
-    cancel() { clearInterval(pulse); stop.abort(); },
+    cancel() { clearInterval(pulse); stop.abort(); over(); },
   }), { headers: { "content-type": "application/x-ndjson", "cache-control": "no-store", "x-content-type-options": "nosniff" } });
 }

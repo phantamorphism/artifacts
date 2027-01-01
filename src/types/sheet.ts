@@ -2,7 +2,7 @@
 // B5 is the same cell for everyone forever, whatever is added, moved or deleted around it. That is what makes
 // it safe for several agents to work in one sheet, and it is why the numbers can appear out of order.
 import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
-import type { Doc, Edit, Input, Place } from "../contract";
+import type { Doc, Edit, Input, Place, OnShow } from "../contract";
 import { GUIDES } from "../web.gen";
 import { between, CellError, evaluate, FUNCTION_NAMES, REFERENCE, split, tidy, tokens } from "./formula";
 import type { Result } from "./formula";
@@ -157,27 +157,8 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     return column === first ? words(row!) || id : words(row!) && title ? `${words(row!)}, ${title}` : id;
   },
 
-  view(doc, live) {
-    const value = evaluate(gridOf(doc));
-    const columns = columnsOf(doc), rows = rowsOf(doc);
-    // What isn't there yet has the name that it gets when somebody types into it.
-    const used = live && usedIn(doc, live.issued);
-    const beside = used ? spare(letters(), used, Math.max(SHOW.columns - columns.length, SPARE.columns)) : [];
-    const below = used ? spare(numbers(), used, Math.max(SHOW.rows - rows.length, SPARE.rows)) : [];
-    const col = (c: string) => doc.nodes.get(c)!.props;
-    // Over numbers the title stands on the right, as they do.
-    const numeric = (c: string) => { const all = rows.map((row) => value(c + row)).filter((v) => v !== null); return all.length > 0 && all.every((v) => typeof v === "number"); };
-    const head = columns.map((c) => `<th data-id="${c}"${numeric(c) ? ' class="num"' : ""}><small>${c}</small><span data-edit="${c}" data-plain>${escape(col(c).title ?? "")}</span></th>`).join("")
-      + beside.map((c) => `<th data-next="${c}" class="spare"><small>${c}</small><span data-edit="${c}" data-plain></span></th>`).join("");
-    const empty = (cell: string) => `<td data-next="${cell}" data-edit="${cell}" data-plain class="spare"></td>`;
-    const body = rows.map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
-      const input = doc.nodes.get(c + row)?.props.input ?? "";
-      const result = value(c + row);
-      const kind = result instanceof CellError ? "bad" : typeof result === "number" ? "num" : "";
-      return `<td data-id="${c}${row}" data-edit="${c}${row}" data-plain data-source="${escapeAttr(input)}" class="${kind}">${escape(show(result, input, col(c).format))}</td>`;
-    }).join("")}${beside.map((c) => empty(c + row)).join("")}</tr>`).concat(below.map((row) => `<tr data-next="${row}" class="spare"><th>${row}</th>${[...columns, ...beside].map((c) => empty(c + row)).join("")}</tr>`)).join("\n");
-    return `<h1>${escape(this.title(doc))}</h1><div class="grid"><table data-grid><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
-  },
+  view: (doc) => draw(doc),
+  page: (doc, live) => draw(doc, live),
 
   compares: true,
 
@@ -190,6 +171,29 @@ tbody th,thead th:first-child{min-width:44px;width:44px;padding:0;border-inline-
 thead th span{display:inline-block;min-width:calc(100% - 26px);min-height:20px;cursor:text}:root:not([data-editable]) .spare{display:none}
 td{cursor:cell;border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
 });
+
+/** live: for the page that people look at now, with what they can begin or go on with. */
+function draw(doc: Doc, live?: OnShow): string {
+  const value = evaluate(gridOf(doc));
+  const columns = columnsOf(doc), rows = rowsOf(doc);
+  // What isn't there yet has the name that it gets when somebody types into it.
+  const used = live && usedIn(doc, live.issued);
+  const beside = used ? spare(letters(), used, Math.max(SHOW.columns - columns.length, SPARE.columns)) : [];
+  const below = used ? spare(numbers(), used, Math.max(SHOW.rows - rows.length, SPARE.rows)) : [];
+  const col = (c: string) => doc.nodes.get(c)!.props;
+  // Over numbers the title stands on the right, as they do.
+  const numeric = (c: string) => { const all = rows.map((row) => value(c + row)).filter((v) => v !== null); return all.length > 0 && all.every((v) => typeof v === "number"); };
+  const head = columns.map((c) => `<th data-id="${c}"${numeric(c) ? ' class="num"' : ""}><small>${c}</small><span data-edit="${c}" data-plain>${escape(col(c).title ?? "")}</span></th>`).join("")
+    + beside.map((c) => `<th data-next="${c}" class="spare"><small>${c}</small><span data-edit="${c}" data-plain></span></th>`).join("");
+  const empty = (cell: string) => `<td data-next="${cell}" data-edit="${cell}" data-plain class="spare"></td>`;
+  const body = rows.map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
+    const input = doc.nodes.get(c + row)?.props.input ?? "";
+    const result = value(c + row);
+    const kind = result instanceof CellError ? "bad" : typeof result === "number" ? "num" : "";
+    return `<td data-id="${c}${row}" data-edit="${c}${row}" data-plain data-source="${escapeAttr(input)}" class="${kind}">${escape(show(result, input, col(c).format))}</td>`;
+  }).join("")}${beside.map((c) => empty(c + row)).join("")}</tr>`).concat(below.map((row) => `<tr data-next="${row}" class="spare"><th>${row}</th>${[...columns, ...beside].map((c) => empty(c + row)).join("")}</tr>`)).join("\n");
+  return `<h1>${escape(sheet.title(doc))}</h1><div class="grid"><table data-grid><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
 
 const columnsOf = (doc: Doc) => doc.nodes.get(COLUMNS)!.children;
 const rowsOf = (doc: Doc) => doc.nodes.get(ROWS)!.children;

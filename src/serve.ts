@@ -19,6 +19,9 @@ import { MAX_IMAGE } from "./images";
 import { CLOSE } from "./live";
 import { EVERYWHERE, openPass, PassError } from "./pass";
 import { builtIn, Types } from "./registry";
+import { signInRoutes } from "./sign-in";
+import type { SignInPage } from "./sign-in";
+import type { SignIn } from "../types/identity";
 import { address, documentOf, Toolbox } from "./tools";
 import { FILES, VERSION } from "./web.gen";
 
@@ -41,6 +44,8 @@ export interface ServeOptions {
    * behind something that lets in only who has a cookie, because the frame has none. The page is then as large as the script.
    */
   viewers?: "inline";
+  /** Who signs people in when no page around the viewer does, with plugins from artifacts/identity. Left out, only passes that the host has signed count. */
+  signIn?: SignIn;
 }
 
 const MAX_BODY = 2_000_000;
@@ -53,9 +58,10 @@ export interface Served {
   ArtifactIndex: typeof ArtifactIndex;
 }
 
-export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat, chats, viewers }: ServeOptions = {}): Served {
+export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat, chats, viewers, signIn }: ServeOptions = {}): Served {
   const types = list ? new Types(list) : builtIn;
   const toolbox = new Toolbox(types);
+  const outside = signIn && signInRoutes(signIn);
   const mount = path.replace(/\/+$/, "");
   if (mount && !mount.startsWith("/")) throw new Error('path must start with "/"');
   if (chats !== undefined && !/^(\/[\w.-]+)+$/.test(chats)) throw new Error('chats must be a path such as "/chat"');
@@ -71,7 +77,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
       const base = url.origin + mount;
       try {
         if (request.method === "GET" || request.method === "HEAD") {
-          if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types, chats);
+          if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types, chats, outside?.page);
           const framed = root === "frame" ? types.get(rest[0] ?? "") : null;
           if (framed && rest.length === 1) return await framePage(framed, base, FILES["bridge.js"]!, viewers === "inline");
           if (framed && rest.length === 2) return await viewerScript(framed, rest[1]!);
@@ -82,6 +88,8 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
         if (root === "live" && request.headers.get("upgrade") === "websocket") return await live(request, env, url);
         if (root === "mcp") return await mcp(request, env, base, toolbox);
         if (root === "v1" && rest[0] === "chat" && rest.length === 1) return await talk(chat, request, env, base, (r) => served.fetch(r, env));
+        const own = outside && root === "v1" && await outside.answer(request, env, { base, rest, systemOf: async () => { const { system, space } = await callerFrom(env, bearer(request)); return system ? space : null; }, server: (r) => served.fetch(r, env) });
+        if (own) return own;
         if (root === "v1") return await api(request, env, url, base, rest, types, toolbox);
         return new Response("Not found", { status: 404 });
       } catch (e) {
@@ -313,12 +321,12 @@ const ownFile = (name: string) => new Response(FILES[name], { headers: { "conten
   "cache-control": name === "embed.js" ? "public, max-age=300" : "public, max-age=31536000, immutable", ...(name === "embed.js" && { "access-control-allow-origin": "*" }) } });
 
 /** The viewer, to put in a frame or to open on its own. It holds nothing until it is handed a pass. */
-function viewPage(base: string, frameAncestors: string[], types: Types, chats?: string): Response {
+function viewPage(base: string, frameAncestors: string[], types: Types, chats?: string, signIn?: SignInPage): Response {
   const chat = chats && new URL(chats, base).href;
   const policy = ["default-src 'none'", `script-src ${base}/viewer.js${chat ? ` ${chat}/chat.js` : ""}`, `style-src ${base}/viewer.css 'unsafe-inline'`, `img-src ${base}/icon.svg${chat ? " blob:" : ""}`, `connect-src ${base}/v1/ ${base}/live ${base.replace(/^http/, "ws")}/live${chat ? ` ${chat}/ ${chat.replace(/^http/, "ws")}/` : ""}`,
     `frame-src ${base}/frame/`, `frame-ancestors ${["'self'", ...frameAncestors].join(" ")}`, "base-uri 'none'", "form-action 'none'"].join("; ");
   const page = FILES["view.html"]!.replaceAll("%V%", VERSION).replace("%EMBEDDERS%", frameAncestors.join(" ")).replaceAll("%BASE%", new URL(base).pathname.replace(/\/$/, ""))
-    .replace("<html ", chats ? `<html data-chats="${chats}" ` : "<html ")
+    .replace("<html ", `<html ${chats ? `data-chats="${chats}" ` : ""}${signIn ? `data-sign-in="${escapeAttr(signIn.signOut ?? "")}" ` : ""}`)
     // What the viewer has to know about the types. Last, so that nothing in it is taken for one of the marks above.
     .replace("%TYPES%", () => escapeAttr(JSON.stringify(types.info().map(({ name, label, about, icon, presents, compares, pictures, starter }) => ({ name, label, about, icon, presents, compares, pictures, starter })))));
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });

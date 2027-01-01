@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/phantamorphism/workerd-desktop/main/app.schema.json",
   "id": "phantamorphism.artifacts",
   "name": "Artifacts",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "compatibilityDate": "2026-08-01",
   "public": ["/files/"],
   "workers": {
@@ -17,6 +17,7 @@
         "CHATS": { "object": "Chat" },
         "CHAT_DESKS": { "object": "ChatDesk" },
         "CHAT_HELPER": { "service": "chat-helper" },
+        "ACCOUNT_NAME": { "job": "account-name" },
         "ARTIFACTS_CHAT": { "secret": "ARTIFACTS_CHAT" },
         "ARTIFACTS_CHAT_MODEL": { "secret": "ARTIFACTS_CHAT_MODEL" },
         "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" },
@@ -28,6 +29,9 @@
   },
   "services": {
     "chat-helper": { "command": ["./scripts/desktop-helper.sh"] }
+  },
+  "jobs": {
+    "account-name": { "command": ["{app}/scripts/account-name.sh"], "timeout": 10, "keepDays": 1 }
   },
   "windows": {
     "main": { "title": "Artifacts", "path": "/start", "width": 1200, "height": 820 }

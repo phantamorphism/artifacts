@@ -309,6 +309,12 @@ describe("the title", () => {
       await on(note({ schema: { root: "note", elements: { note: { children: ["line"], attribute: () => "nothing" }, line: { text: "plain" } } }, start: () => `<note><line>First</line></note>`, title: () => "Fixed" }), (_o, _ask, hello) => { expect(hello.retitles).toBe(false); });
       await on(note({ retitle() { throw new Error("oh"); } }), (_o, ask, hello) => { expect(hello.retitles).toBe(false); expect(ask({ t: "title", text: "New" }).ok).toBe(false); });
     });
+    it("whose own edit returns what it likes, and that draws in its own way, goes on as before", () => on(note({ view: (doc, from = "here") => `<p>${from}</p>`, edit: ((edit: any, id: string, value: string) => { edit.set(id, "#text", value); return "some text"; }) as any }), (o, ask, hello) => {
+      expect(hello.view).toBe("<p>here</p>");
+      const line = o.content(person("r"), "main").markup.match(/<line id="(\w+)"/)[1];
+      const { ok, text } = ask({ t: "edit", id: line, value: "Second", base: "First" });
+      expect([ok, text.split("\n").length]).toEqual([true, 1]);
+    }));
     it("that says how it is changed is asked", () => on(note({ ...first, retitle: (edit, text) => edit.set(edit.node(edit.doc.root)!.children[0]!, "#text", text) }), (o, ask, hello) => {
       expect(hello.retitles).toBe(true);
       ask({ t: "title", text: "New" });

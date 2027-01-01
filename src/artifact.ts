@@ -1,7 +1,7 @@
 // One artifact: a Durable Object that holds the document, its drafts and its log, and puts every change in order.
 import { DurableObject } from "cloudflare:workers";
 import { z } from "zod";
-import { atLeast, byChat, changeAccess, cutOffNames, firstAccess, isCutOff, isOwn, mayCreate, NAME, roleIn } from "./access";
+import { atLeast, byChat, changeAccess, cutOffNames, firstAccess, isCutOff, isOwn, mayCreate, NAME, personOf, roleIn } from "./access";
 import type { Access, AccessChange, Caller, Role } from "./access";
 import { finder } from "./core/find";
 import { merge } from "./core/merge";
@@ -14,6 +14,7 @@ import { build, translate } from "./core/translate";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
 import { blend } from "./core/words";
+import { sha256 } from "./core/chain";
 import type { Link } from "./core/chain";
 import type { ArtifactsEnv } from "./env";
 import { folderPath } from "./folders";
@@ -82,7 +83,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   constructor(ctx: DurableObjectState, env: ArtifactsEnv) {
     super(ctx, env);
     this.store = new Store(ctx.storage);
-    this.live = new Live(ctx);
+    this.live = new Live(ctx, (id) => this.mark(id));
     if (this.store.get("type")) this.upgrade();
     if (this.store.get("unlisted")) ctx.waitUntil(this.report());
   }
@@ -835,7 +836,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private typed(caller: Caller, draft: string, id: string, value: string, base: string | null, commandId: string): ToolResult {
     return this.change(caller, draft, "typed", { id, value, base }, commandId, (type, line, _view, edit) => {
       if (type.data) throw new EditError("wrong_tool", "an app changes only its records from in here");
-      if (type.edit) return { remarks: type.edit(edit, id, value, { ...this.contextOf(caller), base }) ?? [] };
+      if (type.edit) { const said = type.edit(edit, id, value, { ...this.contextOf(caller), base }); return Array.isArray(said) ? { remarks: said } : {}; }
       const node = this.find(line, id);
       const next = parseText(type.schema, node, value);
       const now = node.props["#text"] ?? "";
@@ -1145,10 +1146,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   // ---- Telling viewers ------------------------------------------------------------------------------
 
-  /** What a browser gets to see. Pictures are named in the document, and here they get an address. live: it is what people look at now. */
+  /** What a browser gets to see. Pictures are named in the document, and here they get an address. live: for the page that people look at now. */
   private look(type: DocType, doc: Doc, live?: OnShow): Shown {
     const data = type.data?.(doc);
-    return { view: this.withPictures(type.view(doc, live)), data: data ? asLines(data) : type.viewer ? forViewer(type, doc) : null };
+    return { view: this.withPictures(live && type.page ? type.page(doc, live) : type.view(doc)), data: data ? asLines(data) : type.viewer ? forViewer(type, doc) : null };
   }
   private withPictures(html: string): string {
     if (!html.includes("image:")) return html;
@@ -1164,7 +1165,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const pictures = this.pictures(caller);
     const shown = this.look(type, doc, this.onShow());
     this.shown.set(draft, shown);
-    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, left: caller.until - Date.now(),
+    return { t: "hello", name: this.store.get("name"), type: type.name, title: type.title(doc), folder: this.folder, draft, merged, seq: this.store.seq, role, viewer: this.drawnBy(type), me: caller.actor.name, mine: this.mark(caller.actor.id), left: caller.until - Date.now(),
       ...shown, blank: isBlank(doc), retitles: canRetitle(type, doc), pictures, drafts: this.draftList(), ...this.entries(draft) };
   }
   /** For a view that is on show. without: what a change has just put in, for how it was before that. */
@@ -1172,9 +1173,24 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   /** Tells one script of the type's own viewer from the next, so that after an update of the server no browser goes on with the old one. Null when there is none. */
   private script: string | null = null;
   private drawnBy({ viewer }: DocType): string | null { return viewer ? (this.script ??= sum(viewer.script).toString(36)) : null; }
-  private entries(draft: string, before?: number): { history: ReturnType<typeof entry>[]; more: boolean } {
+  private listed = (c: Brief) => ({ ...entry(c), by: this.mark(c.who) });
+  /**
+   * Tells a viewer whose something is, without the IDs in the passes: the same for a person and for the agents that work
+   * for them, and different in every document. A name can't tell that. Two people may share one, and it may change.
+   */
+  private mark(id: string): string {
+    const person = personOf(id);
+    let mark = this.marks.get(person);
+    if (mark) return mark;
+    let salt = this.store.get("salt");
+    if (!salt) this.store.set("salt", salt = random(16));
+    this.marks.set(person, mark = sha256(`${salt} ${person}`).slice(0, 16));
+    return mark;
+  }
+  private marks = new Map<string, string>();
+  private entries(draft: string, before?: number): { history: object[]; more: boolean } {
     const list = this.store.recent(draft, HISTORY + 1, before);
-    return { history: list.slice(-HISTORY).map(entry), more: list.length > HISTORY };
+    return { history: list.slice(-HISTORY).map((c) => this.listed(c)), more: list.length > HISTORY };
   }
   private draftList = () => this.store.drafts().map(({ name, by, merged }) => ({ name, by, merged }));
 
@@ -1199,7 +1215,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const had = this.shown.get(line.name) ?? this.look(type, before, this.onShow(new Set(command.ops.filter((op) => op.op === "insert").map((op) => op.id))));
       const now = this.look(type, doc, this.onShow());
       this.shown.set(line.name, now);
-      this.live.tell(line.name, { t: "change", entry: entry(command), title: type.title(doc), blank: isBlank(doc), seq: command.seq, key: this.imageKey(),
+      this.live.tell(line.name, { t: "change", entry: this.listed(command), title: type.title(doc), blank: isBlank(doc), seq: command.seq, key: this.imageKey(),
         view: difference(had.view, now.view), data: now.data === null ? null : difference(had.data!, now.data),
         // New code means that a running page has to start again. New data doesn't.
         restart: type.data !== undefined && type.view(before) !== type.view(doc) });
@@ -1244,13 +1260,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   }
   /** After a change to main or to a draft, for whoever is comparing. When nobody is, nothing is worked out. */
   private compareAgain(changed: string, command: Command): void {
-    const { who, ids, draft: merged } = entry(command);
+    const { who, for: person, by, ids, draft: merged } = this.listed(command);
     const all = this.live.compared();
     for (const draft of this.compared.keys()) if (!all.includes(draft)) this.compared.delete(draft);
     for (const draft of all) {
       if (draft === merged) continue; // it is in main now, and closed in a moment
       const news = changed === MAIN || changed === draft ? this.comparison(draft, false) : null;
-      if (news) this.live.tellComparing(draft, { ...news, entry: { who, ids } });
+      if (news) this.live.tellComparing(draft, { ...news, entry: { who, for: person, by, ids } });
     }
   }
 

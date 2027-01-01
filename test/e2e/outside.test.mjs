@@ -32,7 +32,8 @@ async function as(id) {
     /** Clicks a document in the list and waits until it is on show. */
     async open(title) {
       (await until(() => [...person.viewer().querySelectorAll("#list a")].find((a) => a.textContent.includes(title)), title)).click();
-      await until(() => person.viewer().title.includes(title) && person.doc(), `${title} on show`);
+      // An empty app has no page yet. In its place the viewer says how to begin.
+      await until(() => person.viewer().title.includes(title) && (person.doc() || /is empty/.test(person.viewer().querySelector(".holder")?.textContent)), `${title} on show`);
     },
     pass: async () => (await browser.fetch(`${server.base}/pass`)).text(),
     /** The HTTP interface, with this person's own pass. */
@@ -363,7 +364,7 @@ describe("three people", () => {
       const { body } = await mia.api("documents", "POST", { name: `new-${type}`, title: `New ${type}`, type });
       assert.equal(body.document.role, "manage");
       await mia.open(`New ${type}`);
-      await until(() => mia.doc()?.url.pathname.endsWith(`/${type}`), type);
+      await until(() => (type === "app" ? !mia.doc() && /This app is empty/.test(mia.viewer().querySelector(".holder").textContent) : mia.doc()?.url.pathname.endsWith(`/${type}`)), type);
     }
     assert.deepEqual([mia.browser.blocked, mia.browser.errors], [[], []]);
     assert.ok(!leo.titles().some((t) => t.startsWith("New")));

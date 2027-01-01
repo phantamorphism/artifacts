@@ -68,6 +68,18 @@ describe("the desktop app", () => {
     }
   });
 
+  it("hands out nothing to what came through a proxy or a tunnel, whatever name it asks for", async () => {
+    for (const [name, value] of [["x-forwarded-for", "203.0.113.7"], ["cf-ray", "8f1-JNB"], ["cdn-loop", "cloudflare"], ["cf-access-jwt-assertion", "x"], ["tailscale-user-login", "mia@example.com"]]) {
+      const response = await fetch(`${desktop}/start`, { redirect: "manual", headers: { [name]: value } });
+      assert.deepEqual([response.status, response.headers.get("location")], [403, null], name);
+    }
+  });
+
+  it("opens without a name when nothing can tell it", async () => {
+    const { sub, name } = JSON.parse(Buffer.from((await opened()).split(".")[1], "base64url"));
+    assert.deepEqual([sub, name], ["me", "Me"]);
+  });
+
   it("hands out nothing at any other address, such as on the web", async () => {
     const response = await fetch(`${server.base}/start`, { redirect: "manual" });
     assert.equal(response.status, 403);

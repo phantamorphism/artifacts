@@ -11,7 +11,7 @@ import { start } from "./server.mjs";
 
 let server, artifacts;
 before(async () => {
-  server = await start(fileURLToPath(new URL("../../", import.meta.url)), 8796, "/view", ["--var", "ARTIFACTS_CHAT:off"]);
+  server = await start(fileURLToPath(new URL("../../", import.meta.url)), 8785, "/view", ["--var", "ARTIFACTS_CHAT:off"]);
   artifacts = new Artifacts({ url: server.base, secret });
 });
 after(() => server?.stop());

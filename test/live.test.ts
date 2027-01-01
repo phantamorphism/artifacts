@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { evictDurableObject } from "cloudflare:test";
 import { applyLines, sum } from "../src/core/patch";
-import { agent, connectTo, fresh, idIn, person, until } from "./helpers";
+import { agent, callerFor, connectTo, fresh, idIn, person, until } from "./helpers";
 import type { Handle } from "./helpers";
 
 let doc: Handle;
@@ -51,6 +51,24 @@ describe("watching", () => {
     expect(a.last("change")).toMatchObject({ entry: { who: "ann", kind: "agent", what: "1 edited", ids: [await doc.id("Third")] } });
     expect(a.now.view).toContain("Third.");
     expect(d.last("change")).toBeUndefined();
+  });
+
+  it("tells everyone what is theirs, without an ID, also after their name has changed", async () => {
+    const called = (id: string, name: string) => callerFor({ sub: id, name }), typed = async (who: ReturnType<typeof callerFor>, text: string) => {
+      const socket = (await connectTo(doc.stub, who, "main")).webSocket!, got: any[] = [];
+      socket.addEventListener("message", (e) => { got.push(JSON.parse(e.data as string)); });
+      socket.accept();
+      await until(() => got.length > 0);
+      if (text) { socket.send(JSON.stringify({ t: "edit", command: crypto.randomUUID(), id: await doc.id("Second"), value: text, base: "Second." })); await until(() => got.some((m) => m.t === "done")); }
+      return got;
+    };
+    await typed(called("me", "Me"), "Second. Mine.");
+    await doc.stub.edit(callerFor({ sub: "claude", name: "Claude", kind: "agent", for: { id: "me", name: "Me" } }), "main", [{ old_string: "Plan</h1>", new_string: "Plans</h1>" }]);
+    const [mine] = await typed(called("me", "Mia Jansen"), ""), [other] = await typed(called("mia-2", "Mia Jansen"), "");
+    expect(mine.history.map((e: any) => [e.who, e.by === mine.mine])).toEqual([["seed", false], ["Me", true], ["Claude", true]]);
+    expect(other.history.map((e: any) => e.by === other.mine)).toEqual([false, false, false]);
+    expect(other.history.map((e: any) => e.by)).toEqual(mine.history.map((e: any) => e.by)); // one and the same for everybody who looks
+    expect(JSON.stringify([other, mine])).not.toMatch(/user\/|agent\/|mia-2/);
   });
 
   it("shows who is here: people while connected, agents from their calls", async () => {

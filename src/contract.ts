@@ -86,7 +86,7 @@ export interface Query<T = any> {
    */
   run(doc: DocView, input: T): string | { text: string; read?: readonly string[] };
 }
-/** Only there when a view is made for the page that people look at, and not for the HTTP interface, an earlier version or a comparison. */
+/** What a page that people look at is made with, see page. */
 export interface OnShow {
   /** Whether this document has ever used an ID, as in CommandContext. */
   issued(id: string): boolean;
@@ -205,7 +205,12 @@ export interface DocType {
    *   data-shrink         on something with a width of its own, such as a drawing: it gets smaller until it fits beside nothing else, down to half its size.
    *   data-slide          with presents: one of the parts that are shown one at a time. data-fit: say so when it holds more than fits.
    */
-  view(doc: DocView, live?: OnShow): string;
+  view(doc: DocView): string;
+  /**
+   * The same for the page that people look at now, with what is only good for somebody who is there: something empty to type into,
+   * and buttons. Left out, it is the view. An earlier version, a comparison and the HTTP interface always have the view.
+   */
+  page?(doc: DocView, live: OnShow): string;
   /**
    * What is different between two views can be marked in the newer one: the words that came and went, whole parts that are new,
    * and where something was. Then people can ask for that in a draft, to see what merging it would do, and an earlier version

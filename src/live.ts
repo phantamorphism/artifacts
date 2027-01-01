@@ -37,7 +37,8 @@ export class Live {
   private waiting = new Set<() => void>();
   private problems = new Map<string, { seq: number; text: string }>();
 
-  constructor(private readonly ctx: DurableObjectState) {}
+  /** mark: what the viewers get in place of an ID. */
+  constructor(private readonly ctx: DurableObjectState, private readonly mark: (id: string) => string) {}
 
   connect(caller: Caller, draft: string, role: Role): { client: WebSocket; server: WebSocket } {
     const { 0: client, 1: server } = new WebSocketPair();
@@ -123,7 +124,7 @@ export class Live {
   }
   /** Tells the viewers who is here. The IDs in their passes stay out. */
   presence(leaving?: WebSocket): void {
-    this.tell(null, () => ({ t: "presence", now: Date.now(), present: this.present(leaving).map(({ id: _, ...p }) => p) }), leaving);
+    this.tell(null, () => ({ t: "presence", now: Date.now(), present: this.present(leaving).map(({ id, ...p }) => ({ ...p, by: this.mark(id) })) }), leaving);
   }
 
   /** One line for an agent about who else is around. */
