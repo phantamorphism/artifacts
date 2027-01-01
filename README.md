@@ -431,7 +431,7 @@ If you would rather decide yourself, put it in the pass: `passFor(user, { grant:
 - **Documents stay shared with them.** Take them off with `share` if they may get passes again.
 - **If two of your users have one ID** in different spaces, both are cut off. Give them different ones.
 
-Up to version 0.3.2, `cutOff` ended only what somebody had in the space it was called for. If you used it with more than one space, call it again.
+Up to version 0.3.3, `cutOff` ended only what somebody had in the space it was called for. If you used it with more than one space, call it again.
 
 ### Folders
 
