@@ -73,6 +73,13 @@ describe("bringing documents over into Cell", () => {
     assert.deepEqual(readdirSync(data), ["port"]);
   });
 
+  it("takes an app that has started and holds nothing for one without documents", async () => {
+    const { from, app, apps, data } = setting();
+    mkdirSync(join(data, "objects/mine-Artifact"), { recursive: true });
+    database(join(data, "objects/mine-Artifact/metadata.sqlite"), "CREATE TABLE t (v)");
+    assert.equal((await bringOver({ from, app, apps })).aside, null);
+  });
+
   it("finds where Cell keeps its apps, and never makes that folder", () => {
     const home = join(temp, "cell");
     assert.throws(() => cellApps({ CELL_DATA: home }), /Cell hasn't run here yet/);

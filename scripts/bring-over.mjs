@@ -46,7 +46,7 @@ export async function bringOver({ from, app: folder, replace = false, apps = cel
   const app = JSON.parse(readFileSync(join(folder, "app.json"), "utf8")), objects = Object.values(app.workers).flatMap((w) => Object.entries(w.objects ?? {}));
   const keys = objects.flatMap(([, o]) => o.storageKey ?? []), index = objects.find(([name]) => name === "ArtifactIndex")?.[1].storageKey;
   if (!keys.length || !index) throw new Error(`${join(folder, "app.json")} doesn't say what its documents are filed under, see the start of this file.`);
-  const source = join(resolve(from), "v3/do"), data = join(apps, app.id), there = (key) => files(join(data, "objects", key));
+  const source = join(resolve(from), "v3/do"), data = join(apps, app.id), there = (key) => files(join(data, "objects", key)).filter((f) => f !== "metadata.sqlite"); // that one is there from the first start
   if (!files(join(source, index)).length) throw new Error(`There are no documents of ${app.name} in ${resolve(from)}.`);
   if (await running(data)) throw new Error(`${app.name} is running in Cell. Stop it there, then do this again.`);
   const had = keys.filter((key) => there(key).length);
