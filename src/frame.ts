@@ -12,8 +12,8 @@
 // because it would stop their links too, and nothing in their documents runs.
 //
 // Which scripts run is up to the policy too. Our own bridge, by its fingerprint. A type's own viewer, by its address,
-// which has its fingerprint in it and answers with nothing else. Scripts in a document only where the type says that its
-// documents bring some, and such a type can't have a viewer.
+// which has its fingerprint in it and answers with nothing else, or by its fingerprint alone where it is in the page.
+// Scripts in a document only where the type says that its documents bring some, and such a type can't have a viewer.
 //
 // This page is empty and the same for everybody. The viewer hands it the document. So its address holds no pass that a
 // script in the document could read, and opened on its own it shows nothing.
@@ -35,6 +35,19 @@ function viewerOf({ viewer }: DocType) {
   if (!viewers.has(viewer)) viewers.set(viewer, hashOf(viewer.script).then((hash) => ({ hash, file: `${hash.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}.js` })));
   return viewers.get(viewer)!;
 }
+/**
+ * The same script inside the page. What would end a script there, or begin a comment around its end, is written in a way that
+ * means the same in a string, a template, an expression and a comment. It takes itself out, because the page is the viewer's to fill.
+ */
+const inlined = new WeakMap<NonNullable<DocType["viewer"]>, Promise<{ hash: string; text: string }>>();
+function inlineOf({ viewer }: DocType) {
+  if (!viewer) return null;
+  if (!inlined.has(viewer)) {
+    const text = `document.currentScript?.remove();\n${viewer.script.replace(/\r\n?/g, "\n").replace(/<(?=!--|\/script)/gi, "\\x3c")}`;
+    inlined.set(viewer, hashOf(text).then((hash) => ({ hash, text })));
+  }
+  return inlined.get(viewer)!;
+}
 export async function viewerScript(type: DocType, file: string): Promise<Response> {
   if ((await viewerOf(type))?.file !== file) return new Response("Not found", { status: 404 });
   // The frame has no origin, so to it this server is another website. Without the first header it couldn't check the fingerprint, nor say what went wrong in the script.
@@ -44,20 +57,20 @@ export async function viewerScript(type: DocType, file: string): Promise<Respons
 let bridgeHash: Promise<string> | undefined;
 const hashOf = async (script: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script)))));
 
-export async function framePage(type: DocType, base: string, bridge: string): Promise<Response> {
+export async function framePage(type: DocType, base: string, bridge: string, inline = false): Promise<Response> {
   const scripts = type.data !== undefined; // documents of this type bring their own
-  const viewer = await viewerOf(type);
+  const viewer = inline ? null : await viewerOf(type), inside = inline ? await inlineOf(type) : null;
   const policy = [
-    "default-src 'none'", `script-src ${scripts ? "'unsafe-inline'" : `'sha256-${await (bridgeHash ??= hashOf(bridge))}'${viewer ? ` ${base}/frame/${type.name}/${viewer.file}` : ""}`}`, "style-src 'unsafe-inline'", `img-src data: ${base}/files/`, "font-src data:", "media-src data:",
+    "default-src 'none'", `script-src ${scripts ? "'unsafe-inline'" : `'sha256-${await (bridgeHash ??= hashOf(bridge))}'${viewer ? ` ${base}/frame/${type.name}/${viewer.file}` : inside ? ` 'sha256-${inside.hash}'` : ""}`}`, "style-src 'unsafe-inline'", `img-src data: ${base}/files/`, "font-src data:", "media-src data:",
     // No frame-ancestors: the page around the viewer is one of them, and there is nothing in here to protect.
     "base-uri 'none'", "form-action 'none'", "webrtc 'block'", // for the day that a browser knows it
     `sandbox ${sandboxOf(scripts)}`,
   ].join("; ");
   const page = `<!doctype html>
-<html lang="en" data-scripts="${scripts}"${viewer ? " data-viewer" : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Document</title>
+<html lang="en" data-scripts="${scripts}"${viewer || inside ? " data-viewer" : ""}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Document</title>
 <style>${THEME}${scripts ? "" : MARKS}${type.css ?? ""}</style>
 <script>${bridge}</script>${viewer ? `\n<script defer src="${type.name}/${viewer.file}" integrity="sha256-${viewer.hash}" crossorigin="anonymous"></script>` : ""}</head>
-<body></body></html>`;
+<body>${inside ? `<script>${inside.text}</script>` : ""}</body></html>`;
   // Only pictures, no redirects. Leaving out webrtc means that it is blocked.
   const connections = scripts ? { "connection-allowlist": `("${base}/files/*")` } : null;
   return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "content-security-policy": policy, ...connections, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache" } });

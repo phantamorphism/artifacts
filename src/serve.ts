@@ -35,6 +35,11 @@ export interface ServeOptions {
   chat?: Chat;
   /** Where the chat component is on this origin, such as "/chat". The viewer then has that chat, and not the one that `chat` gives. See chats/ in the repository. */
   chats?: string;
+  /**
+   * "inline" puts the script of a type's viewer into the page of the frame, instead of at an address of its own. For a server
+   * behind something that lets in only who has a cookie, because the frame has none. The page is then as large as the script.
+   */
+  viewers?: "inline";
 }
 
 const MAX_BODY = 2_000_000;
@@ -47,7 +52,7 @@ export interface Served {
   ArtifactIndex: typeof ArtifactIndex;
 }
 
-export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat, chats }: ServeOptions = {}): Served {
+export function serveArtifacts({ path = "", frameAncestors = [], types: list, chat, chats, viewers }: ServeOptions = {}): Served {
   const types = list ? new Types(list) : builtIn;
   const toolbox = new Toolbox(types);
   const mount = path.replace(/\/+$/, "");
@@ -67,7 +72,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
         if (request.method === "GET" || request.method === "HEAD") {
           if (root === "view" || (root === "" && !rest.length)) return viewPage(base, frameAncestors, types, chats);
           const framed = root === "frame" ? types.get(rest[0] ?? "") : null;
-          if (framed && rest.length === 1) return await framePage(framed, base, FILES["bridge.js"]!);
+          if (framed && rest.length === 1) return await framePage(framed, base, FILES["bridge.js"]!, viewers === "inline");
           if (framed && rest.length === 2) return await viewerScript(framed, rest[1]!);
           if (root === "files") return picture(env, rest, url.searchParams.get("k") ?? "");
           if (Object.hasOwn(PUBLIC, root) && !rest.length) return ownFile(root);

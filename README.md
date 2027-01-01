@@ -36,11 +36,28 @@ cell . --standalone    # by itself, with documents of its own
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
 - **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
 - **In a browser it works too**, when you open Cell's manager in one. In Chrome, pictures in a document don't show there yet, because the sandboxed frame asks for them without the app's session. In Cell's own window they do.
-- **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
 - **Its documents are its own.** They are where Cell keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
 
 After an update, run `npm ci` again before you start it.
+
+An app with document types of your own is the same with your types handed in. Your app's Worker is this, and its `app.json` is like the one here, with an `id` of its own. Two apps with one `id` would share their data.
+
+```js
+import { builtInTypes, serveDesktop } from "artifacts/desktop";
+import { id } from "./app.json";
+
+const app = serveDesktop({ id, types: [checklist, ...builtInTypes] });
+export class Artifact extends app.Artifact {}
+export class ArtifactIndex extends app.ArtifactIndex {}
+export class Chat extends app.Chat {}
+export class ChatDesk extends app.ChatDesk {}
+export class Desk extends app.Desk {}
+export default { fetch: app.fetch };
+```
+
+- **A viewer that your type brings** works there. The gate wants the window's session, and a document's frame has none, so its script comes inside the frame's page: `viewers: "inline"` in `serveArtifacts` does that, for any server behind such a gate.
+- **Documents of a server that wrangler ran** come along with `node scripts/bring-over.mjs <its state folder> <the app's folder>`, with history, drafts and pictures. For that, `app.json` files the two classes under what wrangler calls them: `"Artifact": { "storageKey": "<name in wrangler.jsonc>-Artifact" }`, and the same for `ArtifactIndex`. It only reads the server's folder, and the app must not run.
 
 ## Integrate it
 

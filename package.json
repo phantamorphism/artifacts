@@ -58,6 +58,10 @@
       "types": "./dist/chats.d.ts",
       "default": "./dist/chats.js"
     },
+    "./desktop": {
+      "types": "./dist/desktop.d.ts",
+      "default": "./dist/desktop.js"
+    },
     "./helper": {
       "types": "./dist/helper.d.ts",
       "default": "./dist/helper.js"
