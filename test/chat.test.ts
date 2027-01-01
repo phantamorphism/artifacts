@@ -382,6 +382,21 @@ describe("who may talk to it", () => {
     expect(await response.text()).toContain("Your access has ended.");
     expect(sent.length).toBe(1);
   });
+  it("it says in the document when it has finished, however that was, so nobody sees it at work after its answer", async () => {
+    const artifacts = new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: "chat-over", fetch: (r) => SELF.fetch(r) });
+    const look = async (artifact: string) => (await artifacts.as({ agent: "other", name: "Other", for: { id: "mia" } }).call("artifact_wait", { artifact, seconds: 1 })).text;
+    const end: Record<string, () => Promise<void>> = { answers: async () => {}, fails: async () => { throw new Error("no luck"); }, stopped: () => new Promise(() => {}) };
+    for (const [name, how] of Object.entries(end)) {
+      await artifacts.create({ name, type: "html", title: name, access: { members: { "user:mia": "edit" } } });
+      const provider: Provider = async function* (_asked, tools) { await tools.call("artifact_read", { artifact: name }); yield { type: "text", text: "Read." }; await how(); };
+      const own = serveArtifacts({ chat: chat({ plugins: [{ name: "mine", needs: "", find: () => ({ name: "Mine", provider }) }] }) });
+      const pass = await signPass(env.ARTIFACTS_SECRET, { ...claims, space: "chat-over" } as any, 60);
+      const reader = (await own.fetch(new Request(address, { method: "POST", headers: { authorization: `Bearer ${pass}` }, body: JSON.stringify(asked("Hi")) }) as any, env)).body!.getReader();
+      await reader.read();
+      if (name === "stopped") { expect(await look(name)).toMatch(/Mine \(last call/); await reader.cancel(); } else while (!(await reader.read()).done);
+      await vi.waitFor(async () => expect(await look(name), name).toMatch(/Mine \(says its part is done/), 4000);
+    }
+  }, 15_000);
   it("isn't there in a server that was given none", async () => {
     const pass = await signPass(env.ARTIFACTS_SECRET, claims as any, 60), without = serveArtifacts();
     expect(await (await without.fetch(new Request(address, { headers: { authorization: `Bearer ${pass}` } }), withKey)).json()).toEqual({ name: null });
