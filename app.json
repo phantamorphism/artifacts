@@ -4,6 +4,7 @@
   "name": "Artifacts",
   "version": "0.3.5",
   "compatibilityDate": "2026-08-01",
+  "public": ["/files/"],
   "workers": {
     "web": {
       "main": "src/desktop.ts",
