@@ -95,7 +95,7 @@ describe("three people", () => {
     p.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
     await until(() => /Friday at five/.test(leo.text()), "Leo to see it");
     leo.history();
-    assert.match(leo.viewer().querySelector("#panel").textContent, /Mia.*Typed in the text/);
+    assert.match(leo.viewer().querySelector("#panel").textContent, /Mia.*Typed in “We leave on Friday at five\.”/);
   });
 
   it("an agent works for Leo: with his access, under his name, live on both screens", async () => {

@@ -48,7 +48,7 @@ export class Live {
   who(socket: WebSocket): Attachment { return socket.deserializeAttachment() as Attachment; }
 
   /** Open connections, without the ones whose pass has run out. Those are closed here, so nothing is ever sent to them. */
-  private sockets(draft: string | null, except?: WebSocket): WebSocket[] {
+  sockets(draft: string | null, except?: WebSocket): WebSocket[] {
     const now = Date.now();
     return (draft === null ? this.ctx.getWebSockets() : this.ctx.getWebSockets(`draft:${draft}`)).filter((socket) => {
       if (socket === except || socket.readyState !== WebSocket.OPEN) return false;
