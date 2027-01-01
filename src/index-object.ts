@@ -1,11 +1,15 @@
 // One per space: the list of its documents. It holds nothing that isn't also in the documents themselves, except
 // who was cut off.
+//
+// And one for all spaces together, called EVERYWHERE. It has no documents. It holds who was cut off in every space, and
+// which spaces there are, because nothing else can list them: a space is there as soon as a pass names it.
 import { DurableObject } from "cloudflare:workers";
-import { atLeast, cutOffNames, mayCreate, objectName, roleIn } from "./access";
+import { atLeast, isCutOff, mayCreate, objectName, roleIn } from "./access";
 import type { Access, Caller, Role } from "./access";
 import type { ArtifactsEnv } from "./env";
 import { folderPath, isUnder } from "./folders";
 import { Budget, CLOSE, hangUp } from "./live";
+import { EVERYWHERE } from "./pass";
 import { INDEX_STEPS, isEmpty, takeSteps } from "./schema-steps";
 
 export interface Listed { name: string; type: string; title: string; /** "" is the top level. */ folder: string; drafts: string[]; updated: number; by: string; deleted: number | null }
@@ -19,6 +23,10 @@ export interface Query {
 type After = [updated: number, name: string];
 /** How many documents a viewer gets at once. */
 const PAGE = 100;
+/** What the key of a space begins with, in the one for all spaces. */
+const SPACES = "space:";
+/** How many documents, or spaces, are told at once that somebody was cut off. */
+const AT_ONCE = 200;
 type Row = Omit<Listed, "drafts"> & { drafts: string; access: string; rev: number };
 
 export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
@@ -99,28 +107,42 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     return { documents, next: null };
   }
 
-  /** Passes this user or agent got before now stop working, and what they have open closes. New ones work, so stop handing them out as well. */
-  async cutOff(space: string, sub: string): Promise<void> {
+  /**
+   * Passes this user or agent got before now stop working, and what they have open closes. New ones work, so stop handing
+   * them out as well. In the one for all spaces that is so in each of them, also in one that is new later.
+   */
+  async cutOff(space: string, sub: string, before = Date.now()): Promise<void> {
     this.open();
-    this.sql.exec("INSERT OR REPLACE INTO cut_off VALUES (?, ?)", sub, Date.now());
-    for (const socket of this.ctx.getWebSockets()) if (cutOffNames(this.who(socket)).includes(sub)) hangUp(socket, CLOSE.noAccess, "Your access has ended.");
+    this.sql.exec("INSERT INTO cut_off VALUES (?, ?) ON CONFLICT (sub) DO UPDATE SET before = max(before, excluded.before)", sub, before);
+    for (const socket of this.ctx.getWebSockets()) if (isCutOff(this.who(socket), sub, before)) hangUp(socket, CLOSE.noAccess, "Your access has ended.");
     this.sql.exec("INSERT OR REPLACE INTO hang_ups VALUES (?, '')", sub);
     await this.ctx.storage.put("space", space);
-    await this.alarm();
+    await this.tellOn({ sub, done_to: "" });
   }
-  /** Tells every document to hang up on them, some at a time. An error makes the alarm run again, from where it was. */
+  /** An error makes this run again, from where it was. */
   async alarm(): Promise<void> {
     const next = this.sql.exec<{ sub: string; done_to: string }>("SELECT * FROM hang_ups LIMIT 1").toArray()[0];
-    if (!next) return;
+    if (next) await this.tellOn(next);
+  }
+  /** Tells every document to hang up on somebody, or every space to do that. Some at a time, the alarm does the rest. */
+  private async tellOn({ sub, done_to }: { sub: string; done_to: string }): Promise<void> {
     await this.ctx.storage.setAlarm(Date.now() + 1000);
     const space = (await this.ctx.storage.get<string>("space"))!;
-    const names = this.sql.exec<{ name: string }>("SELECT name FROM docs WHERE name > ? ORDER BY name LIMIT 200", next.done_to).toArray().map((r) => r.name);
-    await Promise.all(names.map((name) => this.env.ARTIFACTS.getByName(objectName(space, name)).hangUp(next.sub)));
-    if (names.length) this.sql.exec("UPDATE hang_ups SET done_to = ? WHERE sub = ?", names.at(-1)!, next.sub);
-    else this.sql.exec("DELETE FROM hang_ups WHERE sub = ? AND done_to = ?", next.sub, next.done_to);
+    const [before] = this.cutOffs([sub]) as [number];
+    const names = space === EVERYWHERE ? [...this.ctx.storage.kv.list({ prefix: SPACES, startAfter: SPACES + done_to, limit: AT_ONCE })].map(([key]) => key.slice(SPACES.length))
+      : this.sql.exec<{ name: string }>("SELECT name FROM docs WHERE name > ? ORDER BY name LIMIT ?", done_to, AT_ONCE).toArray().map((r) => r.name);
+    await Promise.all(names.map((name) => (space === EVERYWHERE ? this.env.ARTIFACT_INDEX.getByName(name).cutOff(name, sub, before) : this.env.ARTIFACTS.getByName(objectName(space, name)).hangUp(sub, before))));
+    if (this.cutOffs([sub])[0] !== before) return; // cut off once more meanwhile, so it starts over
+    if (names.length === AT_ONCE) this.sql.exec("UPDATE hang_ups SET done_to = ? WHERE sub = ?", names.at(-1)!, sub);
+    else this.sql.exec("DELETE FROM hang_ups WHERE sub = ?", sub);
   }
-  /** For each name, the moment before which its passes don't count. */
-  cutOffs(subs: string[]): (number | null)[] {
+  /**
+   * For each name, the moment before which its passes don't count. The one for all spaces is told which space asks, and
+   * remembers it. No pass is good anywhere before this was asked, so there is no space with somebody in it that it doesn't know.
+   */
+  cutOffs(subs: string[], space?: string): (number | null)[] {
+    const { kv } = this.ctx.storage;
+    if (space !== undefined && !kv.get(SPACES + space)) kv.put(SPACES + space, true);
     return subs.map((sub) => (this.ready ? this.sql.exec<{ before: number }>("SELECT before FROM cut_off WHERE sub = ?", sub).toArray()[0]?.before ?? null : null));
   }
 
