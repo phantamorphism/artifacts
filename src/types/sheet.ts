@@ -133,6 +133,17 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
 
   edit: (edit, id, value) => setCell(edit, id, value),
 
+  /** A cell by its row and its column, as people read it: "Seed crackers, Price". */
+  named(doc, id) {
+    const node = doc.nodes.get(id)!, [first] = doc.nodes.get(COLUMNS)!.children;
+    const words = (row: string) => { const text = doc.nodes.get(first + row)?.props.input ?? ""; return /^=|^[\d.,\s%$-]*$/.test(text) ? "" : text; };
+    if (node.kind === "col") return `the column ${node.props.title || id}`;
+    if (node.kind === "row") return words(id) ? `the row ${words(id)}` : `row ${id}`;
+    if (node.kind !== "cell") return undefined;
+    const [, column, row] = /^([A-Z]+)(\d+)$/.exec(id)!, title = doc.nodes.get(column!)?.props.title;
+    return column === first ? words(row!) || id : words(row!) && title ? `${words(row!)}, ${title}` : id;
+  },
+
   view(doc) {
     const value = evaluate(gridOf(doc));
     const columns = columnsOf(doc);
@@ -148,6 +159,8 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     }).join("")}</tr>`).join("\n");
     return `<h1>${escape(this.title(doc))}</h1><div class="grid"><table><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   },
+
+  compares: true,
 
   css: `
 body{padding:0 0 var(--room,0px)}h1{font-size:13px;line-height:20px;font-weight:500;margin:0;padding:8px 16px;border-bottom:1px solid var(--line)}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.grid{overflow-x:auto;min-height:calc(100dvh - 37px - var(--room,0px))}

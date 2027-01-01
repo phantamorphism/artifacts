@@ -8,7 +8,7 @@
 import { builtInAgents } from "chat-component/agents";
 import type { Agent } from "chat-component/agents";
 import { serveChat } from "chat-component/server";
-import type { Person, Served, Tool } from "chat-component/server";
+import type { ChatEnv, Person, Served, Tool } from "chat-component/server";
 import { doing, LEFT_OUT, setting } from "../chat/work";
 import { mayChat, presence } from "../src/chat";
 import { Artifacts } from "../src/client";
@@ -41,8 +41,31 @@ export function serveChats({ path = "/chat", mount = "", documents, ready = (env
   const base = `http://artifacts${mount}`; // never leaves this Worker
   /** Whether a pass counts: signed, not run out, not withdrawn. The documents' server knows that best. */
   const counts = async (env: ArtifactsEnv, pass: string) => (await documents(new Request(`${base}/v1/types`, { headers: { authorization: `Bearer ${pass}` } }), env)).ok;
+  /** The same pass again, made from what it says. So it stops counting when theirs does. */
+  const again = (env: ArtifactsEnv, { iat, exp, ...claims }: Claims) => signPass(env.ARTIFACTS_SECRET, claims, exp - iat, iat * 1000);
 
-  return serveChat({
+  /**
+   * The component asks who somebody is when they connect. This asks again with each thing they want, so that a chat which
+   * was open when they were cut off closes and gives them nothing more.
+   */
+  type Kept = abstract new (...args: any[]) => { webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> };
+  const asking = <C extends Kept>(Base: C) => {
+    abstract class Asking extends Base {
+      private asked: Promise<boolean> = Promise.resolve(true);
+      override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
+        // One after the other, so that what somebody sends stays in its order.
+        const asked = this.asked = this.asked.then(async () => {
+          const env = await ready((this as unknown as { env: ChatEnv }).env);
+          return counts(env, await again(env, (socket.deserializeAttachment() as Person).with as Claims));
+        }).catch((e) => { console.error(e); return false; });
+        if (await asked) return super.webSocketMessage(socket, data);
+        try { socket.close(4401, "Connect again."); } catch { /* it is closing already */ }
+      }
+    }
+    return Asking as unknown as C;
+  };
+
+  const served = serveChat({
     path, instructions: INSTRUCTIONS, agents: agents.map(chosen),
     async who(request, given): Promise<Person | null> {
       if (setting(given, "ARTIFACTS_CHAT") === "off") return null;
@@ -55,9 +78,8 @@ export function serveChats({ path = "/chat", mount = "", documents, ready = (env
       return { id: pass.sub, name: (pass.name ?? pass.sub).slice(0, 60), desk, until: pass.exp * 1000, with: pass satisfies Claims };
     },
     async tools(person, given, { agent, over }): Promise<Tool[]> {
-      const env = await ready(given), pass = person.with as Claims, { iat, exp, ...claims } = pass;
-      // The same pass again, made from what it says. So whoever is cut off, or whose pass has run out, loses the agent's hands too.
-      const own = await signPass(env.ARTIFACTS_SECRET, claims, exp - iat, iat * 1000);
+      // Whoever is cut off, or whose pass has run out, loses the agent's hands too.
+      const env = await ready(given), pass = person.with as Claims, own = await again(env, pass);
       const still = async () => { if (!(await counts(env, own))) throw new Error("Your access has ended. Open the document again from where you came from."); };
       await still();
       // A run of its own for each answer, because what it read for an earlier one may have changed since.
@@ -80,6 +102,7 @@ export function serveChats({ path = "/chat", mount = "", documents, ready = (env
       }));
     },
   });
+  return { ...served, Chat: asking(served.Chat), Desk: asking(served.Desk) };
 }
 
 /** ARTIFACTS_CHAT names the only one that may answer, and ARTIFACTS_CHAT_MODEL is the model unless somebody picks another in the chat. */

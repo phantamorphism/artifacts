@@ -7,7 +7,7 @@
     "typecheck": "wrangler types && tsc --noEmit"
   },
   "dependencies": {
-    "artifacts": "file:../artifacts-0.3.0.tgz"
+    "artifacts": "file:artifacts.tgz"
   },
   "devDependencies": {
     "typescript": "^7.1.2",

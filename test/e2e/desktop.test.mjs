@@ -75,6 +75,18 @@ describe("the desktop app", () => {
     assert.equal((await fetch(`${server.base}/v1/documents`)).status, 401);
   });
 
+  it("lets Cell open the folder with pictures and nothing else, and a picture there asks for its own key", async () => {
+    assert.deepEqual(read("app.json").public, ["/files/"]);
+    const pass = await opened(), headers = { authorization: `Bearer ${pass}` };
+    const asked = await fetch(`${desktop}/v1/tools/artifact_image`, { method: "POST", headers, body: JSON.stringify({ artifact: "market-tasks" }) });
+    const address = /"(http[^"]+)"/.exec((await asked.json()).text)[1];
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const id = /image:(\w+)/.exec(await (await fetch(address, { method: "POST", body: png })).text())[1];
+    // Who has the address but not the key, such as another program on this computer.
+    for (const query of ["", "?k=", "?k=x", `?k=${"A".repeat(22)}`, `?k=${pass}`]) assert.equal((await fetch(`${desktop}/files/main/market-tasks/${id}${query}`)).status, 404, query);
+    for (const path of ["/files/", "/files/main/", "/files/main/market-tasks", "/files//start", "/files/start"]) assert.equal((await fetch(desktop + path, { redirect: "manual" })).status, 404, path);
+  });
+
   it("has an app.json that asks for what the server of npm start has", () => {
     const app = read("app.json"), cloudflare = read("wrangler.jsonc"), { web } = app.workers;
     assert.equal(app.version, read("package.json").version);

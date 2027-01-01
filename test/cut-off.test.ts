@@ -101,4 +101,95 @@ it("reaches every space, however many there are", async () => {
   await until(() => here.code === 4403);
   expect(await inside(index, (_o, state) => state.storage.sql.exec("SELECT * FROM hang_ups").toArray())).toEqual([]);
   expect(await env.ARTIFACT_INDEX.getByName(many.at(-1)!).cutOffs([`user:${sub}`])).toEqual([expect.any(Number)]);
+  await inside(index, (_o, state) => { for (const name of many) state.storage.kv.delete(`space:${name}`); });
+});
+
+const PNG = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+/** A document with a picture, and somebody's view of it: where they get the picture, as it is now. */
+async function pictured(space: string, name: string) {
+  const host = inSpace(space);
+  await host.create({ name, type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>One.</p></article>", access: { everyone: "edit" } });
+  const ref = await host.addImage(name, PNG);
+  await env.ARTIFACTS.getByName(`${space}/${name}`).edit(callerFor({ space, sub: "host", kind: "system" }), "main", [{ old_string: "</article>", new_string: `<img src="${ref}" alt="A"></article>` }]);
+  return async (token: string) => {
+    const socket = (await SELF.fetch(`${base}/live?doc=${name}`, { headers: { upgrade: "websocket", "sec-websocket-protocol": `artifacts, ${token}` } })).webSocket!, hellos: any[] = [];
+    socket.addEventListener("message", (e) => { const m = JSON.parse(e.data as string); if (m.t === "hello") hellos.push(m); });
+    socket.accept();
+    await until(() => hellos.length > 0);
+    return { hellos, close: () => socket.close(), address: () => new URL(/src="([^"]+)"/.exec(hellos.at(-1).view)![1]!.replace(/&amp;/g, "&"), `${base}/frame/html`).href };
+  };
+}
+const shows = async (address: string) => (await SELF.fetch(address)).status;
+
+it("the addresses of pictures they got stop working, also from yesterday, and others get new ones", async () => {
+  const [a] = spaces("a") as [string], ann = `${a}-ann`, look = await pictured(a, "seen"), other = await pictured(a, "other");
+  const hers = await look(await pass(a, { sub: ann })), leos = await look(await pass(a, { sub: "leo" })), elsewhere = await other(await pass(a, { sub: "leo" }));
+  const [had, leoHad, untouched] = [hers.address(), leos.address(), elsewhere.address()];
+  hers.close(); // she kept only the address
+  // A day later: the key is yesterday's.
+  await inside(env.ARTIFACTS.getByName(`${a}/seen`), (_o, state) => { const day = Math.floor(Date.now() / 86_400_000); for (const k of ["key", "had"]) state.storage.sql.exec("UPDATE meta SET key = ? WHERE key = ?", `${k}:${day - 1}`, `${k}:${day}`); });
+  expect(await Promise.all([had, leoHad, untouched].map(shows))).toEqual([200, 200, 200]);
+
+  await inSpace(a).cutOff({ user: ann });
+  await until(() => leos.hellos.length === 2);
+  expect(await Promise.all([had, leoHad].map(shows))).toEqual([404, 404]);
+  expect(leos.address()).not.toBe(leoHad);
+  expect(await shows(leos.address())).toBe(200);
+  expect([elsewhere.hellos.length, await shows(untouched)]).toEqual([1, 200]); // she never opened that one
+});
+
+it("a key that was made while they were connected, or before it was kept who has it, is theirs too", async () => {
+  const [a] = spaces("a") as [string], ann = `${a}-ann`, look = await pictured(a, "plan"), stub = env.ARTIFACTS.getByName(`${a}/plan`);
+  const keys = () => inside(stub, (_o, state) => state.storage.sql.exec("SELECT key, value FROM meta WHERE key LIKE 'key:%'").toArray().map((r: any) => r.value));
+  const forget = (what: string) => inside(stub, (_o, state) => { state.storage.sql.exec("DELETE FROM meta WHERE key LIKE ?", what); });
+  const hers = await look(await pass(a, { sub: ann }));
+  await forget("key:%"); await forget("had:%"); // a new day begins
+  await look(await pass(a, { sub: "leo" }));
+  const [shared] = await keys();
+  hers.close();
+  await inSpace(a).cutOff({ user: ann });
+  expect(await keys()).not.toContain(shared);
+  await forget("had:%"); // as the version before left it
+  const [old] = await keys();
+  await inSpace(a).cutOff({ user: `${ann}-2` });
+  expect(await keys()).not.toContain(old);
+});
+
+it("an address for sending a picture, handed out before, takes none. Somebody else's does", async () => {
+  const [a] = spaces("a") as [string], ann = `${a}-ann`;
+  await inSpace(a).create({ name: "plan", type: "html", title: "Plan", access: { everyone: "edit" } });
+  const ticket = async (claims: object) => /"(http[^"]+)"/.exec((await (await ask(await pass(a, claims), "/v1/tools/artifact_image", { method: "POST", body: JSON.stringify({ artifact: "plan" }) })).json() as any).text)![1]!;
+  const [hers, agents, leos] = [await ticket({ sub: ann }), await ticket(agentOf(ann)), await ticket({ sub: "leo" })];
+  await inSpace(a).cutOff({ user: ann });
+  const send = async (address: string) => (await SELF.fetch(address, { method: "POST", body: PNG })).status;
+  expect([await send(hers), await send(agents), await send(leos)]).toEqual([400, 400, 200]);
+});
+
+it("a document that heard of it refuses their older pass at once, whatever a server elsewhere remembers", async () => {
+  const [a] = spaces("a") as [string], ann = `${a}-ann`, token = await pass(a, { sub: ann });
+  await inSpace(a).create({ name: "plan", type: "html", title: "Plan", access: { everyone: "edit" } });
+  expect((await ask(token, "/v1/documents/plan/content")).status).toBe(200);
+  await everywhere().cutOff(EVERYWHERE, `user:${ann}`);
+  expect((await ask(token, "/v1/documents/plan/content")).status).toBe(404);
+  expect((await ask(await pass(a, { sub: ann }, -1000), "/v1/documents/plan/content")).status).toBe(200);
+});
+
+it("taking somebody off a document ends their addresses there too, by name, by group and for everyone, and others get new ones", async () => {
+  const [a] = spaces("a") as [string], look = await pictured(a, "plan"), host = inSpace(a);
+  const sub = (name: string) => `${a}-${name}`, kims = await look(await pass(a, { sub: sub("kim") }));
+  await host.share("plan", { members: { [`user:${sub("kim")}`]: "view", [`user:${sub("ann")}`]: "edit", "group:board": "edit" } });
+  const ways: [object, object][] = [[{ sub: sub("leo") }, { everyone: null }], [{ sub: sub("ann") }, { members: { [`user:${sub("ann")}`]: null } }], [{ sub: sub("bob"), groups: ["board"] }, { members: { "group:board": null } }]];
+  for (const [who, change] of ways) {
+    const token = await pass(a, who), theirs = await look(token), had = theirs.address(), times = kims.hellos.length;
+    const ticket = /"(http[^"]+)"/.exec((await (await ask(token, "/v1/tools/artifact_image", { method: "POST", body: JSON.stringify({ artifact: "plan" }) })).json() as any).text)![1]!;
+    theirs.close(); // only the addresses are left
+    expect(await shows(had)).toBe(200);
+    await host.share("plan", change);
+    await until(() => kims.hellos.length > times);
+    expect([await shows(had), await shows(kims.address()), (await SELF.fetch(ticket, { method: "POST", body: PNG })).status], JSON.stringify(change)).toEqual([404, 200, 400]);
+  }
+  // Sharing with more people, or another role, leaves all as it is.
+  const [before, times] = [kims.address(), kims.hellos.length];
+  await host.share("plan", { members: { "user:new": "edit", [`user:${sub("kim")}`]: "edit" } });
+  expect([await shows(before), kims.hellos.length]).toEqual([200, times]);
 });

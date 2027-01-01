@@ -165,6 +165,11 @@ export interface DocType {
   queries?: Record<string, Query>;
   /** What agents read instead of markup. A type with this is changed only by its commands. */
   read?(doc: DocView, id: string): string;
+  /**
+   * What people call a part, for the history: "Seed crackers, Price" for a cell. Left out, or when it returns nothing, a part goes by
+   * the first words in it. So it is only needed for parts that hold no words of their own.
+   */
+  named?(doc: DocView, id: string): string | undefined;
   /** With read: the kinds of element that a search looks at, one by one. All that have no children, if left out. */
   searched?: string[];
 
@@ -180,6 +185,13 @@ export interface DocType {
    *   data-slide          with presents: one of the parts that are shown one at a time. data-fit: say so when it holds more than fits.
    */
   view(doc: DocView): string;
+  /**
+   * What is different between two views can be marked in the newer one: the words that came and went, whole parts that are new,
+   * and where something was. Then people can ask for that in a draft, to see what merging it would do, and an earlier version
+   * shows what was changed in it. It goes by data-id, so give one to every part that can change by itself. Left out, a draft has
+   * no button for it, and an earlier version marks only which parts were changed. A type with a viewer says it there.
+   */
+  compares?: boolean;
   css?: string;
   /** A script of the type's own that draws the document in the browser, for what HTML and CSS can't do. */
   viewer?: Viewer;
@@ -229,8 +241,12 @@ function contractProblem(type: DocType): string | null {
     if (typeof type.viewer.data !== "function") return "its viewer has no data, which says what the script gets";
     if (type.viewer.compares !== undefined && typeof type.viewer.compares !== "boolean") return "its viewer has a compares that is neither true nor false";
     if (type.data) return "it has both data and a viewer. With data the documents bring scripts, and then the type's own can't be kept apart from them";
+    if (type.compares !== undefined) return "it has both compares and a viewer. Then it is the viewer that says whether it can compare";
     if (type.presents) return "it has both presents and a viewer. What is presented are the parts of the view, and the viewer takes its place";
   }
+
+  if (type.compares !== undefined && typeof type.compares !== "boolean") return "it has a compares that is neither true nor false";
+  if (type.compares && type.data) return "it has both data and compares. Its documents draw themselves, so nobody else can mark what is different in them";
 
   const { root, elements, inline = {} } = type.schema ?? {};
   if (!elements || !Object.hasOwn(elements, root)) return "its schema doesn't have the element that it calls root";

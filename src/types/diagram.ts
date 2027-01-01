@@ -111,6 +111,12 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
     }),
   },
 
+  /** An arrow by what it joins. A shape has words of its own. */
+  named(doc, id) {
+    const { kind, props } = doc.nodes.get(id)!, name = (end?: string) => doc.nodes.get(end ?? "")?.props["#text"] || "a shape";
+    return kind === "arrow" ? `the arrow from ${name(props.from)} to ${name(props.to)}` : undefined;
+  },
+
   view(doc) {
     const shapes = shapesOf(doc);
     const boxes = new Map(shapes.map((s) => [s.id, boxOf(s)]));
@@ -136,12 +142,14 @@ ${labels.join("\n")}
 </div></div>`;
   },
 
+  compares: true,
+
   css: `
 body{min-height:100dvh;display:flex;flex-direction:column;background:radial-gradient(circle,light-dark(#1f180021,#fbfbeb23) .75px,transparent 1px) 50% 50%/20px 20px var(--bg)}
 h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.scroll{flex:1;display:flex;overflow:auto}
 .canvas{position:relative;flex:none;margin:auto}.canvas>svg{position:absolute;left:0;top:0;color:light-dark(#bcbbb5,#62605b)}
 .shape{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px 12px;line-height:1.3;font-size:14px;font-weight:500;border:1px solid var(--edge);background:var(--fill);overflow-wrap:anywhere}.shape:not(.plain){border-width:1.5px}
-.shape{--fill:light-dark(#fff,#282826)}.plain{--edge:light-dark(#cfceca,#62605b)}.blue{--edge:#3e63dd}.green{--edge:#29a383}.yellow{--edge:#ffc53d}.red{--edge:#e5484d}.purple{--edge:#8e4ec6}
+.shape[data-lit]{box-shadow:0 0 0 4px color-mix(in srgb,var(--who) 50%,transparent)}.shape{--fill:light-dark(#fff,#282826)}.plain{--edge:light-dark(#cfceca,#62605b)}.blue{--edge:#3e63dd}.green{--edge:#29a383}.yellow{--edge:#ffc53d}.red{--edge:#e5484d}.purple{--edge:#8e4ec6}
 .blue{--fill:light-dark(#f7f9ff,#20242f)}.green{--fill:light-dark(#f4fbf8,#1c2a25)}.yellow{--fill:light-dark(#fffcf0,#2b271b)}.red{--fill:light-dark(#fff8f8,#2e2020)}.purple{--fill:light-dark(#fcf8fe,#29212e)}
 .box{border-radius:8px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:8px;border-style:dashed;text-align:start;justify-content:start;font-weight:400}
 .cylinder{border-radius:50%/14px}.diamond{border:0;background:none}.diamond svg{position:absolute;left:0;top:0;width:100%;height:100%;color:var(--edge)}.diamond polygon{fill:var(--fill)}.diamond span{position:relative;max-width:64%}

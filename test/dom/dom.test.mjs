@@ -259,6 +259,78 @@ describe("the bridge inside the frame", () => {
       f.receive({ artifact: "show", view: text, editable: true });
       assert.equal(f.$("[data-lit]"), null);
     });
+    describe("what is different from before", () => {
+      const was = `<article data-read data-id="r"><h1 data-id="t" data-edit="t">Plan</h1><p data-id="a" data-edit="a">We <strong>sell</strong> four things here.</p><ul data-id="u"><li data-id="l1" data-edit="l1">Load</li><li data-id="l2" data-edit="l2">Drive</li></ul></article>`;
+      /** Shows a view with what it was before, and gives back the page as HTML without what is only for the frame itself. */
+      const compare = (now, before, ids, more = {}) => {
+        const f = frame(before, { editable: false }); f.window.Element.prototype.scrollIntoView = function () { f.scrolled = this; };
+        f.receive({ artifact: "show", view: now, was: before, editable: false, lit: { key: "draft", ids, color: "#06f", colors: { a: "#f60" }, ...more } });
+        return f;
+      };
+      const html = (el) => el.innerHTML.replace(/ data-(new|old)=""/g, "");
+
+      it("is marked by the word, also across what is bold, in the color of whoever changed it", () => {
+        const f = compare(was.replace("<strong>sell</strong> four things here.", "<strong>bring</strong> four good things"), was, ["a"]);
+        assert.equal(html(f.$("[data-id=a]")), "We <strong><del>sell</del><ins>bring</ins></strong> four <ins>good</ins> things <del>here.</del>");
+        assert.equal(f.$("[data-id=a]").style.getPropertyValue("--who"), "#f60");
+        f.receive({ artifact: "show", view: was, editable: true }); // and nothing of it stays
+        assert.equal(f.$("[data-id=a]").innerHTML, "We <strong>sell</strong> four things here.");
+        assert.equal(f.$("ins, del, [data-lit], [data-gone]"), null);
+      });
+
+      it("what is new is marked whole, what has gone is struck out where it was, and what only looks different lights up", () => {
+        const f = compare(was.replace(/<li data-id="l1".*?<\/li>/, "").replace("</ul>", `<li data-id="l3" data-edit="l3">Open <em>at</em> eight</li></ul><p data-id="b" data-edit="b"></p>`).replace('<h1 data-id="t"', '<h1 class="big" data-id="t"'), was, ["l3", "t", "b"]);
+        assert.equal(html(f.$("[data-id=l3]")), "<ins>Open </ins><em><ins>at</ins></em><ins> eight</ins>");
+        assert.deepEqual([...f.$("ul").children].map((li) => [li.textContent, "gone" in li.dataset]), [["Load", true], ["Drive", false], ["Open at eight", false]]);
+        assert.deepEqual([...f.document.querySelectorAll("[data-lit]")].map((el) => el.dataset.id), ["t", "b"]);
+        const all = compare(was.replace(/<ul.*<\/ul>/, ""), was, []);
+        assert.equal(all.$("article").lastElementChild.outerHTML, `<ul data-gone=""><li>Load</li><li>Drive</li></ul>`);
+        const none = compare(was.replace(/<li.*<\/li>/, ""), was, []);
+        assert.deepEqual([...none.$("ul").children].map((li) => li.textContent), ["Load", "Drive"]);
+      });
+
+      it("a column that has gone keeps its place in every row, also in one that is new", () => {
+        const row = (id, ...cells) => `<tr data-id="${id}">${cells.map((c) => (id === "h" ? `<th data-id="${c}">${c}</th>` : `<td data-id="${c}${id}">${c}${id}</td>`)).join("")}</tr>`;
+        const table = (...rows) => `<table><tbody>${rows.join("")}</tbody></table>`;
+        const f = compare(table(row("h", "A", "C"), row("1", "A", "C"), row("2", "A", "C")), table(row("h", "A", "B", "C"), row("1", "A", "B", "C")), ["2", "A2", "C2"]);
+        assert.deepEqual([...f.document.querySelectorAll("tr")].map((tr) => [...tr.children].map((c) => c.textContent + ("gone" in c.dataset ? "-" : "")).join()), ["A,B-,C", "A1,B1-,C1", "A2,-,C2"]);
+      });
+
+      it("a part that moved out of what was deleted isn't there twice", () => {
+        const f = compare(was.replace(/<ul.*<\/ul>/, `<p data-id="l2" data-edit="l2">Drive</p>`), was, ["l2"]);
+        assert.equal(f.$("article").textContent, "PlanWe sell four things here.LoadDrive");
+      });
+
+      it("nothing in a text, now or before, gets to be markup, and what has gone can't be pressed, picked or typed in", async () => {
+        const evil = "&lt;img src=x onerror=alert(1)&gt; &lt;/del&gt;&lt;b&gt;bold&lt;/b&gt;", row = (id, text) => `<li data-id="${id}"><button data-command="tick" data-command-input="{}">x</button><span data-edit="${id}" data-plain contenteditable="true">${text}</span><input data-command="add" data-command-value="items"></li>`;
+        const list = (...rows) => `<main><ul data-id="u">${rows.join("")}</ul></main>`;
+        const f = compare(list(row("a", `${evil} now`)), list(row("a", `before ${evil}`), row("z", evil)), ["a"]);
+        assert.deepEqual([...f.document.querySelectorAll("img, b")], []);
+        assert.match(f.$("del").textContent, /before/);
+        const gone = f.$("[data-gone]");
+        assert.match(gone.textContent, /<img src=x onerror=alert\(1\)>/);
+        assert.equal(gone.querySelector("[data-id], [data-edit], [data-command], [contenteditable], button:not([disabled]), input:not([disabled])"), null);
+        const { length } = f.sent;
+        gone.querySelector("button").click();
+        assert.equal(f.sent.slice(length).filter((m) => m.artifact === "command").length, 0);
+      });
+
+      it("a text that is too long to go through word by word is marked whole, and a long one isn't slow", () => {
+        const many = (n, word) => Array.from({ length: n }, (_, i) => `${word}${i}`).join(" "), p = (text) => `<article data-id="r"><p data-id="a" data-edit="a">${text}</p></article>`;
+        const f = compare(p(many(2000, "b")), p(many(2000, "a")), ["a"]);
+        assert.deepEqual([f.$("ins"), "lit" in f.$("[data-id=a]").dataset], [null, true]);
+        const g = compare(p(`${many(20000, "a")} end`), p(many(20000, "a")), ["a"]);
+        assert.equal(g.$("ins").textContent.trim(), "end");
+      });
+
+      it("the first of it comes into view once, and not again when more comes in", () => {
+        const f = compare(was.replace("sell", "bring"), was, ["a"], { key: 4 });
+        assert.equal(f.scrolled.tagName, "DEL");
+        f.scrolled = null;
+        f.receive({ artifact: "show", view: was.replace("sell", "make"), was, editable: false, lit: { key: 4, ids: ["a"], color: "#06f" } });
+        assert.deepEqual([f.scrolled, html(f.$("strong"))], [null, "<del>sell</del><ins>make</ins>"]);
+      });
+    });
     it("numbers stand on the right, and nothing of that is saved", async () => {
       const table = `<article data-read><table><tr><th>Item</th><th>Price</th></tr><tr><td data-id="n" data-edit="n">Tart</td><td data-id="p" data-edit="p">$4</td></tr><tr><td>Bread</td><td>$7</td></tr></table></article>`, f = frame(table);
       f.receive({ artifact: "show", view: table, editable: true });
@@ -413,7 +485,7 @@ describe("the viewer", () => {
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
-  const TYPES = [["html", "Document", { pictures: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
+  const TYPES = [["html", "Document", { pictures: true, compares: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", {}], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
   const HOST = "https://host.example";
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
@@ -610,6 +682,15 @@ describe("the viewer", () => {
     v.button("Restore").click();
     assert.deepEqual([v.sent.at(-1).t, v.sent.at(-1).at], ["restore", 1]);
     assert.equal(v.button("Back to now"), undefined);
+  });
+
+  it("history says what each change was, in the words of the document, and only as text", async () => {
+    const said = (seq, tool, said, more = {}) => ({ ...entry(seq, "ann"), tool, said, ...more });
+    const v = await view({ ...hello, seq: 9, history: [entry(1, "ann"), said(2, "artifact_edit", "edited “Rain” and 2 more, deleted “Rye”"), said(3, "typed", "edited “Sun <b>”", { kind: "person" }), said(4, "typed", "deleted Rye, Price", { kind: "person" }),
+      said(5, "app", "edited “Borrow it”", { kind: "app" }), said(6, "artifact_merge", "added “Storm”", { draft: "short" }), said(7, "artifact_undo", "edited “Rain”", { undone: 2 }), said(8, "artifact_restore", "edited “Sun”", { version: 3 }), said(9, "artifact_restore", "edited “Sun”", { version: 77 })] });
+    const rows = v.history().map((row) => row.querySelector(".what").textContent).reverse();
+    assert.match(rows[7], /^Went back to .*\d/);
+    assert.deepEqual(rows.toSpliced(7, 1), ["Edited 1 part", "Edited “Rain” and 2 more, deleted “Rye”", "Typed in “Sun <b>”", "Cleared Rye, Price", "Used the app: edited “Borrow it”", "Merged the draft “short”: added “Storm”", "Took back an earlier change: edited “Rain”", "Went back to an earlier version"]);
   });
 
   it("undo asks the server, and says what stayed", async () => {
@@ -909,6 +990,36 @@ describe("the viewer", () => {
       await v.fromFrame({ artifact: "ready" });
       same(shown(v), [null, ["a", "c"], true, null]);
       assert.deepEqual(compares(v), []);
+    });
+  });
+
+  describe("Changes, for a type that only has a view", () => {
+    const draft = { ...hello, type: "html", draft: "d", view: "<p>a</p>\n<p>b</p>", seq: 3, drafts: [{ name: "d", by: "ann", merged: null }], history: [{ ...entry(2, "bob"), kind: "person", ids: ["a", "b"] }, { ...entry(3, "ann"), ids: ["b"] }] };
+    const effect = { t: "compared", conflicts: 0, problem: null, changes: { set: 2, insert: 0, move: 0, delete: 1 }, ids: ["a", "b"], gone: "“Rye rolls”" };
+
+    it("the frame gets the view and what it was, with who changed what, and nobody can change that", async () => {
+      const v = await view(draft, { chat: { name: "Claude" } });
+      await v.fromFrame({ artifact: "ready" });
+      v.button("Changes").click();
+      assert.deepEqual([v.posted.at(-1).was, v.posted.at(-1).lit, v.posted.at(-1).editable], [undefined, undefined, true]); // until the answer is there
+      v.net.receive({ ...effect, first: true, before: full("<p>main</p>"), data: full("<p>A</p>\n<p>b</p>") });
+      const now = v.posted.at(-1);
+      assert.deepEqual([now.view, now.was, now.editable, now.asks, now.marks.length, now.lit.key, now.lit.ids.join()], ["<p>A</p>\n<p>b</p>", "<p>main</p>", false, false, 0, "draft", "a,b"]);
+      assert.notEqual(now.lit.colors.a, undefined);
+      assert.match(v.text(), /would change in Main as it is now\. It deletes “Rye rolls”\./);
+      v.button("Changes").click();
+      assert.deepEqual([v.posted.at(-1).view, v.posted.at(-1).was, v.posted.at(-1).lit, v.posted.at(-1).editable], [draft.view, undefined, undefined, true]);
+    });
+
+    it("an earlier version comes with what it was before, has no button for it, and the first one has nothing marked", async () => {
+      const v = await view({ ...draft, history: [{ ...entry(1, "ann"), tool: "artifact_create" }, ...draft.history] });
+      const look = async (at, more) => { v.window.artifactViewer.open.show(at); v.net.receive({ t: "version", at, view: "<p>then</p>", data: null, title: "Plan", ...more }); v.spy(); await v.fromFrame({ artifact: "ready" }); return v.posted.at(-1); };
+      const then = await look(2, { was: full("<p>before</p>") });
+      assert.deepEqual([then.view, then.was, then.lit.ids.join(), then.editable], ["<p>then</p>", "<p>before</p>", "a,b", false]);
+      assert.equal(v.button("What changed"), undefined);
+      assert.equal((await look(2, { was: null })).was, "<p>then</p>"); // the same: then it is something one can't see
+      const first = await look(1, {});
+      assert.deepEqual([first.was, first.lit], [undefined, undefined]);
     });
   });
 

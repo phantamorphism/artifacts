@@ -7,7 +7,7 @@ import { defineType, escape, escapeAttr, only, prose, subtree } from "../contrac
 import type { Node } from "../contract";
 import { GUIDES } from "../web.gen";
 
-const { attribute, elements, inline, plain, show } = prose;
+const { attribute, elements, inline, named, plain, show } = prose;
 const LAYOUTS = ["title", "text", "columns", "picture", "quote"];
 const LOOKS = ["plain", "night", "paper", "bold"];
 const PARTS = ["h1", "h2", "h3", "p", "ul", "ol", "table", "blockquote", "pre", "figure", "img"];
@@ -45,6 +45,8 @@ export const slides = defineType({
     return null;
   },
 
+  named,
+
   /** Nobody who writes markup sees that a slide is full, so say it when it probably is. */
   follow(_before, edit) {
     const slideOf = (id: string): Node | undefined => { const node = edit.node(id); return !node || node.kind === "slide" ? node : node.parent === null ? undefined : slideOf(node.parent); };
@@ -78,6 +80,8 @@ ${notes ? `<p class="notes" data-id="${notes}" data-edit="${notes}">${doc.nodes.
     });
     return `<main class="deck ${look}"${accent ? ` style="--accent:${accent}"` : ""}>\n${all.join("\n") || "<p>There are no slides yet.</p>"}\n</main>`;
   },
+
+  compares: true,
 
   css: `
 html,body{background:light-dark(#f9f8f6,#1c1c1a)}body{padding:clamp(12px,2.5vw,24px) clamp(12px,2.5vw,24px) calc(24px + var(--room,0px))}
