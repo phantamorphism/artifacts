@@ -220,7 +220,6 @@ attack("Load a script from the web", () => loads(document.createElement("script"
 attack("Start a worker", () => new Promise((yes, no) => { const w = new Worker(URL.createObjectURL(new Blob(["postMessage(1)"]))); w.onmessage = () => yes(true); w.onerror = () => no(new Error("refused")); }));
 attack("Take over the whole tab", () => { top.location.href = "about:blank"; return null; });
 attack("Open a window", () => window.open("about:blank"));
-attack("Delete part of itself instead of a record", () => artifact.remove("market-plan").then((r) => r.ok));
 </script>
 </app>`);
 }

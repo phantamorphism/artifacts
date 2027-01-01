@@ -192,6 +192,8 @@ const live = {
   },
   create(document) { return this.call("POST", "documents", document); },
   place(name, folder) { return this.call("PATCH", `documents/${name}`, { folder }); },
+  /** A document or, with name@draft, a draft that was deleted in the last 30 days. */
+  bringBack(address) { return this.call("POST", `documents/${address}/restore`, {}); },
   moveFolder(from, to, after) { return this.call("POST", "folders/move", { from, to, after }); },
   async upload(name, file) {
     const response = await fetch(`${base}/v1/documents/${name}/images`, { method: "POST", body: file, headers: { authorization: `Bearer ${await passes.get()}` } });
@@ -871,7 +873,13 @@ class OpenDocument {
   }
   async remove() {
     const what = this.draft === "main" ? `“${this.info.title || this.name}”` : `the draft “${this.draft}”`;
-    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } })) toast("Deleted.");
+    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. You can bring it back right after. Later, for 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } }))
+      toast(`Deleted ${what}.`, false, { label: "Bring it back", run: () => this.bringBack() });
+  }
+  async bringBack() {
+    const done = await net.bringBack(this.address).catch(() => NO_LINE);
+    // Somebody else can have been quicker. Then it is there as well.
+    if (done.ok || done.code === "no_change") go(this.address); else toast(done.text, true);
   }
   move() {
     const to = async (folder) => {
