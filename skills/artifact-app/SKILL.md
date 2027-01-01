@@ -58,7 +58,7 @@ artifact.onChange((data) => {
 - Show record text with `textContent`, never `innerHTML`. Other people typed it.
 - When you redraw a form or a list with inputs, don't wipe what somebody is typing. Keep inputs outside the part you redraw.
 - The page is sealed: no network, no libraries, no images from the web, no `alert`, `confirm` or `prompt`, no `localStorage`. Write plain JavaScript. Forms work: handle `submit` and call `preventDefault()`. Pictures can be inline SVG, or stored with `artifact_image`: write `image:<id>` as the address in your markup or styles. In a script, `artifact.image("image:<id>")` gives the address, for example for an id kept in a record.
-- The page follows the reader's light or dark mode. Use the colours that do too: `--bg` behind, `--ink` for text, `--soft` for quieter text, `--line` for borders, `--panel` for areas.
+- The page follows the reader's light or dark mode. Use the colours that do too: `--bg` behind, `--ink` for text, `--soft` for quieter text, `--line` for borders, `--panel` for areas. The letters are there too: text has them by itself, `var(--title)` is for the page's title and `var(--code)` for code.
 - The app's `title` is only shown outside the page, so give the page its own `<h1>`.
 
 ## Create and change

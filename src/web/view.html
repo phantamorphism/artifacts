@@ -2,17 +2,17 @@
 <html lang="en" data-base="%BASE%" data-embedders="%EMBEDDERS%" data-types="%TYPES%">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Artifacts</title>
 <link rel="icon" href="%BASE%/icon.svg">
 <link rel="stylesheet" href="%BASE%/viewer.css?v=%V%">
 <script defer src="%BASE%/viewer.js?v=%V%"></script>
 </head>
-<body>
-<button id="fold" aria-label="Documents" aria-controls="list" hidden></button>
-<nav id="list" aria-label="Documents" hidden></nav>
-<main id="stage"></main>
-<aside id="panel" hidden></aside>
-<div id="toast" role="status" aria-live="polite"></div>
+<body class="ui">
+<ui-shell id="shell">
+<nav slot="side" id="list" aria-label="Documents"></nav>
+<main id="sheet"><div id="stage"></div><section id="dock" aria-label="What to do with it" hidden></section></main>
+<aside slot="panel" id="panel" aria-label="Chat and history" hidden></aside>
+</ui-shell>
 </body>
 </html>

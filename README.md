@@ -119,7 +119,7 @@ import { embedArtifact } from "artifacts/embed"; // without a bundler: "/artifac
 embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/artifact-pass").then((r) => r.text()) });
 ```
 
-With `document` it shows that one and no list. Leave it out and it shows everything that person has access to, in its folders, with a search, in a sidebar that they can put away. The element needs a height, or set `fit: true`.
+With `document` it shows that one and no list. Leave it out and it shows everything that person has access to, in its folders, with a search, in a list that they can put away. The element needs a height, or set `fit: true`.
 
 ### 4. Let agents in
 
@@ -227,7 +227,7 @@ The types are in `artifacts/viewer`. What to know:
 
 ### Show what a draft changes
 
-If your viewer can draw two versions at once, say so, and people get a button **What changed**:
+If your viewer can draw two versions at once, say so, and people get a button for it, **Changes** in a draft and **What changed** in an earlier version:
 
 ```ts
 viewer: { script, compares: true, data: (doc) => ({ notes: notesOf(doc) }) },
@@ -264,7 +264,7 @@ If you take a type away, its documents stay. They are in the list, can be shared
 
 ## The chat of this server
 
-`npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer. It floats over the document or stands beside it as a sidebar. Everybody has many chats, can search and delete them, and has one that starts, tells, reads and stops the others and goes on by itself when they are done.
+`npm start` and the desktop app have the [chat component](https://github.com/phantamorphism/chat-component) in the viewer, where it opens beside the document. Everybody has many chats, can search and delete them, and has one that starts, tells, reads and stops the others and goes on by itself when they are done.
 
 - **Chats belong to a person,** not to a document. They are kept on the server, and what is open goes along with each message. So give each person an ID of their own: whoever shares one shares the chats.
 - **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more, and the main chat stops going on by itself.
@@ -294,7 +294,7 @@ To run it beside another server of this kind, in a folder of its own: `npm start
 
 The chat that was in the viewer before. This server no longer uses it. It is still in the package for hosts that do, and nothing about it has changed. It needs no storage, remembers nothing after a reload, and knows Codex, which the other one doesn't.
 
-A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. The same chat makes new documents, under **New**.
+A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. With no document open, it is asked for a new one. In **New document** it can be asked for a first version.
 
 ```ts
 import { chat } from "artifacts/chat";
@@ -524,7 +524,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
-- **What a draft changes, in a type without a viewer of its own.** There, the merge panel says it in words.
+- **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
 - **Ending one pass.** `cutOff` ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
@@ -550,5 +550,8 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
+
+The viewer is made of [Palette](https://github.com/phantamorphism/palette). The colors in it come from Radix Colors, the sizes from Radix Themes, the icons from Phosphor and the letters are Geist. Their licences are in `dist/licenses/` once it is built.

@@ -92,19 +92,19 @@ await made("market-tasks", "app", "Market day tasks", `<app title="Market day ta
 <record title="Order 60 paper bags" who="Lee" done="false"/>
 </collection>
 <style>
-main { max-width: 34rem; margin: 0 auto }
-h1 { font-size: 1.7rem; margin: 0 0 .3rem; letter-spacing: -.01em }
+main { max-width: 660px; margin: 0 auto; padding-top: 20px }
+h1 { font: 400 46px/50px var(--title); margin: 0 0 12px; letter-spacing: -.02em }
 #left { color: var(--soft); margin: 0 0 1.2rem }
 ul { list-style: none; margin: 0 0 1.4rem; padding: 0 }
-li { display: flex; align-items: center; gap: .8rem; min-height: 48px; border-bottom: 1px solid var(--line) }
-li label { flex: 1; display: flex; gap: .8rem; align-items: center; cursor: pointer; min-height: 48px }
+li { display: flex; align-items: center; gap: .8rem; min-height: 44px; border-bottom: 1px solid var(--line) }
+li label { flex: 1; display: flex; gap: .8rem; align-items: center; cursor: pointer; min-height: 44px }
 li.done span { color: var(--soft); text-decoration: line-through }
 li small { color: var(--soft) }
-input[type=checkbox] { width: 21px; height: 21px; flex: none; accent-color: #1b7a4b }
+input[type=checkbox] { width: 18px; height: 18px; flex: none; accent-color: var(--ink) }
 form { display: flex; flex-wrap: wrap; gap: .6rem }
-input:not([type=checkbox]) { flex: 2 1 12rem; min-width: 0; font: inherit; min-height: 44px; padding: 0 .8rem; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); color: var(--ink) }
+input:not([type=checkbox]) { flex: 2 1 12rem; min-width: 0; font: inherit; min-height: 38px; padding: 0 .8rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink) }
 #who { flex: 1 1 6rem }
-button { font: inherit; font-weight: 600; min-height: 44px; padding: 0 1.1rem; border: 0; border-radius: 7px; background: #1b7a4b; color: #fff; cursor: pointer }
+button { font: inherit; font-weight: 500; min-height: 38px; padding: 0 1.1rem; border: 1px solid var(--line); border-radius: 99px; background: none; color: inherit; cursor: pointer }
 </style>
 <markup>
 <main>
