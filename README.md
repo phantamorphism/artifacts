@@ -32,7 +32,8 @@ cell .                 # in Cell's manager, where it stays in the list
 cell . --standalone    # by itself, with documents of its own
 ```
 
-- **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because Cell lets in only the app's own windows.
+- **Whoever sits at the computer** is the one person there, and may do everything. No link, pass or sign-in is needed, because Cell lets in only the app's own windows. They go by the name of their account on the computer, and their ID is `me` whatever that name is.
+- **Nobody else can be that person.** `/start` hands out their pass. It answers only behind Cell's gate, at the app's own address, and never to a request that came through a proxy or a tunnel. Something that lets people in from outside has to keep `/start` and Cell's session away from them, and have them sign in as [below](#or-let-people-sign-in-without-an-app-around-it).
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
 - **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
 - **In a browser it works too**, when you open Cell's manager in one. A document's frame has no session there, so `"public": ["/files/"]` in `app.json` lets Cell hand out pictures without one. Each picture still asks for its own key, which only somebody who can open the document gets.
@@ -42,7 +43,7 @@ cell . --standalone    # by itself, with documents of its own
 
 After an update, run `npm ci` again before you start it.
 
-An app with document types of your own is the same with your types handed in. Your app's Worker is this, and its `app.json` is like the one here, with an `id` of its own. Two apps with one `id` would share their data.
+An app with document types of your own is the same with your types handed in. Your app's Worker is this, and its `app.json` is like the one here, with an `id` of its own. Two apps with one `id` would share their data. For the person's name it needs the job `account-name`, whose command may be just `["id", "-F"]` on a Mac. Without it the viewer says "You".
 
 ```js
 import { builtInTypes, serveDesktop } from "artifacts/desktop";
@@ -114,7 +115,7 @@ From another server, leave out `fetch`. A Node project with TypeScript needs `@t
 
 ### Or let people sign in without an app around it
 
-Where no app of yours knows who is signed in, something else can say so. A plugin looks at its proof, and the server swaps that for a pass. This is off until you add one.
+Where no app of yours knows who is signed in, something else can say so. A plugin looks at its proof, and the server swaps that for a pass. Without one, a person comes in with a pass from your app, or as the one person at the computer, and there is no page to sign in.
 
 ```ts
 import { cloudflareAccess } from "artifacts/identity";
@@ -125,8 +126,8 @@ const documents = serveArtifacts({ signIn: { with: [cloudflareAccess({ team: "ht
 The server of `npm start` takes the same two from `ARTIFACTS_ACCESS_TEAM` and `ARTIFACTS_ACCESS_AUD`. `npm run try-sign-in` shows it on your machine, with a stand-in for Cloudflare Access and documents of its own.
 
 - **Put Cloudflare Access in front of `/v1/sign-in` and nothing else.** That is the only address that looks at its token. Everything else needs a pass, as before. A document's frame, its pictures and agents have no cookie for Access, so it would turn them away.
-- **Access decides who is let in at all.** Whoever it lets through gets a pass, and sees what is shared with everyone in the space. Documents made with `share: "manage"`, as `npm start` does for its own, are shared with everyone. So look at what is there before you turn this on.
-- **Somebody's ID is the issuer and their ID there**, such as `access:7335d417`, never their email address. Share with `user:access:7335d417`. It is in the history for good. If your app signs passes for the same space, none of its own IDs may begin with `access:`.
+- **Access decides who is let in at all.** Whoever it lets through gets a pass, and sees what is shared with everyone in the space. Documents made with `share: "manage"`, as with `npm start` and in Cell, are shared with everyone. So look at what is there before you turn this on.
+- **Somebody's ID is the issuer and their ID there**, such as `access:7335d417`, never their email address. Share with `user:access:7335d417`. It is in the history for good, so it says nothing that changes: not the name of your team at Access, nor theirs. Access gives somebody another ID when it removes and adds them again, or in another account of Cloudflare's. Then they are somebody new here, until you link that login to who they were. If your app signs passes for the same space, none of its own IDs may begin with `access:`.
 - **Their name** comes from `custom.name` in the token, if your Access application passes that on, and otherwise from the part of their address before the @.
 - **A pass lasts an hour**, or `seconds`, and never longer than the sign-in. Somebody you remove in Access is out after that, and at once with `cutOff` as well.
 - **Another way to sign in** is a plugin of your own: `{ issuer, who(request, env) }`. `checkToken` and `keysAt` check any JWT with public keys. `types/identity.d.ts` says what it has to do.
