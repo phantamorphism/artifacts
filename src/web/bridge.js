@@ -163,6 +163,7 @@
     const typeIn = (el) => { el.focus(); getSelection().selectAllChildren(el); };
 
     document.addEventListener("focusin", ({ target }) => {
+      finish();
       const el = target.closest?.("[data-edit]");
       if (!el || editing || own.running) return;
       if (!el.isContentEditable && el.contentEditable !== "true" && el.contentEditable !== "plaintext-only") return;
@@ -218,6 +219,7 @@
     /** Agents can't see the page. If a slide holds more than fits, this is how they hear of it. */
     let told = "";
     const crowded = () => {
+      if (playing) return; // it looks again when that is over
       if (lit?.two) return; // what was there before takes room that the document itself doesn't
       const full = [...document.querySelectorAll("[data-fit]")].filter((el) => el.scrollHeight > el.clientHeight + 2).map((el) => el.dataset.id);
       const text = full.length ? `There is more on ${full.length === 1 ? "slide" : "slides"} ${full.slice(0, 10).join(", ")} than fits.` : "";
@@ -344,6 +346,76 @@
         if (first) first.before(...gone); else if (!here) el.append(...gone); else if (from === here.at) here.node.before(...gone); else if (from >= here.end) here.node.after(...gone); else here.node.splitText(from - here.at).before(...gone);
       }
       return true;
+    };
+
+    // ---- An agent's change, written out when it arrives. The document has it already: this only shows it once more, by the word. ----
+    // While it plays, copies stand in the place of what is in the element, and nothing may ever be read from them. So the real ones
+    // come back, untouched, before anybody can do anything with them: at any key, press, selection or message with a new document.
+    let playing = null;
+    const LONGEST = 1600, FADES = 1100, MOST = 4;
+    const finish = () => {
+      if (!playing) return;
+      const { parts, pen, frame, timer } = playing;
+      playing = null;
+      cancelAnimationFrame(frame); clearTimeout(timer); pen.remove();
+      for (const { el, real, height } of parts) { el.replaceChildren(...real); el.style.minHeight = height; delete el.dataset.written; }
+      crowded(); redraw();
+    };
+    for (const what of ["pointerdown", "keydown", "beforeinput", "dragstart"]) addEventListener(what, finish, true);
+    addEventListener("visibilitychange", finish, true);
+    document.addEventListener("selectionchange", () => { if (playing && !getSelection().isCollapsed) finish(); });
+    /** Where somebody is in the middle of something, or wants nothing to move, a change is just there. */
+    const quiet = () => editing || own.running || at !== null || document.visibilityState === "hidden" || !getSelection().isCollapsed || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    /** The element of a part that holds written text, if there is nothing in it to press, because a press on a copy would be lost. */
+    const written = (id) => {
+      const el = partsOf(id).find((x) => !x.querySelector("[data-id]")), text = el?.matches("[data-edit]") ? el : el?.querySelector("[data-edit]");
+      return text && rich(text) && !text.querySelector("a, button, input, select, textarea, [data-command]") ? text : null;
+    };
+    const textsOf = (ids) => new Map(ids.map((id) => [id, written(id)?.textContent ?? (partsOf(id).length ? null : "")]));
+    /** Plays what has become of these texts, and says which parts that were. by: the agent's name, only ever text. */
+    const play = (before, by, color) => {
+      const seen = [...before].flatMap(([id, was]) => {
+        const el = was === null ? null : written(id), box = el?.getBoundingClientRect();
+        return el && el.textContent !== was && box.bottom > 0 && box.top < innerHeight && !placed(el) ? [{ id, el, was, tall: box.height }] : [];
+      });
+      if (!seen.length || seen.length > MOST) return [];
+      const parts = [], pieces = [];
+      for (const { id, el, was, tall } of seen) {
+        const real = [...el.childNodes], height = el.style.minHeight;
+        el.replaceChildren(...real.map((node) => node.cloneNode(true)));
+        if (!words(el, was)) { el.replaceChildren(...real); continue; }
+        el.style.minHeight = `${tall}px`; // so that what is under it stays where it is
+        el.style.setProperty("--who", color);
+        parts.push({ id, el, real, height });
+        for (const piece of el.querySelectorAll("del[data-old], ins[data-new]")) pieces.push({ piece, comes: piece.tagName === "INS", all: piece.textContent.split(/(?<=\s)/) });
+      }
+      if (!parts.length) return [];
+      const pen = make("span", { "data-pen": by, "aria-hidden": "true" }), total = pieces.reduce((n, { all }) => n + all.length, 0), time = Math.min(LONGEST, 300 + total * 50);
+      /** How it looks after so many words: what goes has lost them from its end, what comes has them from its start. */
+      const draw = (done) => {
+        let left = done, here = null;
+        for (const { piece, comes, all } of pieces) {
+          const n = Math.max(0, Math.min(all.length, left)), text = (comes ? all.slice(0, n) : all.slice(0, all.length - n)).join("");
+          if (piece.textContent !== text) piece.textContent = text;
+          if (left >= 0) here = piece;
+          left -= all.length;
+        }
+        if (here.nextSibling !== pen) here.after(pen);
+        pen.toggleAttribute("data-late", pen.getBoundingClientRect().right > innerWidth - 90);
+      };
+      const start = performance.now(), mine = playing = { parts, pen, frame: 0, timer: 0 };
+      const step = () => {
+        if (playing !== mine) return;
+        const part = Math.min(1, (performance.now() - start) / time);
+        draw(Math.floor(total * part));
+        if (part < 1) { mine.frame = requestAnimationFrame(step); return; }
+        pen.remove();
+        for (const { el } of parts) el.dataset.written = ""; // the new words fade
+      };
+      draw(0);
+      step();
+      mine.timer = setTimeout(finish, time + FADES); // also where no frames are drawn
+      return parts.map(({ id }) => id);
     };
     const partsOf = (id, root = document) => [...root.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)];
     const placed = (el) => ["absolute", "fixed"].includes(getComputedStyle(el).position);
@@ -587,22 +659,25 @@
       if (source !== parent || !m) return;
       if (m.artifact === "theme") { themed(m); own.again(); }
       if (m.artifact === "fonts") letters(m.fonts);
-      if (m.artifact === "present") { present(m.on === true); redraw(); }
+      if (m.artifact === "present") { finish(); present(m.on === true); redraw(); }
       if (m.artifact === "saved") saved(m);
       if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true, m.text); doing.delete(m.n); }
       if (m.artifact !== "show") return;
+      finish();
       editable = m.editable === true;
       themed(m);
       if (m.pictures) pictures = m.pictures;
       if (own.wanted && !own.start && !begun && !reported) report("The viewer of this type didn't start, so this is its plain view.");
+      const before = m.pen === true && m.changed && typeof m.by === "string" && !quiet() ? textsOf(m.changed) : null;
       // Whoever is typing in the plain view is left alone.
       if (!own.start || editing || !own.draw(m, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
       if (at !== null) turn(at);
-      if (m.changed) mark(m.changed, m.color);
       roomy(m);
+      const played = before ? play(before, m.by, m.color) : [];
+      if (m.changed) mark(m.changed.filter((id) => !played.includes(id)), m.color);
       around = { marks: Array.isArray(m.marks) ? m.marks : [], asks: m.asks === true, keys: m.keys ?? "" };
       if (!editing) light(m.lit, m.was);
-      if (m.changed && !own.running) sign(m.changed, m.by, m.color);
+      if (m.changed && !own.running && !played.length) sign(m.changed, m.by, m.color);
       redraw();
       if (!begun) { begun = true; measure(); new ResizeObserver(redraw).observe(document.body); }
     });

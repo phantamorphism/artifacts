@@ -331,6 +331,104 @@ describe("the bridge inside the frame", () => {
         assert.deepEqual([f.scrolled, html(f.$("strong"))], [null, "<del>sell</del><ins>make</ins>"]);
       });
     });
+    describe("an agent's change, written out when it arrives", () => {
+      const before = `<article data-read data-id="r"><p data-id="a" data-edit="a">We <strong>sell</strong> nine things.</p><p data-id="b" data-edit="b">The end</p><p data-id="l" data-edit="l">See <a href="#x">this</a> old</p></article>`, after = before.replace("sell", "bring").replace("nine things.", "four good things.");
+      const change = (view, more = {}) => ({ artifact: "show", view, editable: true, changed: ["a"], by: "Claude", color: "#f60", pen: true, ...more });
+      /** Everything is in view here, unless a test says otherwise. */
+      const start = (view = before, more) => { const f = frame(view, more); f.window.Element.prototype.getBoundingClientRect = function () { return this.at ?? { top: 10, bottom: 30, left: 0, right: 50, width: 50, height: 20 }; }; f.p = f.$("[data-id=a]"); return f; };
+      const plays = (f) => !!f.$("[data-pen]");
+      const clean = (f, view) => { assert.equal(f.$("[data-pen], ins, del, [data-written]"), null); assert.equal(f.p.innerHTML, /data-id="a"[^>]*>(.*?)<\/p>/.exec(view)[1]); assert.equal(f.p.style.minHeight, ""); };
+
+      it("starts from what was there, ends with what is there, and leaves the very same page behind", async () => {
+        const f = start();
+        f.receive(change(after));
+        assert.ok(plays(f));
+        assert.equal(f.$("[data-pen]").dataset.pen, "Claude");
+        assert.match(f.p.textContent, /^We sell\s+nine\s+things\.$/);
+        assert.equal(f.p.style.minHeight, "20px");
+        assert.ok(!("changed" in f.p.dataset) && !f.$(".flag")); // one sign for it is enough
+        const seen = new Set(); for (let i = 0; i < 40 && plays(f); i++) { seen.add(f.p.textContent); await tick(25); }
+        assert.ok(seen.size > 3, [...seen].join(" | "));
+        assert.equal(f.p.textContent.replace(/\s+/g, " "), "We bring four good things.");
+        await tick(1300);
+        clean(f, after);
+      });
+
+      it("any key, press, selection, step into it or newer document ends it at once, with everything in its place", async () => {
+        const ends = {
+          key: (f) => f.document.body.dispatchEvent(new f.window.KeyboardEvent("keydown", { key: "x", bubbles: true })),
+          press: (f) => f.$("[data-id=b]").dispatchEvent(new f.window.Event("pointerdown", { bubbles: true })),
+          selection: (f) => { const r = f.document.createRange(); r.selectNodeContents(f.$("[data-id=b]")); f.window.getSelection().addRange(r); f.document.dispatchEvent(new f.window.Event("selectionchange")); },
+          focus: (f) => f.$("[data-id=b]").dispatchEvent(new f.window.FocusEvent("focusin", { bubbles: true })),
+          presenting: (f) => f.receive({ artifact: "present", on: false }),
+        };
+        for (const [name, end] of Object.entries(ends)) {
+          const f = start(); f.receive(change(after)); assert.ok(plays(f), name);
+          end(f);
+          clean(f, after);
+        }
+        const f = start(), next = after.replace("four", "five");
+        f.receive(change(after));
+        f.receive({ artifact: "show", view: next, editable: true, changed: ["a"] });
+        clean(f, next);
+        f.receive(change(next.replace("five", "six")));
+        f.receive({ artifact: "theme", theme: "dark" }); // that is no reason
+        assert.ok(plays(f));
+      });
+
+      it("whoever steps into the very words that are being written types in the whole text, and nothing of it is lost", async () => {
+        const f = start(), { length } = f.sent;
+        f.receive(change(after));
+        await tick(60);
+        f.type(f.p, (el) => { assert.equal(el.innerHTML, "We <strong>bring</strong> four good things."); el.append(" Yes!"); });
+        same(f.sent.slice(length).filter((m) => m.artifact === "edit"), [{ artifact: "edit", id: "a", value: "We <strong>bring</strong> four good things. Yes!", base: "We <strong>bring</strong> four good things." }]);
+      });
+
+      it("somebody who is typing, or has something selected, sees the change and nothing moves", () => {
+        const f = start(), b = f.$("[data-id=b]");
+        b.dispatchEvent(new f.window.FocusEvent("focusin", { bubbles: true }));
+        b.append(" is ne");
+        f.receive(change(after));
+        assert.ok(!plays(f));
+        assert.deepEqual([f.p.textContent, b.textContent], ["We bring four good things.", "The end is ne"]);
+        const g = start(), r = g.document.createRange();
+        r.selectNodeContents(g.$("[data-id=b]")); g.window.getSelection().addRange(r);
+        const nodes = [...g.$("[data-id=b]").childNodes];
+        g.receive(change(after));
+        assert.ok(!plays(g));
+        assert.deepEqual([g.window.getSelection().toString(), g.$("[data-id=b]").childNodes[0] === nodes[0]], ["The end", true]);
+      });
+
+      it("isn't there with less motion, for what a person did, out of sight, in numbers, where something can be pressed, or when a lot changed", () => {
+        const not = (why, run, view = after, more = {}, from = before) => { const f = start(from); run(f); f.receive(change(view, more)); assert.ok(!plays(f), why); assert.equal(f.$("ins, del"), null, why); };
+        not("less motion", (f) => { f.system.matches = true; });
+        not("no agent", () => {}, after, { pen: undefined });
+        not("without a name", () => {}, after, { by: undefined });
+        not("below", (f) => { f.p.at = { top: 9000, bottom: 9020, height: 20 }; });
+        not("another tab", (f) => { Object.defineProperty(f.document, "visibilityState", { value: "hidden" }); });
+        not("a link", () => {}, before.replace(" old", " new"), { changed: ["l"] });
+        const cell = (v) => `<table><tr><td data-id="a" data-edit="a" data-plain data-source="${v}">${v}</td></tr></table>`, many = (v) => `<article>${"abcdef".split("").map((id) => `<p data-id="${id}" data-edit="${id}">${v}</p>`).join("")}</article>`;
+        not("a number", () => {}, cell(8), {}, cell(7));
+        not("many", () => {}, many("new"), { changed: [..."abcdef"] }, many("old"));
+      });
+
+      it("what is new is written from nothing, and a name or a text is never markup", () => {
+        const f = start(), evil = "&lt;img src=x onerror=alert(1)&gt;";
+        f.receive(change(before.replace("</article>", `<p data-id="n" data-edit="n">A ${evil} line</p></article>`), { changed: ["n"], by: "<b>Claude</b>" }));
+        assert.deepEqual([f.$("[data-pen]").dataset.pen, f.$("[data-id=n]").textContent, f.$("[data-id=n] b, img")], ["<b>Claude</b>", "", null]);
+        f.receive({ artifact: "present", on: false });
+        assert.equal(f.$("[data-id=n]").innerHTML, `A ${evil} line`);
+      });
+
+      it("a document that carries our own marks keeps them, and can't keep the replay from ending", async () => {
+        const mine = before.replace("nine things.", 'nine <span class="pen" data-pen="x" data-written="">things</span>.'), then = mine.replace("sell", "bring"), f = start(mine);
+        f.receive(change(then));
+        assert.equal(f.document.querySelectorAll("[data-pen=Claude]").length, 1);
+        f.type(f.p, (el) => el.append(" Yes!"));
+        assert.equal(f.p.innerHTML, 'We <strong>bring</strong> nine <span class="pen" data-pen="x" data-written="">things</span>. Yes!');
+        assert.equal(f.$("[data-pen=Claude], ins, del"), null);
+      });
+    });
     it("numbers stand on the right, and nothing of that is saved", async () => {
       const table = `<article data-read><table><tr><th>Item</th><th>Price</th></tr><tr><td data-id="n" data-edit="n">Tart</td><td data-id="p" data-edit="p">$4</td></tr><tr><td>Bread</td><td>$7</td></tr></table></article>`, f = frame(table);
       f.receive({ artifact: "show", view: table, editable: true });
@@ -744,7 +842,9 @@ describe("the viewer", () => {
     const v = await view();
     v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "dan", kind: "agent", draft: "main", tool: "artifact_wait", at: Date.now(), done: true }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
-    same({ ...core(v.posted.at(-1)), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "", by: "ann" });
+    same({ ...core(v.posted.at(-1)), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "", by: "ann", pen: true });
+    // Only what an agent did is written out: not what another person typed, nor what the reader did themselves.
+    for (const [seq, who, kind, pen] of [[3, "Noor", "person", undefined], [4, "Mia", "person", undefined], [5, "Claude", "agent", true]]) { v.net.receive({ t: "change", entry: { ...entry(seq, who), kind, ...(pen && { for: "Mia" }) }, title: "Plan 2", seq, key: "k2", view: full(`<p>${seq}</p>`), data: null, restart: false }); assert.equal(v.posted.at(-1).pen, pen, who); }
     assert.match(v.document.querySelector(".bar").textContent, /Plan 2/);
     assert.deepEqual([...v.document.querySelectorAll(".bar .face")].map((f) => f.getAttribute("aria-label")), ["ann, working", "cat, working"]);
   });
