@@ -49,6 +49,14 @@ export function show(doc: DocView, id: string): string {
   return `${open}${text?.replace(/<a /g, '<a target="_blank" rel="noopener noreferrer" ') ?? children.map((child) => show(doc, child)).join("\n")}</${kind}>`;
 }
 
+/** What people call a cell: by what it says, and by what its row is about, because "70" alone could be anything. Everything else goes by its own words. */
+export function named(doc: DocView, id: string): string | undefined {
+  const { kind, parent, props } = doc.nodes.get(id)!, [first] = (parent && doc.nodes.get(parent)!.children) || [];
+  if (kind !== "td" || first === id) return undefined;
+  const text = plain(props["#text"] ?? ""), row = plain(doc.nodes.get(first!)!.props["#text"] ?? "");
+  return text && row ? `“${text.slice(0, 40)}” in the row “${row.slice(0, 40)}”` : undefined;
+}
+
 function each(kinds: string[], rule: Element): Record<string, Element> {
   return Object.fromEntries(kinds.map((kind) => [kind, rule]));
 }

@@ -2,7 +2,7 @@
 import { defineType, escape, prose } from "../contract";
 import { GUIDES } from "../web.gen";
 
-const { elements, inline, plain, show } = prose;
+const { elements, inline, named, plain, show } = prose;
 
 export const html = defineType({
   name: "html",
@@ -18,6 +18,8 @@ export const html = defineType({
     const titles = [...doc.nodes.values()].filter((n) => n.kind === "h1").length;
     return titles === 1 ? null : `the document must have exactly one <h1>, this would leave ${titles}`;
   },
+
+  named,
 
   // data-read: it is read from top to bottom, so beside it is who changed what, and where one is in it.
   view: (doc) => show(doc, doc.root).replace(/^\s*<article/, "$& data-read"),

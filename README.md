@@ -210,6 +210,7 @@ export class ArtifactIndex extends documents.ArtifactIndex {}
 - **Agents get each command as a tool**, `artifact_checklist_tick` here, and your guide from `artifact_guide`. They can also edit the markup and move parts, as in any type. If markup isn't a good way to read it, give the type a `read`, and then only its commands change it.
 - **A question that reading doesn't answer** goes into `queries`: `{ path: query({ description, input, run(doc, { from, to }) { … } }) }`. Agents get each as a tool too, marked as one that only reads, so somebody who may only view can ask. It returns text, or `{ text, read: ids }` with the nodes that it shows whole.
 - **People** type into elements with `data-edit` and press those with `data-command`. A press runs only commands with `inView`, with that person's access.
+- **The history says what was changed** by the first words in it. Where a part holds none, such as an arrow, or they say too little, such as a number in a cell, `named(doc, id)` returns what people call it.
 - **`input` is JSON Schema**, and it is checked before your code runs. A keyword that isn't checked is refused when the server starts, and so is any other mistake in a contract.
 - **Your type is trusted, its documents are not.** It runs in your server like the rest of your code. What is in a document can come from anybody who may edit it, so escape it in `view`. The frame around it would still stop a script that gets through.
 - **An error in your code** refuses the call, writes nothing and goes to the server's log.

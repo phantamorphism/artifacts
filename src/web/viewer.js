@@ -927,13 +927,26 @@ class OpenDocument {
 }
 const h1space = (parts) => parts.space ??= h("span", { class: "space" });
 /** What somebody did, in a few words. */
-const sayWhat = (e) => (e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft “${e.draft}”${e.what && `: ${e.what}`}` : e.undone !== undefined ? `Took back an earlier change: ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : counted(e.what) || "Changed it");
+function sayWhat(e) {
+  const { said = e.what } = e; // changes from before the server had words for them only have how many there were
+  if (e.tool === "artifact_create") return "Created it";
+  if (e.tool === "artifact_merge") return `Merged the draft “${e.draft}”${said && `: ${said}`}`;
+  if (e.undone !== undefined) return `Took back an earlier change: ${said}`;
+  if (e.tool === "artifact_upgrade") return `Brought it up to version ${e.version} of its type`;
+  if (e.tool === "artifact_restore") { const then = open?.info?.history.find((x) => x.seq === e.version); return `Went back to ${then ? when(then.ts) : "an earlier version"}`; }
+  if (e.tool === "picture") return "Added a picture";
+  // Typing is one part. It can have been empty before, or be now.
+  if (e.tool === "typed") return e.said ? capital(said.replace(/^(edited|added) /, "typed in ").replace(/^deleted /, "cleared ")) : "Typed in the text";
+  if (e.kind === "app") return `Used the app: ${said}`;
+  return e.said ? capital(said) : counted(said) || "Changed it";
+}
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
 /** "2 edited, 1 added" as somebody would say it. Anything else stays as it is. */
 function counted(what = "") {
   const parts = what.split(", ").map((part) => /^(\d+) (edited|added|moved|deleted|removed)$/.exec(part));
   if (!what || parts.some((m) => !m)) return what;
   const said = parts.map(([, n, did], i) => `${did} ${n}${i ? "" : n === "1" ? " part" : " parts"}`).join(", ");
-  return said[0].toUpperCase() + said.slice(1);
+  return capital(said);
 }
 
 // ---- The bar at the foot: where one asks, and how a draft or an earlier version ends ----
