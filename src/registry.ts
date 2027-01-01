@@ -1,6 +1,6 @@
 // The types that one server knows. Made once, when the Worker starts, and used by the routes and by the documents alike.
 import { defineType, toolName, versionOf } from "./contract";
-import type { Command, DocType, Element, Query } from "./contract";
+import type { Command, DocType, Element, PreviewPart, Query } from "./contract";
 import { Edit } from "./core/ops";
 import { sum } from "./core/patch";
 import { EditError } from "./core/types";
@@ -9,7 +9,7 @@ import { builtInTypes } from "./types";
 
 /** What anybody may know about a type: for the viewer, and for a page or an agent around it. */
 export interface TypeInfo {
-  name: string; label: string; about: string; icon?: string; version: number;
+  name: string; label: string; about: string; icon?: string; preview?: PreviewPart[]; version: number;
   /** The outermost element of its markup. */
   root: string;
   /** Whether a new one can be made from markup, and an existing one changed as markup. */
@@ -50,7 +50,7 @@ export class Types {
   get commands() { return [...this.tools].map(([tool, { type, name, command }]) => ({ tool, type, name, command })); }
 
   readonly info = (): TypeInfo[] => this.list.map((type) => ({
-    name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), version: versionOf(type), root: type.schema.root,
+    name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), ...(type.preview && { preview: type.preview }), version: versionOf(type), root: type.schema.root,
     markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: type.viewer?.compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
     commands: Object.entries(type.commands ?? {}).map(([name, { description, input, inView }]) => ({ name, tool: toolName(type, name), description, input, inView: inView === true })),
     queries: Object.entries(type.queries ?? {}).map(([name, { description, input }]) => ({ name, tool: toolName(type, name), description, input })),

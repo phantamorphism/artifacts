@@ -19,6 +19,13 @@ export const slides = defineType({
   about: "A presentation: slides with a title, a few points, columns, pictures and speaker notes.",
   guide: GUIDES["artifact-slides"]!,
   icon: "M2.25 3.38h19.5M4.13 3.38v12.75h12a3.75 3.75 0 0 0 3.75-3.75v-9M12 16.13v2.25M7.88 21.38 12 18.38l4.13 3",
+  preview: [
+    { as: "panel", d: "M10 14h26v18h-26zM10 38h26v18h-26zM10 62h26v18h-26z" },
+    { as: "line", d: "M10 14h26v18h-26zM48 14h102v66h-102z" },
+    { as: "heading", d: "M62 36h50" },
+    { as: "text", d: "M62 50h72M62 60h54" },
+    { as: "text", d: "M48 92h64" },
+  ],
   presents: true,
   schema: {
     root: "deck",

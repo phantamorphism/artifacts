@@ -418,10 +418,10 @@ describe("the viewer", () => {
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
    * chat: what the server says about its chat. What it is asked is in net.requests, and net.replies says what it answers.
-   * width: of the window. address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
+   * width: of the window. types: what the server says it has. address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
    */
-  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat, width } = {}) => {
-    const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
+  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat, width, types = TYPES } = {}) => {
+    const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(types).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
     const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
     open.push(dom);
     const { window } = dom;
@@ -1065,7 +1065,7 @@ describe("the viewer", () => {
       v.folder("Clients").click(); v.folder("Clients").click();
       v.button("New document").click();
       assert.equal(v.document.querySelector("select[name=folder]").value, "Clients");
-      v.type("[name=title]", "T"); v.submit("[name=title]"); await tick();
+      v.type("[name=title]", "T"); v.document.querySelector(".kinds button").click(); await tick();
       assert.equal(v.net.made[0].folder, "Clients");
     });
   });
@@ -1127,42 +1127,96 @@ describe("the viewer", () => {
       assert.equal(mayNot.button("New document"), undefined);
       assert.match(mayNot.text(), /Ask an agent to create one/);
     });
+    const cards = (v) => [...v.document.querySelectorAll(".kinds button")], card = (v, name) => cards(v).find((b) => b.value === name);
+    const key = (el, key) => { const e = new el.ownerDocument.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }); el.dispatchEvent(e); return e.defaultPrevented; };
     it("gets a name from its title, another one when that is taken, and opens", async () => {
       const v = await listed(true);
       v.button("New document").click();
-      assert.deepEqual([...v.document.querySelectorAll("[name=type]")].map((r) => r.value), ["html", "slides", "app", "checklist", "board"]);
-      assert.equal(v.button("Ask for a first version"), undefined); // no agent, so nothing about one
+      assert.equal(v.document.querySelector("[name=fill]"), null); // no agent, so nothing about one
       v.type("[name=title]", "Café plan: Año 2027!");
-      v.document.querySelector("[value=checklist]").checked = true;
       v.net.answers = [{ ok: false, code: "exists", text: "taken" }];
-      v.submit("[name=title]");
+      card(v, "checklist").click();
       await tick();
       assert.deepEqual(v.net.made.map((d) => [d.type, d.title]), [["checklist", "Café plan: Año 2027!"], ["checklist", "Café plan: Año 2027!"]]);
       assert.equal(v.net.made[0].name, "cafe-plan-ano-2027");
       assert.match(v.net.made[1].name, /^cafe-plan-ano-2027-[0-9a-f]{6}$/);
       assert.equal(v.net.address, v.net.made[1].name);
+      assert.equal(v.dialog(), null);
     });
-    it("in a script without plain letters gets a name too, and a refusal is shown", async () => {
+    it("in a script without plain letters gets a name too, and after a refusal another kind can be picked", async () => {
       const v = await listed(true);
       v.button("New document").click();
       v.type("[name=title]", "計画");
       v.net.answers = [{ ok: false, code: "not_allowed", text: "your pass doesn't let you" }];
-      v.submit("[name=title]");
+      card(v, "html").click();
       await tick();
       assert.match(v.net.made[0].name, /^html-[0-9a-f]{6}$/);
       assert.match(v.text(), /your pass doesn't let you/);
       assert.equal(v.net.address, undefined);
+      assert.equal(v.document.querySelector("[aria-busy=true]"), null);
+      card(v, "slides").click();
+      await tick();
+      assert.deepEqual([v.net.made[1].type, v.net.address], ["slides", v.net.made[1].name]);
     });
     it("can be filled by the agent, which is asked about it in the chat beside it", async () => {
       const v = await listed(true, { agent: "Helper" });
       v.button("New document").click();
       v.type("[name=title]", "A packing list");
-      v.button("Ask for a first version").click(); await tick(10);
+      v.document.querySelector("[name=fill]").checked = true;
+      card(v, "html").click(); await tick(10);
       assert.equal(v.net.made[0].name, "a-packing-list");
       const { request, origin } = v.told.filter((m) => m.artifacts === "agent").at(-1);
       assert.equal(origin, HOST);
       same([request.text, request.document?.address ?? null], ["Make a first version of “A packing list”.", "a-packing-list"]);
       assert.deepEqual(v.log(), [["mine", "Make a first version of “A packing list”."]]);
+      // Without that, nobody is asked.
+      const other = await listed(true, { agent: "Helper" });
+      other.button("New document").click(); card(other, "html").click(); await tick(10);
+      assert.deepEqual([other.net.made[0].title, other.told.filter((m) => m.artifacts === "agent")], ["Untitled", []]);
+    });
+    it("is made from a card for each type, with what its contract says and nothing else", async () => {
+      const v = await listed(true, { types: [{ ...TYPES[0], preview: [{ as: "heading", d: "M1 1h9" }, { as: "ink", d: "M2 2h9v9z" }] }, TYPES[3], { name: "plain", label: "<b>Plain</b>", about: "<img src=x onerror=alert(1)>" }] });
+      v.button("New document").click();
+      assert.deepEqual(cards(v).map((b) => [b.value, b.textContent]), [["html", "Document"], ["checklist", "Checklist"], ["plain", "<b>Plain</b>"]]);
+      const [drawn, named, plain] = cards(v).map((b) => b.closest("article"));
+      assert.deepEqual([...drawn.querySelectorAll("path")].map((p) => [p.getAttribute("class"), p.getAttribute("d")]), [["as-heading", "M1 1h9"], ["as-ink", "M2 2h9v9z"]]);
+      assert.deepEqual([named, plain].map((c) => c.querySelector("ui-icon").getAttribute("name")), ["type-checklist", "page"]);
+      assert.equal(plain.querySelector("img, b"), null);
+      assert.equal(v.document.getElementById(cards(v)[1].getAttribute("aria-describedby")).textContent, "About Checklist."); // read out with the name
+    });
+    it("is made once, however often a card is pressed", async () => {
+      const v = await listed(true), made = [];
+      let answer; v.net.create = (document) => { made.push(document); return new Promise((resolve) => { answer = resolve; }); };
+      v.button("New document").click();
+      card(v, "html").click(); card(v, "html").click(); card(v, "slides").click(); await tick();
+      assert.deepEqual([made.map((d) => d.type), card(v, "html").getAttribute("aria-busy")], [["html"], "true"]);
+      answer({ ok: true, document: made[0] }); await tick();
+      assert.deepEqual([v.net.address, v.dialog(), made.length], [made[0].name, null, 1]);
+    });
+    it("works by the keyboard: Enter leads from the title to the cards, and the arrows through them", async () => {
+      const v = await listed(true), at = () => v.document.activeElement.value;
+      v.button("New document").click();
+      const title = v.document.querySelector("[name=title]");
+      assert.equal(v.document.activeElement, title);
+      v.submit("[name=title]"); await tick(); // what Enter does
+      assert.deepEqual([at(), v.net.made], ["html", undefined]);
+      title.focus(); assert.ok(key(title, "ArrowDown")); assert.equal(at(), "html");
+      cards(v).forEach((b, i) => { b.closest("article").getBoundingClientRect = () => ({ top: Math.floor(i / 3) * 100, left: (i % 3) * 100 }); }); // three and two
+      const walk = (...keys) => keys.map((k) => { key(v.document.activeElement, k); return at(); });
+      assert.deepEqual(walk("ArrowRight", "ArrowDown", "ArrowUp", "End", "ArrowRight", "ArrowDown", "Home", "ArrowLeft"), ["slides", "board", "slides", "board", "board", "board", "html", "html"]);
+      assert.deepEqual(walk("ArrowRight", "ArrowRight", "ArrowDown"), ["slides", "app", "board"]); // there is nothing right under it
+      walk("Home", "ArrowUp");
+      assert.equal(v.document.activeElement, title);
+      assert.equal(key(title, "ArrowUp"), false);
+    });
+    it("needs no choice where there is one type, and with a finger the title waits until it is touched", async () => {
+      const one = await listed(true, { types: [TYPES[3]] });
+      one.button("New document").click();
+      one.type("[name=title]", "Camping"); one.submit("[name=title]"); await tick();
+      assert.deepEqual(one.net.made.map((d) => [d.type, d.title]), [["checklist", "Camping"]]);
+      const phone = await listed(true, { width: 390 });
+      phone.button("New document").click();
+      assert.equal(phone.document.activeElement, cards(phone)[0]);
     });
   });
 

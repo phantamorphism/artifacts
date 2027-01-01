@@ -26,6 +26,13 @@ export const diagram = defineType({
   about: "Shapes joined by arrows: flows, architectures, org charts, state machines.",
   guide: GUIDES["artifact-diagram"]!,
   icon: "M3.83 9.15h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM18.38 2.78h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM18.38 15.52h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM7.57 12h4.2M16.42 5.63h-1.8a2.85 2.85 0 0 0-2.85 2.85v7.05a2.85 2.85 0 0 0 2.85 2.85h1.8",
+  preview: [
+    { as: "line", d: "M58 50h18M76 50v-24h20M76 50v24h20" },
+    { as: "ink", d: "M104 26l-8 -4v8zM104 74l-8 -4v8z" },
+    { as: "ink", d: "M18 36h34a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6h-34a6 6 0 0 1-6-6v-16a6 6 0 0 1 6-6z" },
+    { as: "line", d: "M110 12h32a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6h-32a6 6 0 0 1-6-6v-16a6 6 0 0 1 6-6zM110 60h32a6 6 0 0 1 6 6v16a6 6 0 0 1-6 6h-32a6 6 0 0 1-6-6v-16a6 6 0 0 1 6-6z" },
+    { as: "text", d: "M116 26h20M116 74h20" },
+  ],
   schema: {
     root: "diagram",
     elements: {
