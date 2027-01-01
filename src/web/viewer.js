@@ -583,7 +583,7 @@ class OpenDocument {
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
-      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, isMe(m.entry) ? undefined : m.entry.who, inFrame(hueOf(m.entry))); }
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, isMe(m.entry) ? undefined : m.entry.who, inFrame(hueOf(m.entry)), !this.both && m.entry.kind === "agent" && !isMe(m.entry)); }
       this.say(m.entry);
       this.drawBar();
     } else if (m.t === "compared") {
@@ -663,12 +663,12 @@ class OpenDocument {
     if (this.at === null) return !both || this.info.viewer ? { ...this.info, ...both } : { ...this.info, view: both.data, was: both.before };
     return this.comparing && this.old ? { ...this.info, before: this.old.data } : { ...this.info, ...this.old };
   }
-  /** Hands the frame the whole document. It works out what is different. An app only gets its data, because its page is already running. */
-  refresh(changed, by, color) {
+  /** Hands the frame the whole document. pen: an agent made this change, so it may be written out once more. It works out what is different. An app only gets its data, because its page is already running. */
+  refresh(changed, by, color, pen = false) {
     if (!this.frame || !this.info) return;
     const { data, before, view, was, pictures } = this.shown;
     // Two versions at once are only to look at: what is on show then is neither the draft nor main.
-    if (!this.scripted) this.post({ artifact: "show", view, ...(was !== undefined && { was }), editable: this.canEdit && before === undefined && was === undefined, theme: themeNow(), changed, color, by, ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
+    if (!this.scripted) this.post({ artifact: "show", view, ...(was !== undefined && { was }), editable: this.canEdit && before === undefined && was === undefined, theme: themeNow(), changed, color, by, ...(pen && { pen }), ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
   }
   /** What the frame draws around the document itself: the room that the bar at its foot needs, who changed what lately, and where to ask about what is selected. */
