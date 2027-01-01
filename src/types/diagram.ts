@@ -111,6 +111,12 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
     }),
   },
 
+  /** An arrow by what it joins. A shape has words of its own. */
+  named(doc, id) {
+    const { kind, props } = doc.nodes.get(id)!, name = (end?: string) => doc.nodes.get(end ?? "")?.props["#text"] || "a shape";
+    return kind === "arrow" ? `the arrow from ${name(props.from)} to ${name(props.to)}` : undefined;
+  },
+
   view(doc) {
     const shapes = shapesOf(doc);
     const boxes = new Map(shapes.map((s) => [s.id, boxOf(s)]));

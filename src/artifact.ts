@@ -28,6 +28,7 @@ import type { Command as TypeCommand, Data, DocType } from "./contract";
 import { readInput } from "./core/input";
 import { builtIn, upgraded } from "./registry";
 import type { Types } from "./registry";
+import { said } from "./said";
 
 /**
  * What one agent has read, kept here so that no harness has to track or send versions.
@@ -407,7 +408,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       // Also when nothing in main changes, such as when every answer was "main": the draft's own changes are part of the history from here on.
       if (merged.ops.length || this.store.recent(draft, 1).length) {
         const before = main.doc;
-        const command = this.store.commit(main, { id: commandId, ...signature(who), tool: "artifact_merge", request: { draft, answers }, read: {}, ops: merged.ops, summary: `Merged the draft "${draft}".`, ...detail("artifact_merge", merged.ops, { draft }) }, line);
+        const command = this.store.commit(main, { id: commandId, ...signature(who), tool: "artifact_merge", request: { draft, answers }, read: {}, ops: merged.ops, summary: `Merged the draft "${draft}".`, ...detail("artifact_merge", merged.ops, { draft, said: said(type, before, merged.doc, merged.ops) }) }, line);
         this.announce(main, before, command);
       }
       this.store.close(line);
@@ -943,7 +944,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       const known = edit.ops.filter((op) => edit.mustRead(op.id) && (!settled || this.knows(line, view, op.id)));
       const summary = [describe(type, edit.doc, edit.ops), ...aside, ...remarks].join("\n");
       const before = line.doc;
-      const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary, ...detail(tool, edit.ops, more ?? (tool === "artifact_restore" ? request as { version: number } : {})) });
+      const command = this.store.commit(line, { id: commandId, ...signature(who), tool, request, read, ops: edit.ops, summary,
+        ...detail(tool, edit.ops, { ...(more ?? (tool === "artifact_restore" ? request as { version: number } : {})), said: said(type, before, edit.doc, edit.ops) }) });
       for (const op of known) view.seen[op.id] = command.seq;
       this.announce(line, before, command);
       return summary;
@@ -1320,9 +1322,9 @@ function count(ops: Op[]): Counts {
 const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
 
 /** What the history says about a command, worked out once and stored with it, because its operations can be large. */
-const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
+const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number; said?: string } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
 /** One command, as the viewer lists it. */
-const entry = ({ seq, who, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), ...(byChat(who) && { chat: true }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number }) });
+const entry = ({ seq, who, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), ...(byChat(who) && { chat: true }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number; /** In words, see said.ts. Changes from before there was this have none. */ said?: string }) });
 
 const deed = (c: Brief): string => { const { what, draft, version, undone } = entry(c); return c.tool === "artifact_create" ? "created it" : c.tool === "artifact_merge" ? `merged the draft "${draft}"` : c.tool === "artifact_restore" ? `went back to version ${version}` : undone !== undefined ? `took back change ${undone}: ${what}` : c.tool === UPGRADE ? `brought it up to version ${version} of its type` : what; };
 
