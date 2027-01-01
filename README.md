@@ -230,7 +230,9 @@ The types are in `artifacts/viewer`. What to know:
 
 ### Show what a draft changes
 
-If your viewer can draw two versions at once, say so, and people get a button for it, **Changes** in a draft and **What changed** in an earlier version:
+For a type that only has a view, `compares: true` is all it takes. Then a draft has the button **Changes**: the words that merging it would bring are marked, in the color of whoever wrote them, those that go are struck out, and so is a part that would be deleted. An earlier version shows in the same way what was changed in it. It goes by `data-id`, so give one to every part that can change by itself. The built-in types have it, except for `app`, whose documents draw themselves.
+
+If your own viewer can draw two versions at once, say so there, and people get a button for it, **Changes** in a draft and **What changed** in an earlier version:
 
 ```ts
 viewer: { script, compares: true, data: (doc) => ({ notes: notesOf(doc) }) },

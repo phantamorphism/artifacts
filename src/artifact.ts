@@ -28,7 +28,7 @@ import type { Command as TypeCommand, Data, DocType } from "./contract";
 import { readInput } from "./core/input";
 import { builtIn, upgraded } from "./registry";
 import type { Types } from "./registry";
-import { said } from "./said";
+import { said, saidGone } from "./said";
 
 /**
  * What one agent has read, kept here so that no harness has to track or send versions.
@@ -1156,9 +1156,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const line = this.line(draft);
     return at >= (line.forked || 1) && at <= this.store.seq ? this.at(draft, at) : null;
   }
-  private version(draft: string, at: number): (Shown & { title: string }) | null {
+  private version(draft: string, at: number): (Shown & { title: string; was?: ReturnType<typeof difference> }) | null {
     const doc = this.versionDoc(draft, at);
-    return doc && { ...this.look(this.type, doc), title: this.type.title(doc) };
+    if (!doc) return null;
+    const { type } = this, shown = this.look(type, doc);
+    // What it was before, for a view that can mark what the change did. The first version has none.
+    const before = type.compares ? this.versionDoc(draft, at - 1) : null;
+    return { ...shown, title: type.title(doc), ...(before && { was: difference(shown.view, this.withPictures(type.view(before))) }) };
   }
 
   private announce(line: Line, before: Doc, command: Command): void {
@@ -1192,15 +1196,17 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   private comparison(draft: string, first: boolean): object | null {
     let main, line, type;
     try { ({ type } = this); [main, line] = [this.line(MAIN), this.line(draft)]; } catch (e) { return this.incomparable(draft, e); }
-    if (draft === MAIN || line.merged || !type.viewer?.compares) return null;
+    if (draft === MAIN || line.merged || !(type.viewer ?? type).compares) return null;
+    // What is compared is what the type's own viewer gets, or the view where there is none.
+    const part = (doc: Doc) => (type.viewer ? forViewer(type, doc) : this.withPictures(type.view(doc)));
     try {
       const merged = merge(type, this.at(draft, line.forked), main.doc, line.doc);
-      const now: Compared = { before: forViewer(type, main.doc), data: forViewer(type, merged.doc) };
+      const now: Compared = { before: part(main.doc), data: part(merged.doc) };
       const known = first ? undefined : this.compared.get(draft);
-      const own = known ? "" : this.shown.get(draft)?.data ?? forViewer(type, line.doc);
+      const own = known ? "" : this.shown.get(draft)?.[type.viewer ? "data" : "view"] ?? part(line.doc);
       const had = known ?? { before: own, data: own };
       this.compared.set(draft, now);
-      return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), conflicts: merged.conflicts.length,
+      return { t: "compared", first: !known, before: difference(had.before, now.before), data: difference(had.data, now.data), changes: count(merged.ops), ...(!type.viewer && { ids: changedIn(merged.ops), gone: saidGone(type, main.doc, merged.doc, merged.ops.map((op) => op.id)) }), conflicts: merged.conflicts.length,
         problem: merged.conflicts.length ? null : this.problem(type, merged.doc, merged.ops) };
     } catch (e) { return this.incomparable(draft, e); }
   }
@@ -1330,8 +1336,10 @@ function count(ops: Op[]): Counts {
 }
 const phrase = (c: Counts) => [c.set && `${c.set} edited`, c.insert && `${c.insert} added`, c.move && `${c.move} moved`, c.delete && `${c.delete} deleted`].filter(Boolean).join(", ");
 
+/** What is there after these that they did something to. */
+const changedIn = (ops: Op[]) => [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500);
 /** What the history says about a command, worked out once and stored with it, because its operations can be large. */
-const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number; said?: string } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: [...new Set(ops.filter((o) => o.op !== "delete").map((o) => o.id))].slice(0, 500), ...more }) });
+const detail = (tool: string, ops: Op[], more: { draft?: string; version?: number; undone?: number; said?: string } = {}) => ({ detail: JSON.stringify({ what: phrase(count(ops)), ids: changedIn(ops), ...more }) });
 /** One command, as the viewer lists it. */
 const entry = ({ seq, who, name, for: person, kind, ts, tool, detail }: Brief) => ({ seq, who: name, ...(person && { for: person }), ...(byChat(who) && { chat: true }), kind, ts, tool, ...(JSON.parse(detail) as { what: string; ids: string[]; draft?: string; version?: number; undone?: number; /** In words, see said.ts. Changes from before there was this have none. */ said?: string }) });
 

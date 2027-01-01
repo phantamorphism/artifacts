@@ -529,8 +529,8 @@ class OpenDocument {
   get scripted() { return this.info.data !== null && !this.info.viewer; }
   /** Something that draws by itself, an app or a type's own viewer. It can fill its frame to the edge, so nothing may lie over that. */
   get fills() { return !!this.info && (this.scripted || !!this.info.viewer); }
-  /** Whether there are two versions to show at once: a draft and main, or an earlier version and now. Only where the type's viewer can. */
-  get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old); }
+  /** Whether there are two versions to show at once: a draft and main, or for a type's own viewer an earlier version and now. Only where the type can. */
+  get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old && !!this.info.viewer); }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
@@ -567,7 +567,7 @@ class OpenDocument {
       this.drawBar();
     } else if (m.t === "compared") {
       if (!this.info || !this.comparing || this.at !== null) return;
-      const had = m.first ? { before: this.info.data, data: this.info.data } : this.both;
+      const own = this.info.viewer ? this.info.data : this.info.view, had = m.first ? { before: own, data: own } : this.both;
       if (m.why) this.both = null;
       else {
         const before = had ? patched(had.before, m.before) : undefined, data = had ? patched(had.data, m.data) : undefined;
@@ -579,7 +579,8 @@ class OpenDocument {
       this.drawBar();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
-      this.old = m;
+      const was = m.was === undefined ? undefined : patched(m.view, m.was);
+      this.old = { ...m, was };
       this.load();
       this.drawBar();
     } else if (m.t === "history") {
@@ -635,17 +636,18 @@ class OpenDocument {
     this.holder.replaceChildren(frame);
     this.scrolled({});
   }
-  /** What is on show: now, or an earlier version. With before, two at once: that and what came of it. */
+  /** What is on show: now, or an earlier version. With before, for a type's own viewer, or was, for a view, two at once: that and what came of it. */
   get shown() {
-    if (this.at === null) return { ...this.info, ...this.both };
+    const { both } = this;
+    if (this.at === null) return !both || this.info.viewer ? { ...this.info, ...both } : { ...this.info, view: both.data, was: both.before };
     return this.comparing && this.old ? { ...this.info, before: this.old.data } : { ...this.info, ...this.old };
   }
   /** Hands the frame the whole document. It works out what is different. An app only gets its data, because its page is already running. */
   refresh(changed, by, color) {
     if (!this.frame || !this.info) return;
-    const { data, before, view, pictures } = this.shown;
+    const { data, before, view, was, pictures } = this.shown;
     // Two versions at once are only to look at: what is on show then is neither the draft nor main.
-    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit && before === undefined, theme: themeNow(), changed, color, by, ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
+    if (!this.scripted) this.post({ artifact: "show", view, ...(was !== undefined && { was }), editable: this.canEdit && before === undefined && was === undefined, theme: themeNow(), changed, color, by, ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
   }
   /** What the frame draws around the document itself: the room that the bar at its foot needs, who changed what lately, and where to ask about what is selected. */
@@ -653,8 +655,20 @@ class OpenDocument {
     const { info, at } = this, room = this.fills ? 0 : roomBelow();
     if (this.scripted) return { room };
     const titled = !bare;
-    const entry = at !== null && !this.comparing ? info.history.find((e) => e.seq === at) : null;
-    return { room, titled, asks: canAsk() && at === null, keys: CMD, marks: at === null && !this.comparing ? this.marks() : [], ...(entry && { lit: { ids: entry.ids, color: inFrame(hueOf(entry)) } }) };
+    return { room, titled, asks: canAsk() && at === null && !(this.comparing && !info.viewer), keys: CMD, marks: at === null && !this.comparing ? this.marks() : [], lit: this.lit() };
+  }
+  /** What stays marked: what an earlier version's own change was, or what a draft would change, each part in the color of whoever changed it last. */
+  lit() {
+    const { history } = this.info, { at } = this;
+    if (this.comparing && this.info.viewer) return undefined; // it draws that itself
+    if (at !== null) {
+      const e = history.find((e) => e.seq === at); // making it isn't a change to anything
+      return e && e.tool !== "artifact_create" ? { key: at, ids: e.ids, color: inFrame(hueOf(e)) } : undefined;
+    }
+    if (!this.comparing || !this.both) return undefined;
+    const ids = new Set(this.effect.ids), colors = {};
+    for (const e of history) for (const id of e.ids ?? []) if (ids.has(id)) colors[id] = inFrame(hueOf(e));
+    return { key: "draft", ids: [...ids], color: inFrame("var(--ui-focus)"), colors };
   }
   /** Who changed each part last, if that was in the last three days. */
   marks() {
@@ -832,9 +846,10 @@ class OpenDocument {
 
   /** What the comparison with main can't show by itself. */
   sayEffect() {
-    const { why, conflicts, problem, changes } = this.effect;
+    const { why, conflicts, problem, changes, gone } = this.effect;
     if (why) return [`This draft can't be compared with Main at the moment: ${why}`];
     return [Object.values(changes).some(Boolean) || conflicts ? "What merging this draft would change in Main as it is now." : "Merging this draft would change nothing in Main.",
+      gone && `It deletes ${gone}.`, // said as well, because not every view has a place to show that
       conflicts && `${conflicts === 1 ? "One thing was" : `${conflicts} things were`} changed on both sides and ${conflicts === 1 ? "is" : "are"} shown as in Main, until somebody decides in Merge.`,
       problem && `It can't be merged as it is: ${problem}`].filter(Boolean);
   }

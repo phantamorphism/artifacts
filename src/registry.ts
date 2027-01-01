@@ -15,7 +15,7 @@ export interface TypeInfo {
   /** Whether a new one can be made from markup, and an existing one changed as markup. */
   markup: { create: boolean; edit: boolean };
   presents: boolean;
-  /** Whether its viewer can show what a draft changes. */
+  /** Whether it can be shown what a draft changes. */
   compares: boolean;
   /** Whether people can add a picture. */
   pictures: boolean;
@@ -51,7 +51,7 @@ export class Types {
 
   readonly info = (): TypeInfo[] => this.list.map((type) => ({
     name: type.name, label: type.label, about: type.about, ...(type.icon && { icon: type.icon }), version: versionOf(type), root: type.schema.root,
-    markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: type.viewer?.compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
+    markup: { create: !!type.start, edit: !type.read }, presents: type.presents === true, compares: (type.viewer ?? type).compares === true, pictures: Object.hasOwn(type.schema.elements, "img"),
     commands: Object.entries(type.commands ?? {}).map(([name, { description, input, inView }]) => ({ name, tool: toolName(type, name), description, input, inView: inView === true })),
     queries: Object.entries(type.queries ?? {}).map(([name, { description, input }]) => ({ name, tool: toolName(type, name), description, input })),
   }));
