@@ -16,7 +16,8 @@ import { talk } from "./chat";
 import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
-import { openPass, PassError } from "./pass";
+import { CLOSE } from "./live";
+import { EVERYWHERE, openPass, PassError } from "./pass";
 import { builtIn, Types } from "./registry";
 import { signInRoutes } from "./sign-in";
 import type { SignInPage } from "./sign-in";
@@ -107,15 +108,17 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
 const cutOffs = new Map<string, { before: (number | null)[]; until: number }>();
 const REMEMBER_MS = 10_000;
 
-async function callerFrom(env: ArtifactsEnv, token: string | null | undefined, session = ""): Promise<Caller> {
+/** anew: asks again, whatever is remembered. */
+async function callerFrom(env: ArtifactsEnv, token: string | null | undefined, session = "", anew = false): Promise<Caller> {
   const pass = await openPass(env.ARTIFACTS_SECRET, token);
   const caller = callerOf(pass, session);
   if (caller.system) return caller;
   const names = cutOffNames(caller);
   const key = JSON.stringify([caller.space, names]);
   let known = cutOffs.get(key);
-  if (!known || known.until < Date.now()) {
-    known = { before: await env.ARTIFACT_INDEX.getByName(caller.space).cutOffs(names), until: Date.now() + REMEMBER_MS };
+  if (!known || known.until < Date.now() || anew) {
+    const index = (name: string) => env.ARTIFACT_INDEX.getByName(name);
+    known = { before: (await Promise.all([index(EVERYWHERE).cutOffs(names, caller.space), index(caller.space).cutOffs(names)])).flat(), until: Date.now() + REMEMBER_MS };
     if (cutOffs.size > 5000) cutOffs.clear();
     cutOffs.set(key, known);
   }
@@ -133,11 +136,17 @@ const withCaller = (url: URL | string, request: Request, caller: Caller) => {
 /** A browser can't put a header on a WebSocket, and an address ends up in logs. So the pass comes as a second "protocol". */
 async function live(request: Request, env: ArtifactsEnv, url: URL): Promise<Response> {
   const [protocol, token] = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
-  const caller = await callerFrom(env, protocol === "artifacts" ? token : bearer(request), sessionOf(request));
+  const pass = protocol === "artifacts" ? token : bearer(request), caller = await callerFrom(env, pass, sessionOf(request));
   const doc = url.searchParams.get("doc");
   const to = doc === null ? null : address(doc);
   if (doc !== null && !to) return new Response("Not found", { status: 404 });
   const response = await (to ? documentOf(env, caller, to.name).fetch(withCaller(`${url.origin}/?draft=${to.draft}`, request, caller)) : env.ARTIFACT_INDEX.getByName(caller.space).fetch(withCaller(url.origin, request, caller)));
+  // Whoever is cut off while this connects may be too late for the hanging up. Then it is known by now.
+  try { await callerFrom(env, pass, sessionOf(request), true); } catch (e) {
+    response.webSocket?.accept();
+    response.webSocket?.close(CLOSE.noAccess, "Your access has ended.");
+    throw e;
+  }
   if (protocol !== "artifacts") return response;
   const named = new Response(null, { status: 101, webSocket: response.webSocket });
   named.headers.set("sec-websocket-protocol", "artifacts");
@@ -182,7 +191,20 @@ const creation = z.object({ name: z.string().regex(NAME, "lower case letters, di
 const fault = (error: z.ZodError) => problem(400, "bad_input", error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
 const MOVE_AT_ONCE = 100;
 
+/** Ends what somebody has: everywhere with a pass for EVERYWHERE, which is how the client does it. A system that is only good for one space has no say in the others. */
+async function cutOff(request: Request, env: ArtifactsEnv): Promise<Response> {
+  const pass = await openPass(env.ARTIFACTS_SECRET, bearer(request));
+  const { space, system } = pass.kind === "system" && pass.space === EVERYWHERE ? { space: EVERYWHERE, system: true } : await callerFrom(env, bearer(request));
+  const { sub } = await body(request) as { sub?: unknown };
+  if (!system) return problem(403, "not_allowed", 'Only a pass of the kind "system" may do that.');
+  if (typeof sub !== "string" || !/^(user|agent):\S+$/.test(sub)) return problem(400, "bad_input", 'sub is "user:<id>" or "agent:<id>".');
+  await env.ARTIFACT_INDEX.getByName(space).cutOff(space, sub);
+  cutOffs.clear();
+  return Response.json({ ok: true });
+}
+
 async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[], types: Types, toolbox: Toolbox): Promise<Response> {
+  if (root === "cut-off" && !name && request.method === "POST") return cutOff(request, env);
   const caller = await callerFrom(env, bearer(request), sessionOf(request));
   const { method } = request;
   const commandId = request.headers.get("idempotency-key")?.slice(0, 200) || undefined;
@@ -194,14 +216,6 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
   if (root === "tools" && method === "POST" && name) {
     const result = await toolbox.run({ env, caller, base }, name, await body(request), commandId);
     return result ? answer(result) : problem(404, "no_such_tool", `There is no tool called ${name}.`);
-  }
-  if (root === "cut-off" && method === "POST") {
-    const { sub } = await body(request) as { sub?: unknown };
-    if (!caller.system) return problem(403, "not_allowed", 'Only a pass of the kind "system" may do that.');
-    if (typeof sub !== "string" || !/^(user|agent):\S+$/.test(sub)) return problem(400, "bad_input", 'sub is "user:<id>" or "agent:<id>".');
-    await env.ARTIFACT_INDEX.getByName(caller.space).cutOff(caller.space, sub);
-    cutOffs.clear();
-    return Response.json({ ok: true });
   }
   if (root === "folders") {
     const index = env.ARTIFACT_INDEX.getByName(caller.space);

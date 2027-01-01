@@ -1,5 +1,6 @@
-// Who has signed in here, and which logins are one person. One list for each space, because what an ID means is up to the
-// space, kept by an ArtifactIndex whose name no space can have. A person's ID is that of their first login. Another login of theirs is a line that leads to it.
+// Who has signed in here, and which logins are one person. One list for each space, because linking hands over what is in that
+// space, kept by an ArtifactIndex whose name no space can have. A person's ID is that of their first login. Another login of
+// theirs is a line that leads to it.
 import { ROLES } from "./access";
 import type { Access, AccessChange, Role } from "./access";
 

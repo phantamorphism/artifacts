@@ -11,6 +11,7 @@ import { turn } from "./model.mjs";
 const base = "http://localhost:8799";
 let spaces = 0;
 const place = () => { const space = `chats-${spaces++}`; return { space, artifacts: new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space, fetch: (r) => SELF.fetch(r) }) }; };
+/** mia, unless it says otherwise. Whoever is cut off in a test is somebody else, because that ends their older passes in every space. */
 const passOf = (claims: object, seconds = 600, now = Date.now() - 2000) => signPass(env.ARTIFACTS_SECRET, { sub: "mia", name: "Mia", kind: "person", ...claims } as any, seconds, now);
 const me = async (claims: object, seconds?: number) => (await SELF.fetch(`${base}/chat/me`, { headers: { authorization: `Bearer ${await passOf(claims, seconds)}` } })).status;
 const chats = () => (env as any).CHATS as DurableObjectNamespace;
@@ -109,9 +110,9 @@ describe("what an agent may do in it", () => {
   });
   it("whoever is cut off loses it in the middle of its work, and can't have it answer again", async () => {
     const { space, artifacts } = place();
-    await artifacts.create({ name: "plan", type: "html", title: "Plan", access: { members: { "user:mia": "edit" } } });
-    const page = await connect(await passOf({ space }));
-    const sent = await scripted(`${space}||mia`, [async () => { await artifacts.cutOff({ user: "mia" }); return turn([{ tool: "artifact_read", input: { artifact: "plan" } }]); }, turn([{ text: "Oh." }])]);
+    await artifacts.create({ name: "plan", type: "html", title: "Plan", access: { members: { "user:eve": "edit" } } });
+    const page = await connect(await passOf({ space, sub: "eve" }));
+    const sent = await scripted(`${space}||eve`, [async () => { await artifacts.cutOff({ user: "eve" }); return turn([{ tool: "artifact_read", input: { artifact: "plan" } }]); }, turn([{ text: "Oh." }])]);
     page.ask("Read it");
     await page.answer();
     expect(sent[1].messages.at(-1).content[0]).toMatchObject({ is_error: true, content: expect.stringContaining("Your access has ended.") });
@@ -132,8 +133,8 @@ describe("what an agent may do in it", () => {
     expect((await artifacts.changes("other")).length).toBe(1);
   });
   it("and does nothing by itself for somebody who was cut off", async () => {
-    const { space, artifacts } = place(), page = await connect(await passOf({ space }));
-    const sent = await scripted(`${space}||mia`, [turn([{ tool: "chat_start", input: { name: "Helper", text: "Look" } }]), async () => { await artifacts.cutOff({ user: "mia" }); return turn([{ text: "Started." }]); }]);
+    const { space, artifacts } = place(), page = await connect(await passOf({ space, sub: "ivy" }));
+    const sent = await scripted(`${space}||ivy`, [turn([{ tool: "chat_start", input: { name: "Helper", text: "Look" } }]), async () => { await artifacts.cutOff({ user: "ivy" }); return turn([{ text: "Started." }]); }]);
     page.ask("Have it looked at");
     await page.answer();
     await vi.waitFor(() => expect(page.messages.find((m) => m.alone)?.error).toContain("Your access has ended."), 8000);

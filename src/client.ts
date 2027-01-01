@@ -8,7 +8,7 @@
 //   await claude.call("artifact_read", { artifact: "launch-plan" });      // as her agent
 import { ChainCheck } from "./core/chain";
 import type { Link } from "./core/chain";
-import { signPass } from "./pass";
+import { EVERYWHERE, signPass } from "./pass";
 import type { Pass, Role } from "./pass";
 
 export type { Role } from "./pass";
@@ -35,7 +35,7 @@ export interface Options {
   url: string;
   /** The same ARTIFACTS_SECRET that the artifacts server has. Never send it to a browser. */
   secret: string;
-  /** Documents in different spaces never meet: two spaces can hold the same name, and no pass reaches both. "main" if left out. */
+  /** Documents in different spaces never meet: two spaces can hold the same name, and no pass reaches both. A user has the same ID in all of them. "main" if left out. */
   space?: string;
   /** Leave out, unless the artifacts are in this very Worker or behind a service binding: (request) => env.ARTIFACTS_SERVICE.fetch(request). */
   fetch?: (request: Request) => Promise<Response>;
@@ -254,10 +254,10 @@ export class Artifacts extends Session {
   }
 
   /**
-   * Ends every pass this user has had until now, and their agents' passes. What they have open closes.
-   * Passes made afterwards work, so stop making them first.
+   * Ends every pass this user has had until now, and their agents' passes, in every space, whichever this one is for. What
+   * they have open closes. Passes made afterwards work, so stop making them first.
    */
-  cutOff = async (who: { user: string } | { agent: string }): Promise<void> => { await this.request("POST", "cut-off", { sub: "user" in who ? `user:${who.user}` : `agent:${who.agent}` }); };
+  cutOff = async (who: { user: string } | { agent: string }): Promise<void> => { await this.space(EVERYWHERE).request("POST", "cut-off", { sub: "user" in who ? `user:${who.user}` : `agent:${who.agent}` }); };
 
   /** Who has signed in. Only on a server with a sign-in of its own, as the other two. */
   logins = async (): Promise<KnownLogin[]> => (await this.request("GET", "logins")).logins;
