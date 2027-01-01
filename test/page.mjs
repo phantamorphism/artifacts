@@ -8,6 +8,7 @@ export function complete(window, width = 1280) {
   window.matchMedia = (query) => Object.defineProperty(new window.EventTarget(), "matches", { get() { const max = /max-width: ([\d.]+)px/.exec(query); return !!max && window.innerWidth <= +max[1]; } });
   window.innerWidth = width;
   CSSStyleSheet.prototype.replaceSync ??= () => {};
+  if (!("contentEditable" in HTMLElement.prototype)) Object.defineProperty(HTMLElement.prototype, "contentEditable", { configurable: true, get() { return this.getAttribute("contenteditable") ?? "inherit"; }, set(value) { this.setAttribute("contenteditable", value); } });
   if (!("adoptedStyleSheets" in ShadowRoot.prototype)) Object.defineProperty(ShadowRoot.prototype, "adoptedStyleSheets", { get: () => [], set() {} });
 
   const shown = new WeakSet(), { matches } = Element.prototype, { querySelectorAll } = Document.prototype;
@@ -36,4 +37,45 @@ export async function pickIn(document, words, name) {
   field.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   for (let i = 0; i < 100 && !rows(); i++) await new Promise((r) => setTimeout(r, 20));
   rows().click();
+}
+/**
+ * A keyboard for what is only editable, which jsdom has none for. It moves the keyboard and the cursor, and does what a browser does
+ * with a key that nobody took: a letter goes in at the cursor, and Enter puts in a block of the browser's own.
+ */
+export function keyboard(window) {
+  const { document, HTMLElement } = window;
+  const { focus } = HTMLElement.prototype, editing = () => document.activeElement?.closest("[contenteditable]") ?? null;
+  const fire = (el, type, more = {}, Kind = window.Event) => { const e = new Kind(type, { bubbles: true, cancelable: true, ...more }); el.dispatchEvent(e); return !e.defaultPrevented; };
+  const before = (el, inputType, data = null) => fire(el, "beforeinput", { inputType, data }, window.InputEvent);
+  HTMLElement.prototype.focus = function () { if (this.hasAttribute("contenteditable")) this.tabIndex = -1; focus.call(this); };
+  window.Element.prototype.scrollIntoView = () => {};
+  const keys = {
+    get at() { return editing(); },
+    /** A click into a text, behind so many letters of it. Left out: at its end. */
+    click(el, offset = el.textContent.length) {
+      el.focus();
+      const walk = document.createTreeWalker(el, 4);
+      let node = walk.nextNode();
+      while (node && offset > node.data.length) { offset -= node.data.length; node = walk.nextNode(); }
+      window.getSelection().collapse(node ?? el, node ? offset : 0);
+    },
+    press(key) {
+      const on = editing();
+      if (!on) throw new Error(`nobody has the keyboard for "${key}"`);
+      if (!fire(on, "keydown", { key }, window.KeyboardEvent) || editing() !== on) return;
+      const spot = window.getSelection().getRangeAt(0);
+      if (key === "Enter") { if (before(on, "insertParagraph")) { const block = document.createElement("div"); spot.insertNode(block); window.getSelection().collapse(block, 0); fire(on, "input"); } } else if (key === "Backspace") {
+        const { startContainer: node, startOffset: n } = spot;
+        if (node.nodeType === 3 && n && before(on, "deleteContentBackward")) { node.deleteData(n - 1, 1); window.getSelection().collapse(node, n - 1); fire(on, "input"); }
+      } else if (key.length === 1 && before(on, "insertText", key)) {
+        if (spot.startContainer.nodeType !== 3) { const text = document.createTextNode(""); spot.insertNode(text); window.getSelection().collapse(text, 0); }
+        const { anchorNode: node, anchorOffset: n } = window.getSelection();
+        node.insertData(n, key);
+        window.getSelection().collapse(node, n + 1);
+        fire(on, "input");
+      }
+    },
+    type(text) { for (const key of text) keys.press(key === "\n" ? "Enter" : key); },
+  };
+  return keys;
 }

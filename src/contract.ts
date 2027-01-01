@@ -252,6 +252,11 @@ export interface DocType {
    * base: what was there when they began, or null if that isn't known.
    */
   edit?(edit: Edit, id: string, value: string, context: CommandContext & { base: string | null }): string[] | void;
+  /**
+   * What Enter begins, by the kind of element that a person types in: { h1: "p", p: "p", li: "li" }. What was behind the cursor goes along into
+   * the new one, and Backspace in an empty one takes it out again. In anything else Enter ends typing. Not for a type with an edit of its own.
+   */
+  enter?: Record<string, string>;
 }
 
 /** Gives run the type of what its input lets through. */
@@ -304,6 +309,11 @@ function contractProblem(type: DocType): string | null {
     if (children && text) return `<${kind}> has both children and text`;
     if (Object.hasOwn(inline, kind)) return `<${kind}> is both a block and inline`;
     for (const child of children ?? []) if (!Object.hasOwn(elements, child)) return `<${kind}> may hold <${child}>, which the schema doesn't have`;
+  }
+
+  if (type.enter !== undefined) {
+    if (type.edit || type.data) return `it has both enter and ${type.edit ? "edit" : "data"}, so Enter would go past it`;
+    for (const kind of Object.entries(type.enter ?? {}).flat()) if (!Object.hasOwn(elements, kind) || elements[kind]!.text !== "inline") return `its enter names <${kind}>, which holds no running text`;
   }
 
   const version = versionOf(type);

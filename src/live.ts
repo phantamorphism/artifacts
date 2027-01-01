@@ -6,11 +6,13 @@ import type { Answers } from "./core/merge";
 
 /** What the viewer may send. Everything arrives from a browser, so nothing in it is trusted. */
 export interface ClientMessage {
-  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "undo" | "delete" | "picture" | "compare" | "title" | "begin";
+  t: "edit" | "command" | "problem" | "fork" | "merge" | "sync" | "version" | "history" | "restore" | "undo" | "delete" | "picture" | "compare" | "title" | "begin" | "split" | "drop";
   image?: string;
   /** Made up by the client, so that a message sent twice counts once. */
   command: string;
   id?: string; value?: string; base?: string;
+  /** What was behind the cursor when somebody pressed Enter, and the ID of the part that it goes into. */
+  rest?: string; next?: string;
   /** One of the type's commands. */
   name?: string; input?: unknown;
   text?: string;

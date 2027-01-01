@@ -104,6 +104,7 @@
     let latest = null;
     let timer = 0;
     let editable = false;
+    let enter = {}; // what Enter begins, by the kind of element one types in
     let picking = null; // { el, ways, got }: the button, what it still needs to know, and what it has been told
 
     const rich = (el) => !("plain" in el.dataset);
@@ -134,6 +135,8 @@
     const saved = ({ id, ok }) => {
       const it = saving.get(id);
       if (!it) return;
+      if (starting.has(id) && !ok) return rejoin(id);
+      starting.delete(id);
       saving.delete(id);
       const base = ok ? it.value : it.base; // refused: the next try has these words in it as well
       if (editing && editing === it.by) editing.base = base;
@@ -151,6 +154,73 @@
       editing = null;
       if (!sent && shown !== null) el.innerHTML = shown;
       if (latest !== null) show(latest);
+    };
+
+    /**
+     * Parts that Enter has begun and the server doesn't have yet, by ID: { el, from, base }. Nobody waits for it to type on. Until
+     * it has them they are in no view, so they are kept in the page, see morph.
+     */
+    const starting = new Map();
+    const LETTERS = "abcdefghjkmnpqrstuvwxyz234567892"; // as the server makes them
+    /** Puts the keyboard there, at its start or its end. */
+    const goTo = (el, end) => { el.focus(); getSelection().collapse(el, end ? el.childNodes.length : 0); el.scrollIntoView({ block: "nearest" }); };
+    /** Ends typing here without saving, because what was typed goes another way. Says what the server has, or will have when it has read its post. */
+    const leave = () => {
+      clearTimeout(timer);
+      const { el, base } = editing, going = saving.get(el.dataset.edit);
+      if (going) delete going.next;
+      editing = latest = null; // the next view has all of it
+      return going ? going.value : base;
+    };
+    /** Enter in a text: what is behind the cursor becomes the next part, and that is where one types on. */
+    const split = (el) => {
+      const kind = enter[el.localName], chosen = getSelection(), cursor = document.createRange();
+      cursor.selectNodeContents(el);
+      const front = cursor.cloneRange();
+      if (chosen.rangeCount && el.contains(chosen.getRangeAt(0).commonAncestorContainer)) { const { startContainer, startOffset, endContainer, endOffset } = chosen.getRangeAt(0); cursor.setStart(startContainer, startOffset); cursor.setEnd(endContainer, endOffset); } else cursor.collapse(false);
+      front.setEnd(cursor.startContainer, cursor.startOffset);
+      if (kind !== el.localName && cursor.collapsed && el.textContent.trim() && !front.toString().trim()) return; // it would take the words out of a heading
+      const base = leave(), id = [...crypto.getRandomValues(new Uint8Array(10))].map((b) => LETTERS[b % 32]).join(""), next = document.createElement(kind);
+      cursor.deleteContents();
+      cursor.setEnd(el, el.childNodes.length);
+      next.append(cursor.extractContents());
+      for (const half of [el, next]) { half.normalize(); for (const x of [...half.querySelectorAll("*")].reverse()) if (KEEP.has(x.tagName) && !x.hasChildNodes()) x.remove(); }
+      Object.assign(next.dataset, { id, edit: id });
+      next.contentEditable = "true";
+      el.after(next);
+      const value = valueOf(el), rest = valueOf(next), going = saving.get(el.dataset.edit), it = { base: rest, value: rest, by: null };
+      if (going) going.value = value;
+      saving.set(id, it);
+      starting.set(id, { el: next, from: el, base });
+      tell({ artifact: "split", id: el.dataset.edit, value, rest, next: id, base });
+      goTo(next);
+      it.by = editing;
+      redraw();
+    };
+    /** The server didn't take it. What is in it goes back to where it came from, and from there on its way again. */
+    const rejoin = (id) => {
+      const { el, from, base } = starting.get(id), it = saving.get(id), here = editing?.el === el;
+      if (here) leave();
+      starting.delete(id); saving.delete(id);
+      for (const other of starting.values()) if (other.from === el) other.from = from;
+      if (from.textContent && !it.base) from.append(" "); // the cursor was behind the last word
+      from.append(...el.childNodes);
+      el.remove();
+      if (!from.isConnected) return;
+      if (editing?.el === from) send(); else save(from.dataset.edit, valueOf(from), base, null);
+      if (here) goTo(from, true);
+    };
+    /** Backspace in an empty part that Enter can begin: it goes, and one types on at the end of the one before. */
+    const drop = (el) => {
+      const before = el.previousElementSibling;
+      if (el.textContent || !Object.values(enter).includes(el.localName) || !before?.matches("[data-edit]") || !rich(before)) return false;
+      const base = leave(), id = el.dataset.edit;
+      starting.delete(id);
+      tell({ artifact: "drop", id, base });
+      el.remove();
+      goTo(before, true);
+      redraw();
+      return true;
     };
 
     /** In a table that is filled in: the same column, one row further down. */
@@ -176,9 +246,13 @@
     document.addEventListener("input", () => { clearTimeout(timer); if (editing && rich(editing.el)) timer = setTimeout(send, 700); });
     document.addEventListener("keydown", (e) => {
       if (!editing) return;
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && Object.hasOwn(enter, editing.el.localName)) { e.preventDefault(); return split(editing.el); }
+      if (e.key === "Backspace" && !e.isComposing && drop(editing.el)) return e.preventDefault();
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); const next = below(editing.el); editing.el.blur(); if (next?.isConnected) typeIn(next); }
       if (e.key === "Escape") { const { el, base, shown } = editing; if (shown === null) { if (rich(el)) el.innerHTML = base; else el.textContent = base; } else el.innerHTML = shown; editing.base = valueOf(el); el.blur(); }
     });
+    // Keyboards on a screen don't always say which key it was, only what it does.
+    document.addEventListener("beforeinput", (e) => { if (editing && e.inputType === "insertParagraph" && Object.hasOwn(enter, editing.el.localName)) { e.preventDefault(); split(editing.el); } });
     document.addEventListener("paste", (e) => { if (!editing) return; e.preventDefault(); document.execCommand("insertText", false, e.clipboardData.getData("text/plain").replace(/\s+/g, " ")); });
 
     /** Changes the page into the new one, keeping every element that is the same thing as before. */
@@ -199,7 +273,13 @@
         else if (same.data !== c.data) same.data = c.data;
         return same;
       });
-      if (next.length !== old.length || next.some((c, i) => c !== old[i])) from.replaceChildren(...next);
+      for (const { el } of starting.values()) if (el.parentNode === from && !used.has(el)) next.splice(next.indexOf(el.previousElementSibling) + 1, 0, el);
+      const stay = new Set(next), on = document.activeElement, still = next.findIndex((c) => c.contains(on));
+      for (const c of old) if (!stay.has(c)) c.remove();
+      // What holds the keyboard is never moved, not even to its own place, because a browser takes the keyboard away from what it moves.
+      const put = (list, before) => { for (const c of list.reverse()) { if (c.parentNode !== from || c.nextSibling !== before) from.insertBefore(c, before); before = c; } };
+      put(next.slice(still + 1), null);
+      if (still >= 0) put(next.slice(0, still), next[still]);
     };
     const prepare = () => {
       document.documentElement.toggleAttribute("data-editable", editable);
@@ -665,6 +745,7 @@
       if (m.artifact !== "show") return;
       finish();
       editable = m.editable === true;
+      enter = m.enter ?? {};
       themed(m);
       if (m.pictures) pictures = m.pictures;
       if (own.wanted && !own.start && !begun && !reported) report("The viewer of this type didn't start, so this is its plain view.");

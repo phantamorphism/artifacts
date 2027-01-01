@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { files } from "../../scripts/web.mjs";
-import { buttonsOf, complete, nameOf } from "../page.mjs";
+import { buttonsOf, complete, keyboard, nameOf } from "../page.mjs";
 
 const file = (name) => readFileSync(new URL(`../../src/web/${name}`, import.meta.url), "utf8");
 const open = [];
@@ -448,6 +448,126 @@ describe("the bridge inside the frame", () => {
     });
   });
 
+  describe("Enter in a text", () => {
+    const ENTER = { h1: "p", p: "p", li: "li" };
+    const page = (...parts) => `<article data-id="r">${parts.map(([kind, id, text]) => `<${kind} data-id="${id}" data-edit="${id}">${text}</${kind}>`).join("\n")}</article>`;
+    const START = [["h1", "h", "Plan"], ["p", "a", "Bread <em>and tarts</em>."]];
+    const frameOf = (...parts) => {
+      const f = frame("", { enter: ENTER });
+      complete(f.window);
+      f.window.matchMedia = () => f.system;
+      const keys = keyboard(f.window), show = (more, ...to) => f.receive({ artifact: "show", editable: true, enter: ENTER, view: page(...to), ...more });
+      show({}, ...parts);
+      return { ...f, keys, show, texts: () => [...f.document.querySelectorAll("[data-edit]")].map((el) => `${el.localName}: ${el.innerHTML}`), last: (what) => JSON.parse(JSON.stringify(f.sent.filter((m) => m.artifact === what).at(-1) ?? null)), count: (what) => f.sent.filter((m) => m.artifact === what).length };
+    };
+
+    it("goes on in a new part at once, and nothing typed is lost before the server has it", () => {
+      const f = frameOf(...START);
+      f.keys.click(f.$("h1"));
+      f.keys.type(" B\nWe open");
+      const { next, ...split } = f.last("split");
+      assert.match(next, /^[a-z2-9]{10}$/);
+      assert.deepEqual(split, { artifact: "split", id: "h", value: "Plan B", rest: "", base: "Plan" });
+      assert.deepEqual(f.texts(), ["h1: Plan B", "p: We open", "p: Bread <em>and tarts</em>."]);
+      // Somebody else's change comes first. It knows nothing of the new one.
+      f.show({ changed: ["a"] }, ["h1", "h", "Plan"], ["p", "z", "Theirs"], ["p", "a", "Cake."]);
+      assert.deepEqual(f.texts(), ["h1: Plan", "p: We open", "p: Theirs", "p: Cake."]);
+      f.keys.type(" at");
+      // Then the one that has it, and only then the answer. What was typed since goes after it.
+      f.show({ changed: ["h", next] }, ["h1", "h", "Plan B"], ["p", next, ""], ["p", "z", "Theirs"], ["p", "a", "Cake."]);
+      f.keys.type(" eight");
+      assert.equal(f.count("edit"), 0);
+      f.receive({ artifact: "saved", id: next, ok: true });
+      f.keys.press("Escape"); // takes back what nobody has saved
+      assert.deepEqual([f.keys.at, f.texts()[1]], [null, "p: "]);
+      f.keys.click(f.$(`[data-id=${next}]`)); f.keys.type("We open at eight"); f.keys.at.blur();
+      assert.deepEqual(f.last("edit"), { artifact: "edit", id: next, value: "We open at eight", base: "" });
+    });
+
+    it("what was typed before the answer came is sent when it has come", () => {
+      const f = frameOf(...START);
+      f.keys.click(f.$("h1")); f.keys.type("\nOne\nTwo");
+      const [one, two] = f.sent.filter((m) => m.artifact === "split").map((m) => m.next);
+      assert.deepEqual(f.last("split"), { artifact: "split", id: one, value: "One", rest: "", next: two, base: "" });
+      f.keys.at.blur();
+      assert.equal(f.count("edit"), 0);
+      f.show({}, ["h1", "h", "Plan"], ["p", one, ""], ["p", "a", "x"]);
+      f.receive({ artifact: "saved", id: one, ok: true });
+      assert.deepEqual(f.texts(), ["h1: Plan", "p: ", "p: Two", "p: x"]); // the server will say "One" with its next view
+      f.show({}, ["h1", "h", "Plan"], ["p", one, "One"], ["p", two, ""], ["p", "a", "x"]);
+      f.receive({ artifact: "saved", id: two, ok: true });
+      assert.deepEqual(f.last("edit"), { artifact: "edit", id: two, value: "Two", base: "" });
+    });
+
+    it("cuts a text at the cursor, with its tags on both sides, and what was chosen goes", () => {
+      const f = frameOf(...START), p = f.$("p");
+      f.keys.click(p, 10);
+      f.keys.press("Enter");
+      const { value, rest } = f.last("split");
+      assert.deepEqual([value, rest], ["Bread <em>and </em>", "<em>tarts</em>."]);
+      assert.equal(f.keys.at, f.document.querySelectorAll("p")[1]);
+      f.keys.type("x");
+      assert.equal(f.texts()[2], "p: x<em>tarts</em>.");
+      const g = frameOf(...START), em = g.$("em").firstChild;
+      g.keys.click(g.$("p"));
+      g.window.getSelection().setBaseAndExtent(em, 0, em, 4);
+      g.keys.press("Enter");
+      assert.deepEqual([g.last("split").value, g.last("split").rest], ["Bread ", "<em>tarts</em>."]);
+    });
+
+    it("leaves a heading its words, ends typing where nothing follows, and leaves Shift+Enter and half-written letters alone", () => {
+      const f = frameOf(...START, ["td", "c", "7"], ["pre", "x", "code"]);
+      f.keys.click(f.$("h1"), 0); f.keys.press("Enter");
+      assert.deepEqual([f.count("split"), f.keys.at], [0, f.$("h1")]);
+      f.keys.click(f.$("pre")); f.keys.press("Enter");
+      assert.deepEqual([f.count("split"), f.keys.at], [0, null]);
+      f.keys.click(f.$("p"));
+      for (const more of [{ shiftKey: true }, { isComposing: true }]) f.$("p").dispatchEvent(new f.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...more }));
+      assert.equal(f.count("split"), 0);
+      // A keyboard on a screen that only says what should happen.
+      const e = new f.window.InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true });
+      f.$("p").dispatchEvent(e);
+      assert.deepEqual([e.defaultPrevented, f.count("split")], [true, 1]);
+    });
+
+    it("refused, it all goes back to where it came from, and on its way again from there", () => {
+      const f = frameOf(...START);
+      f.keys.click(f.$("h1")); f.keys.type("\nOne\nTwo");
+      const [one, two] = f.sent.filter((m) => m.artifact === "split").map((m) => m.next);
+      f.receive({ artifact: "saved", id: one, ok: false });
+      f.receive({ artifact: "saved", id: two, ok: false });
+      assert.deepEqual(f.texts(), ["h1: Plan One Two", "p: Bread <em>and tarts</em>."]);
+      assert.equal(f.keys.at, f.$("h1"));
+      f.receive({ artifact: "saved", id: "h", ok: true });
+      f.keys.at.blur();
+      f.receive({ artifact: "saved", id: "h", ok: true });
+      assert.equal(f.last("edit").value, "Plan One Two");
+    });
+
+    it("Backspace takes out an empty one and goes on behind the one before, and nothing else", () => {
+      const f = frameOf(...START);
+      f.keys.click(f.$("p")); f.keys.press("Enter"); f.keys.press("Backspace");
+      assert.deepEqual(f.last("drop"), { artifact: "drop", id: f.last("split").next, base: "" });
+      assert.equal(f.keys.at, f.$("p"));
+      f.keys.type("!");
+      assert.deepEqual(f.texts(), ["h1: Plan", "p: Bread <em>and tarts</em>.!"]);
+      f.keys.click(f.$("h1")); for (let i = 0; i < 9; i++) f.keys.press("Backspace");
+      assert.deepEqual([f.count("drop"), f.keys.at, f.texts()[0]], [1, f.$("h1"), "h1: "]);
+    });
+
+    it("whoever types keeps the keyboard, whatever comes, goes or moves around them", () => {
+      const f = frameOf(...START, ["p", "b", "Two"], ["p", "c", "Three"]), p = f.$("[data-id=b]");
+      f.keys.click(p);
+      for (const ids of ["habc", "hxabc", "hxbac", "bh", "hzyxbc", "cbah", "b"]) {
+        f.show({}, ...[...ids].map((id) => [id === "h" ? "h1" : "p", id, id === "b" ? "Two" : id]));
+        assert.equal([...f.document.querySelectorAll("[data-id]:not(article)")].map((el) => el.dataset.id).join(""), ids);
+        assert.equal(f.keys.at, p, ids);
+        f.keys.type(".");
+      }
+      assert.equal(p.textContent, "Two.......");
+    });
+  });
+
   describe("beginning something by hand", () => {
     const row = (n, real, cells = ["A", "B"]) => `<tr data-${real ? "id" : "next"}="${n}"><th>${n}</th>${cells.map((c) => `<td data-${real ? "id" : "next"}="${c}${n}" data-edit="${c}${n}" data-plain></td>`).join("")}</tr>`;
     const sheet = (...rows) => `<table data-grid><tbody>${rows.join("")}</tbody></table>`;
@@ -780,10 +900,21 @@ describe("the viewer", () => {
   it("listens only to the frame it opened, and only to messages of the right shape", async () => {
     const v = await view();
     await v.fromFrame({ artifact: "edit", id: "a", value: "evil" }, v.window);
-    for (const m of [null, "edit", { artifact: "edit", id: 5, value: "x" }, { artifact: "merge", commit: true }, { t: "merge", commit: true }, { artifact: "fork", draft: "x" }, { artifact: "compare", on: true }, { t: "compare", on: true }]) await v.fromFrame(m);
+    for (const m of [null, "edit", { artifact: "edit", id: 5, value: "x" }, { artifact: "split", id: "a", value: "x", rest: "y" }, { artifact: "split", id: "a", value: "x", rest: {}, next: "b" }, { artifact: "drop" }, { artifact: "merge", commit: true }, { t: "merge", commit: true }, { artifact: "fork", draft: "x" }, { artifact: "compare", on: true }, { t: "compare", on: true }]) await v.fromFrame(m);
     assert.deepEqual(real(v.sent), []);
     await v.fromFrame({ artifact: "edit", id: "a", value: "fine", base: "b", t: "merge", commit: true });
     assert.deepEqual(real(v.sent).map(({ command, ...m }) => m), [{ t: "edit", id: "a", value: "fine", base: "b" }]);
+  });
+
+  it("passes on Enter and Backspace as they are, and not from a document that runs scripts of its own", async () => {
+    const split = { id: "a", value: "one", rest: "two", next: "b", base: "one two" }, all = [{ artifact: "split", ...split, t: "merge" }, { artifact: "drop", id: "b", base: "", commit: true }];
+    const v = await view(), app = await view({ ...hello, type: "app", data: {} });
+    for (const m of all) { await v.fromFrame(m); await app.fromFrame(m); }
+    assert.deepEqual(real(v.sent).map(({ command, ...m }) => m), [{ t: "split", ...split }, { t: "drop", id: "b", base: "" }]);
+    assert.deepEqual(real(app.sent), []);
+    v.net.receive({ t: "done", command: real(v.sent)[0].command, ok: true, text: "" });
+    await tick();
+    same(v.posted.filter((m) => m.artifact === "saved"), [{ artifact: "saved", id: "b", ok: true }]);
   });
 
   it("closes a document that goes somewhere else", async () => {
@@ -896,6 +1027,8 @@ describe("the viewer", () => {
     same(v.posted.at(-1).lit.ids, ["a"]); // what that change was, in the document
     const before = v.sent.length;
     await v.fromFrame({ artifact: "edit", id: "a", value: "x" });
+    await v.fromFrame({ artifact: "split", id: "a", value: "x", rest: "", next: "b" });
+    await v.fromFrame({ artifact: "drop", id: "a" });
     assert.equal(v.sent.length, before);
     assert.doesNotMatch(v.text(), /false|null|undefined/);
     v.button("Restore").click();
@@ -910,6 +1043,12 @@ describe("the viewer", () => {
     const rows = v.history().map((row) => row.querySelector(".what").textContent).reverse();
     assert.match(rows[7], /^Went back to .*\d/);
     assert.deepEqual(rows.toSpliced(7, 1), ["Edited 1 part", "Edited “Rain” and 2 more, deleted “Rye”", "Typed in “Sun <b>”", "Cleared Rye, Price", "Used the app: edited “Borrow it”", "Merged the draft “short”: added “Storm”", "Took back an earlier change: edited “Rain”", "Went back to an earlier version"]);
+  });
+
+  it("history says of Enter and Backspace what somebody did, not what it came to", async () => {
+    const by = (seq, tool, said) => ({ ...entry(seq, "Mia"), tool, said, kind: "person" });
+    const v = await view({ ...hello, seq: 5, history: [by(1, "split", "added a p"), by(2, "split", "edited “Rain”, added a li"), by(3, "split", "edited “Rain”, added “Sun”"), by(4, "split", ""), by(5, "drop", "deleted a p")] });
+    assert.deepEqual(v.history().map((row) => row.querySelector(".what").textContent).reverse(), ["Began a new line", "Typed in “Rain”, began a new line", "Typed in “Rain”, added “Sun”", "Began a new line", "Took out an empty line"]);
   });
 
   it("undo asks the server, and says what stayed", async () => {

@@ -9,7 +9,7 @@ import type { Answers, Conflict, Merge } from "./core/merge";
 import { diff, Edit, emptyDoc } from "./core/ops";
 import { diffLines, jsonLines, sum } from "./core/patch";
 import { element, nodeProblem } from "./core/schema";
-import { isWithin, line as lineText, parse, parseText, render, subtree, validText } from "./core/text";
+import { cutText, isWithin, line as lineText, parse, parseText, render, subtree, validText } from "./core/text";
 import { build, translate } from "./core/translate";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
@@ -63,6 +63,9 @@ const DAY = 86_400_000;
 /** How long something deleted can be brought back. */
 export const KEEP_DAYS = 30;
 const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TITLE = 200;
+/** Where a cursor is in a text, for as long as it takes to put changes together. No font has this letter, and none is stored. */
+const CURSOR = "\uE000";
+const KEPT = "Someone changed the same words while you were typing. Yours were kept, theirs are in the history.";
 const HISTORY = 200;
 /** How much of the log goes into one answer when all of it is asked for. */
 const LOG_PART = 5_000_000;
@@ -770,9 +773,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     if (!this.live.allow(socket)) return bad("too many changes at once");
     const { command } = message;
     const agent = caller.actor.kind === "agent";
-    if (agent && ["edit", "picture", "title", "begin"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
+    if (agent && ["edit", "split", "drop", "picture", "title", "begin"].includes(message.t)) return bad("agents change documents with the artifact_ tools. Here you can only listen");
     if (message.t === "edit" && typeof message.id === "string" && typeof message.value === "string") {
       answer(this.typed(caller, draft, message.id, message.value, typeof message.base === "string" ? message.base : null, command));
+    } else if (message.t === "split" && [message.id, message.value, message.rest, message.next].every((each) => typeof each === "string")) {
+      answer(this.split(caller, draft, message as { id: string; value: string; rest: string; next: string; base?: unknown }, command));
+    } else if (message.t === "drop" && typeof message.id === "string") {
+      answer(this.drop(caller, draft, message.id, typeof message.base === "string" ? message.base : null, command));
     } else if (message.t === "title" && typeof message.text === "string") {
       answer(this.retitle(caller, draft, message.text, command));
     } else if (message.t === "begin") {
@@ -844,7 +851,46 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (base !== null) try { before = parseText(type.schema, node, base); } catch { /* then there is nothing to compare with */ }
       const mixed = validText(type.schema, node, blend(before, now, next));
       edit.set(node.id, "#text", mixed ?? next);
-      return { remarks: mixed === null ? ["Someone changed the same words while you were typing. Yours were kept, theirs are in the history."] : [] };
+      return { remarks: mixed === null ? [KEPT] : [] };
+    });
+  }
+
+  /**
+   * A person pressed Enter in a text: it ends at the cursor, and what was behind that begins the next part. The page has made that part
+   * already, so that nobody waits for it before they type on, and says by which ID. Words from others blend in first, as when typing.
+   */
+  private split(caller: Caller, draft: string, { id, value, rest, next, base }: { id: string; value: string; rest: string; next: string; base?: unknown }, commandId: string): ToolResult {
+    return this.change(caller, draft, "split", { id, value, rest, next, base }, commandId, (type, line, _view, edit) => {
+      const node = this.find(line, id), kind = type.enter && Object.hasOwn(type.enter, node.kind) ? type.enter[node.kind]! : null;
+      if (kind === null || node.parent === null) throw new EditError("wrong_tool", "Enter begins nothing new here");
+      if (!/^[a-z2-9]{10}$/.test(next) || this.store.issued.has(next)) throw new EditError("bad_input", "not an ID for something new");
+      const now = node.props["#text"] ?? "", text = (raw: string) => parseText(type.schema, node, raw);
+      let before = now;
+      if (typeof base === "string") try { before = text(base); } catch { /* then there is nothing to compare with */ }
+      const mix = (mine: string) => validText(type.schema, node, blend(before, now, text(mine)));
+      const [head, tail] = [value, rest].map((half) => text(half.replaceAll(CURSOR, ""))) as [string, string];
+      const halves = ((): [string, string] | null => {
+        // Between words the cursor goes along as a letter of its own.
+        const marked = head && tail && mix(value.replaceAll(CURSOR, "") + CURSOR + rest.replaceAll(CURSOR, ""));
+        if (marked) return cutText(marked.replace(CURSOR, ""), marked.indexOf(CURSOR));
+        // It is at an end, or somebody changed what is right beside it. Then it is next to the half that is still as it was.
+        const all = mix(value.replaceAll(CURSOR, "") + rest.replaceAll(CURSOR, ""));
+        return all === null ? null : !tail ? [all, ""] : !head ? ["", all] : all.startsWith(head) ? cutText(all, head.length) : all.endsWith(tail) ? cutText(all, all.length - tail.length) : null;
+      })();
+      edit.set(id, "#text", text((halves ?? [head, tail])[0]));
+      edit.insert({ parent: node.parent, after: id }, kind, { "#text": text((halves ?? [head, tail])[1]) }, next);
+      return { remarks: halves ? [] : [KEPT] };
+    });
+  }
+  /** A person takes out a part that Enter begins, with Backspace, when nothing is in it. */
+  private drop(caller: Caller, draft: string, id: string, base: string | null, commandId: string): ToolResult {
+    return this.change(caller, draft, "drop", { id, base }, commandId, (type, line, _view, edit) => {
+      const node = this.find(line, id), now = node.props["#text"];
+      if (!Object.values(type.enter ?? {}).includes(node.kind)) throw new EditError("wrong_tool", "this can't be taken out that way");
+      // What they have emptied may still be on its way.
+      if (now && now !== validText(type.schema, node, base)) throw new EditError("stale", "Somebody has just written something there, so it stays.");
+      edit.remove(id);
+      return {};
     });
   }
 

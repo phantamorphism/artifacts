@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Artifacts } from "../../dist/client.js";
 import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
-import { buttonsOf, nameOf } from "../page.mjs";
+import { buttonsOf, keyboard, nameOf } from "../page.mjs";
 import { start } from "./server.mjs";
 
 let server, artifacts;
@@ -31,7 +31,7 @@ async function begun(name, type) {
     browser, document, frame, $,
     content: () => artifacts.content(name),
     button: (label) => buttonsOf(document).find((b) => nameOf(b) === label),
-    async type(selector, text) { const el = await until(() => $(selector), selector); fire(el, "focusin"); el.textContent = text; fire(el, "focusout"); },
+    async type(selector, text) { const el = await until(() => $(selector), selector); frame().document.activeElement.blur(); fire(el, "focusin"); el.textContent = text; fire(el, "focusout"); },
   };
 }
 const fine = ({ browser }) => { assert.deepEqual(browser.errors, []); browser.close(); };
@@ -53,6 +53,21 @@ describe("without an agent", () => {
     await until(() => p.document.querySelector(".title h1").textContent === "Saturday");
     await until(() => /Saturday/.test(p.document.querySelector("#list").textContent), "the list");
     assert.equal((await p.content()).title, "Saturday");
+    fine(p);
+  });
+
+  it("a column is filled in with the keyboard alone, past the last row that was there", async () => {
+    const p = await begun("column-by-hand", "sheet");
+    await until(() => p.$("[data-edit=A1]"));
+    const keys = keyboard(p.frame());
+    keys.click(p.$("[data-edit=A1]"));
+    for (let n = 1; n <= 14; n++) {
+      keys.type(`${n}\n`);
+      await until(() => p.$(`td[data-id=A${n}]`), `A${n}`);
+      assert.equal(keys.at.dataset.edit, `A${n + 1}`);
+    }
+    keys.type("=SUM(A1:A14)"); keys.at.blur();
+    await until(() => p.$("td[data-id=A15]")?.textContent === "105", "the sum");
     fine(p);
   });
 
@@ -98,6 +113,38 @@ describe("without an agent", () => {
     p.$("li button").click();
     await until(() => p.frame().document.querySelectorAll("li").length === 1);
     assert.deepEqual((await p.content()).data.things.map(({ what, done }) => [what, done]), [["Bread", true]]);
+    fine(p);
+  });
+
+  it("a page is written with the keyboard alone, one paragraph after the other, while an agent writes in it too", async () => {
+    const p = await begun("page-by-hand", "html"), texts = async () => [...(await p.content()).markup.matchAll(/<(h1|p|li) id="\w+">(.*?)<\/\1>/g)].map(([, kind, text]) => `${kind}: ${text}`);
+    await until(() => p.$("h1"), "the heading");
+    const keys = keyboard(p.frame());
+    keys.click(p.$("h1"));
+    for (let i = 0; i < 8; i++) keys.press("Backspace");
+    keys.type("Saturday\nWe open at eight.\nBread first, then tarts.");
+    await until(async () => (await texts()).length === 3 && /tarts/.test((await texts())[2]), "what was typed");
+    assert.deepEqual(await texts(), ["h1: Saturday", "p: We open at eight.", "p: Bread first, then tarts."]);
+    assert.equal((await p.content()).title, "Saturday");
+
+    // In the middle of a paragraph that an agent changes while somebody is in it.
+    const claude = artifacts.as({ agent: "claude", for: { id: "mia", name: "Mia" } }, { max: "edit" });
+    await claude.call("artifact_read", { artifact: "page-by-hand" });
+    const last = [...p.frame().document.querySelectorAll("p")].at(-1);
+    keys.click(last, last.textContent.indexOf("then"));
+    keys.type("and ");
+    assert.equal((await claude.call("artifact_edit", { artifact: "page-by-hand", edits: [{ old_string: "Bread first", new_string: "Rye bread first" }] })).ok, true);
+    keys.type("\nAfter that, ");
+    await until(async () => (await texts()).at(-1) === "p: After that, then tarts.", "the second half");
+    assert.deepEqual(await texts(), ["h1: Saturday", "p: We open at eight.", "p: Rye bread first, and", "p: After that, then tarts."]);
+    await until(() => [...p.frame().document.querySelectorAll("article > *")].map((el) => el.textContent).join("|") === "Saturday|We open at eight.|Rye bread first, and|After that, then tarts.", "the page to say the same");
+    assert.equal(keys.at.textContent, "After that, then tarts."); // and the keyboard is still there
+
+    // An Enter too many goes with Backspace, and Escape ends typing.
+    keys.click(keys.at); keys.press("Enter"); keys.press("Backspace"); keys.type(" Done.");
+    keys.press("Enter"); keys.press("Backspace"); keys.press("Escape");
+    assert.equal(keys.at, null);
+    await until(async () => (await texts()).length === 4 && /Done/.test((await texts())[3]), "no empty one left");
     fine(p);
   });
 });
