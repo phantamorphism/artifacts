@@ -9,6 +9,22 @@
   addEventListener("unhandledrejection", (e) => report(e.reason?.message ?? e.reason));
   addEventListener("securitypolicyviolation", (e) => report(`Blocked: this document may not use ${e.blockedURI || e.violatedDirective} (${e.effectiveDirective}).`));
   const themed = ({ theme }) => { document.documentElement.style.colorScheme = theme ?? ""; };
+  /** The letters come as bytes from the viewer, because this page may fetch nothing. Until then the system's own stand in. */
+  const letters = (fonts) => { if (typeof FontFace === "function" && !document.fonts.size) for (const [name, weight, bytes] of fonts) { const face = new FontFace(name, bytes, { weight }); document.fonts.add(face); face.load().catch(() => {}); } };
+  /** What the viewer lays over the foot of this page is left free at its end. And where its bar has the title, a type needn't say it again. */
+  const roomy = ({ room, titled }) => { if (Number.isFinite(room)) document.documentElement.style.setProperty("--room", `${room}px`); document.documentElement.toggleAttribute("data-titled", titled === true); };
+  /** Tells how far it is scrolled, as far as the bars around it have to know. */
+  const scrolls = () => {
+    let was = "", last = 0, down = false;
+    const look = () => {
+      const y = scrollY, end = y + innerHeight > document.documentElement.scrollHeight - 60, title = document.querySelector("h1");
+      if (Math.abs(y - last) > 6 || end) { down = y > last && y > 60 && !end; last = y; }
+      const now = { moved: y > 2, titled: !!title?.offsetHeight && title.getBoundingClientRect().bottom > 8, down }, key = JSON.stringify(now);
+      if (key !== was) { was = key; tell({ artifact: "scrolled", ...now }); }
+    };
+    addEventListener("scroll", look, { passive: true });
+    return look;
+  };
   /** The address of a stored picture, for one that is named in the data as image:... */
   let pictures = { base: "", key: "" };
   const image = (ref) => { const id = /^image:([0-9a-f]{20})$/.exec(ref ?? "")?.[1]; return id ? `${pictures.base}${id}?k=${pictures.key}` : ""; };
@@ -45,7 +61,7 @@
     const begin = (m) => {
       Object.assign(artifact, { data: m.data, user: m.user });
       pictures = m.pictures;
-      themed(m);
+      themed(m); roomy(m);
       document.body.innerHTML = m.view;
       for (const old of document.body.querySelectorAll("script")) { // the ones that innerHTML makes never run
         const script = document.createElement("script");
@@ -58,11 +74,13 @@
       dispatchEvent(new Event("load"));
       listeners.forEach(call);
       measure();
+      scrolls()();
     };
     addEventListener("message", ({ data: m, source }) => {
       if (source !== parent || !m) return;
       if (m.artifact === "show" && !running) begin(m);
       if (m.artifact === "theme") themed(m);
+      if (m.artifact === "fonts") letters(m.fonts);
       if (m.artifact === "data" && m.pictures) pictures = m.pictures;
       if (m.artifact === "data") { artifact.data = m.data; listeners.forEach(call); }
       if (m.artifact === "done") { waiting.get(m.n)?.({ ok: m.ok, text: m.text }); waiting.delete(m.n); }
@@ -142,7 +160,7 @@
     /** Changes the page into the new one, keeping every element that is the same thing as before. */
     const morph = (from, to) => {
       if (editing && from === editing.el) return;
-      for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !["contenteditable", "data-changed", "style"].includes(name)) from.removeAttribute(name);
+      for (const { name } of [...from.attributes]) if (!to.hasAttribute(name) && !["contenteditable", "data-changed", "data-number", "style"].includes(name)) from.removeAttribute(name);
       for (const { name, value } of [...to.attributes]) if (from.getAttribute(name) !== value) from.setAttribute(name, value);
       const old = [...from.childNodes];
       const byId = new Map(old.filter((c) => c.dataset?.id).map((c) => [c.dataset.id + c.nodeName, c]));
@@ -161,6 +179,13 @@
       for (const el of document.querySelectorAll("[data-command]")) el.disabled = !editable;
       if (editable) for (const el of document.querySelectorAll("[data-edit]:not([contenteditable])")) el.contentEditable = rich(el) ? "true" : "plaintext-only";
       else for (const el of document.querySelectorAll("[contenteditable]")) el.removeAttribute("contenteditable");
+      // A column of numbers is easier to compare from the right.
+      for (const table of document.querySelectorAll("[data-read] table")) {
+        const rows = [...table.querySelectorAll("tr")], body = rows.filter((tr) => tr.querySelector("td"));
+        const number = (i) => body.length > 1 && body.every((tr) => /^[−-]?[$€£]?\s?\d[\d.,\s]*%?( ?[a-z]+)?$/i.test(tr.children[i]?.textContent.trim() ?? ""));
+        const which = [...rows[0]?.children ?? []].map((_, i) => number(i));
+        for (const tr of rows) [...tr.children].forEach((cell, i) => cell.toggleAttribute("data-number", !!which[i]));
+      }
       requestAnimationFrame(crowded);
     };
     /** Agents can't see the page. If a slide holds more than fits, this is how they hear of it. */
@@ -188,6 +213,112 @@
         setTimeout(() => delete el.dataset.changed, 2600);
       }
     };
+
+    // ---- What is drawn around the document, beside it and over it. It is no part of it, so it lies after the body. ----
+    const make = (tag, props = {}, ...children) => { const el = document.createElement(tag); for (const [k, v] of Object.entries(props)) if (k.startsWith("on")) el.addEventListener(k.slice(2), v); else el.setAttribute(k, v); el.append(...children); return el; };
+    const layer = make("div", { id: "around" }), sides = make("div"), outline = make("nav", { class: "outline", "aria-label": "In this document", hidden: "" });
+    layer.append(sides, outline);
+    document.documentElement.append(layer);
+    const place = (el) => { const { top, height } = el.getBoundingClientRect(); return { top: top + scrollY, end: top + scrollY + height }; };
+    /** The text that is read from top to bottom, if the type says that there is one. Only beside that is there room for any of this. */
+    const text = () => document.querySelector("[data-read]");
+    let around = { marks: [], asks: false, keys: "" }, lit = null;
+    /** Beside each part, who changed it last, in their color. Changes that lie under each other share a line. */
+    const drawSides = () => {
+      const read = text(), by = new Map(read && at === null ? around.marks.flatMap((m) => m.ids.map((id) => [id, m])) : []), lines = [];
+      let line = null;
+      if (by.size) for (const el of read.querySelectorAll("[data-id]")) {
+        const mark = by.get(el.dataset.id);
+        if (!mark) { if (!el.querySelector("[data-id]") && !el.parentElement.closest("[data-id] [data-id]")) line = null; continue; }
+        const { top, end } = place(el);
+        if (line?.mark === mark) line.end = Math.max(line.end, end); else lines.push(line = { mark, top, end });
+      }
+      const left = read ? read.getBoundingClientRect().left - 20 : 0;
+      sides.replaceChildren(...lines.filter(({ top, end }) => end - top > 4).map(({ mark, top, end }) => {
+        const b = make("button", { type: "button", class: "by", "aria-label": `${mark.about}: ${mark.what}. Show this change`, "data-about": mark.about, onclick: () => tell({ artifact: "look", at: mark.at }) });
+        for (const [k, v] of Object.entries({ top: `${top + 3}px`, height: `${Math.max(end - top - 6, 6)}px`, left: `${Math.max(left, 2)}px`, "--who": mark.color, "--fade": mark.fade })) b.style.setProperty(k, v);
+        return b;
+      }));
+    };
+    /** Where one is in a long text: a stroke for each heading, which open up into their words. */
+    let heads = [];
+    const drawOutline = () => {
+      const read = text(), now = read && at === null ? [...read.querySelectorAll("h2")].filter((el) => el.textContent.trim()) : [];
+      const fits = now.length > 2 && innerWidth >= 840 && document.documentElement.scrollHeight > innerHeight * 1.15;
+      outline.hidden = !fits;
+      if (!fits) { heads = []; outline.replaceChildren(); return; }
+      if (heads.length !== now.length || heads.some(([el, b], i) => el !== now[i] || b.textContent !== el.textContent.trim())) {
+        heads = now.map((el) => [el, make("button", { type: "button", "aria-label": el.textContent.trim(), onclick: () => scrollTo({ top: place(el).top - 28, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }) }, make("i"), make("span", {}, el.textContent.trim()))]);
+        outline.replaceChildren(make("ol", {}, ...heads.map(([, b]) => make("li", {}, b))));
+      }
+      follow();
+    };
+    const follow = () => {
+      if (!heads.length) return;
+      const end = scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 4;
+      let on = 0;
+      heads.forEach(([el], i) => { if (el.getBoundingClientRect().top < 120) on = i; });
+      if (end) on = heads.length - 1;
+      heads.forEach(([, b], i) => { if (i === on) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current"); });
+    };
+    let redrawing = 0;
+    /** What is wider than the page gets smaller, as far as it can still be read. */
+    const shrink = () => { for (const el of document.querySelectorAll("[data-shrink]")) { el.style.zoom = ""; const room = el.parentElement.clientWidth, { offsetWidth } = el; if (offsetWidth > room) el.style.zoom = Math.max(0.5, room / offsetWidth); } };
+    const redraw = () => { cancelAnimationFrame(redrawing); redrawing = requestAnimationFrame(() => { shrink(); drawSides(); drawOutline(); look(); }); };
+    const look = scrolls();
+    addEventListener("scroll", follow, { passive: true });
+    addEventListener("resize", redraw);
+
+    /** What an earlier version's own change was. It stays marked for as long as that is on show. */
+    const light = (now) => {
+      const before = JSON.stringify(lit?.ids);
+      lit = now ?? null;
+      for (const el of document.querySelectorAll("[data-lit]")) delete el.dataset.lit;
+      const all = (lit?.ids ?? []).flatMap((id) => [...document.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)]).filter((el) => !el.querySelector("[data-id]"));
+      for (const el of all) { el.style.setProperty("--who", lit.color); el.dataset.lit = ""; }
+      if (all[0] && before !== JSON.stringify(lit.ids)) all[0].scrollIntoView({ block: "center" });
+    };
+    /** Whose change it is that has just come in, over the first part of it, while that lights up. */
+    let flag = null;
+    const sign = (ids, by, color) => {
+      flag?.remove();
+      const el = [...document.querySelectorAll("[data-changed]")].find((el) => ids.includes(el.dataset.id));
+      if (!el || !by) return;
+      const { left, top } = el.getBoundingClientRect();
+      flag = make("span", { class: "flag", "aria-hidden": "true" }, by);
+      for (const [k, v] of Object.entries({ left: `${left + scrollX - 2}px`, top: `${top + scrollY}px`, "--who": color })) flag.style.setProperty(k, v);
+      layer.append(flag);
+      const mine = flag;
+      setTimeout(() => mine.remove(), 2600);
+    };
+
+    /** Over what is selected: a way to ask for something about it. What is selected the viewer knows already. */
+    const over = make("button", { type: "button", class: "over", hidden: "", onpointerdown: (e) => e.preventDefault(), onclick: () => { over.hidden = true; tell({ artifact: "ask" }); } }, "Ask for a change");
+    layer.append(over);
+    let offering = 0;
+    const offer = () => {
+      clearTimeout(offering);
+      offering = setTimeout(() => {
+        const s = getSelection(), some = around.asks && at === null && s.rangeCount && !s.isCollapsed && s.toString().trim() && document.body.contains(s.anchorNode);
+        over.hidden = !some;
+        if (!some) return;
+        const r = s.getRangeAt(0).getBoundingClientRect(), { width, height } = over.getBoundingClientRect(), below = r.top < 64 || matchMedia("(pointer: coarse)").matches;
+        over.style.left = `${Math.max(12, Math.min(innerWidth - width - 12, r.left + r.width / 2 - width / 2)) + scrollX}px`;
+        over.style.top = `${(below ? r.bottom + 10 : r.top - height - 8) + scrollY}px`;
+      }, 180);
+    };
+    addEventListener("pointerup", offer);
+    addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "Shift") offer(); });
+    document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) over.hidden = true; });
+
+    /** The viewer's own keys, for whoever has the keyboard in here. Whoever types keeps theirs. */
+    addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || e.altKey || e.isComposing || at !== null) return;
+      const cmd = around.keys === "⌘" ? e.metaKey : e.ctrlKey, key = e.key.toLowerCase(), types = !!e.target.closest?.("input, textarea, select, [contenteditable]:focus");
+      if (cmd ? e.shiftKey || !["j", "k", ...(types ? [] : ["z"])].includes(key) : types || e.metaKey || e.ctrlKey || !["[", "h", "p", "escape"].includes(key)) return;
+      if (key !== "escape") e.preventDefault();
+      tell({ artifact: "key", key: e.key, cmd });
+    });
     // ---- Commands that the type put into its view ----
     const doing = new Map(); // what to do when the answer comes, by number
     let count = 0;
@@ -296,7 +427,8 @@
     addEventListener("message", ({ data: m, source }) => {
       if (source !== parent || !m) return;
       if (m.artifact === "theme") { themed(m); own.again(); }
-      if (m.artifact === "present") present(m.on === true);
+      if (m.artifact === "fonts") letters(m.fonts);
+      if (m.artifact === "present") { present(m.on === true); redraw(); }
       if (m.artifact === "saved") saved(m);
       if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true, m.text); doing.delete(m.n); }
       if (m.artifact !== "show") return;
@@ -308,7 +440,12 @@
       if (!own.start || editing || !own.draw(m, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
       if (at !== null) turn(at);
       if (m.changed) mark(m.changed, m.color);
-      if (!begun) { begun = true; measure(); }
+      roomy(m);
+      around = { marks: Array.isArray(m.marks) ? m.marks : [], asks: m.asks === true, keys: m.keys ?? "" };
+      light(m.lit);
+      if (m.changed && !own.running) sign(m.changed, m.by, m.color);
+      redraw();
+      if (!begun) { begun = true; measure(); new ResizeObserver(redraw).observe(document.body); }
     });
   }
   addEventListener("DOMContentLoaded", () => tell({ artifact: "ready" }), { once: true });

@@ -19,11 +19,25 @@
 // script in the document could read, and opened on its own it shows nothing.
 import type { DocType } from "./contract";
 
-const THEME = `:root{color-scheme:light dark;--bg:light-dark(#fff,#14181b);--ink:light-dark(#14181b,#eef2f4);--soft:light-dark(#5b666e,#9fabb3);--line:light-dark(#dde2e5,#333c42);--panel:light-dark(#f3f5f6,#1d2327);--bad:light-dark(#b3261e,#ff9a8f)}
-*{box-sizing:border-box}body{margin:0;padding:28px clamp(16px,4vw,44px);background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;overflow-wrap:break-word}`;
-const MARKS = `[data-edit]{outline:0 solid transparent;border-radius:3px}[contenteditable]:hover{box-shadow:0 0 0 2px var(--line)}[contenteditable]:focus{box-shadow:0 0 0 2px #2f7de1}
-[data-changed]{animation:changed 2.6s ease-out}@keyframes changed{0%,35%{background-color:color-mix(in srgb,var(--who) 34%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--who) 34%,transparent)}}
-@media(prefers-reduced-motion:reduce){[data-changed]{animation-timing-function:step-end}}`;
+/**
+ * The colors, letters and measures of a document. They are the viewer's, which follow Palette's tokens and Radix Themes, and a type
+ * uses them by these names. The letters come from the viewer, see web/bridge.js. --room is what the viewer lays over the page's end.
+ */
+const THEME = `:root{color-scheme:light dark;--bg:light-dark(#fff,#1c1c1a);--ink:light-dark(#21201c,#eeeeec);--soft:light-dark(#5f5f5a,#b5b3ad);--faint:light-dark(#696863,#9b9992);--mark:light-dark(#8d8d86,#7c7b74);--line:light-dark(#e6e4e1,#353431);--panel:light-dark(#f7f6f5,#252522);--bad:light-dark(#c62a2f,#ff9592);--you:light-dark(#3e63dd,#6e8bf0);
+--sans:"Geist",system-ui,-apple-system,"Segoe UI",sans-serif;--title:"Geist Serif","Iowan Old Style",Charter,Georgia,serif;--code:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace}
+*{box-sizing:border-box}html{background:var(--bg);-webkit-text-size-adjust:100%;scrollbar-width:thin;scrollbar-color:var(--line) transparent}body{margin:0;padding:28px clamp(16px,4vw,44px) calc(28px + var(--room,0px));background:var(--bg);color:var(--ink);font:16px/1.6 var(--sans);overflow-wrap:break-word;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}::selection{background:color-mix(in srgb,var(--you) 24%,transparent)}`;
+const MARKS = `[data-edit]{outline:0 solid transparent;border-radius:3px;caret-color:var(--you)}[data-plain][contenteditable]:hover{box-shadow:0 0 0 1px var(--line)}[data-plain][contenteditable]:focus{box-shadow:0 0 0 2px var(--you)}[contenteditable]:focus{outline:0}
+[data-changed]{animation:changed 2.6s ease-out}@keyframes changed{0%,45%{background-color:color-mix(in srgb,var(--who) 18%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--who) 18%,transparent)}}
+[data-lit]{background-color:color-mix(in srgb,var(--who) 16%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--who) 16%,transparent)}
+#around{font:500 13px/20px var(--sans);color:var(--ink);--up:0 0 0 1px light-dark(#1f18001f,#fffaed24),0 12px 40px light-dark(#0000001f,#00000080),0 8px 24px -12px light-dark(#1f180030,#00000080)}#around button{margin:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}#around :focus-visible{outline:2px solid var(--you);outline-offset:1px}#around [hidden]{display:none}
+.by{position:absolute;width:10px;padding:0}.by::before{content:"";position:absolute;inset:0 4px;border-radius:1px;background:var(--who);opacity:var(--fade);transition:inset .1s,opacity .1s}.by:is(:hover,:focus-visible)::before{inset:0 3px;opacity:1}
+.by::after{content:attr(data-about);position:absolute;z-index:3;top:0;left:14px;display:none;padding:3px 8px;border-radius:6px;background:light-dark(#21201c,#3a3934);color:#f6f5f2;font-size:12px;line-height:18px;white-space:nowrap}.by:is(:hover,:focus-visible)::after{display:block}
+.outline{position:fixed;z-index:2;inset:50% 14px auto auto;translate:0 -50%}.outline ol{margin:0;padding:8px 4px;list-style:none;border-radius:12px;transition:background-color .16s}.outline button{display:flex;align-items:center;justify-content:flex-end;width:100%;height:16px;padding:0 6px!important;border-radius:6px}.outline i{width:14px;height:2px;border-radius:1px;background:light-dark(#dad9d6,#494844)}.outline [aria-current] i{width:20px;background:var(--ink)}.outline span{display:none}
+.outline:is(:hover,:focus-within) ol{padding:6px;background:light-dark(#fff,#282826);box-shadow:var(--up)}.outline:is(:hover,:focus-within) button{justify-content:flex-start;height:28px;padding:0 10px!important;color:var(--soft)!important;font-weight:400}.outline:is(:hover,:focus-within) i{display:none}.outline:is(:hover,:focus-within) span{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.outline button:hover{background:light-dark(#2010000c,#f6f6f513)!important;color:var(--ink)!important}.outline:is(:hover,:focus-within) [aria-current]{color:var(--ink)!important;font-weight:500}
+.flag{position:absolute;z-index:3;translate:0 -100%;padding:0 5px;border-radius:4px 4px 4px 0;background:color-mix(in srgb,var(--who) 82%,#000);color:#fff;font-size:11px;line-height:17px;font-weight:600;white-space:nowrap;pointer-events:none;animation:flag 2.6s ease-out forwards}@keyframes flag{0%,70%{opacity:1}100%{opacity:0}}
+#around .over{position:absolute;z-index:4;height:34px;padding:0 14px;border-radius:99px;background:light-dark(#fff,#282826);box-shadow:var(--up);white-space:nowrap}#around .over:hover{background:light-dark(#f4f3f1,#31312e)}
+.presenting #around{display:none}@media(max-width:719.98px){.by::after{content:none}}
+@media(prefers-reduced-motion:reduce){[data-changed],.flag{animation-timing-function:step-end}}`;
 
 /** What the frame may do. Also set by the viewer on the element, see SANDBOX there. */
 const sandboxOf = (scripts: boolean) => (scripts ? "allow-scripts allow-forms" : "allow-scripts allow-popups allow-popups-to-escape-sandbox");

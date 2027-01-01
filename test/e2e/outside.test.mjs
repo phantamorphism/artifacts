@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { allowsInline, Browser, until } from "./browser.mjs";
 import { start } from "./server.mjs";
+import { buttonsOf, nameOf, pickIn, tellIn } from "../page.mjs";
 
 let server;
 const browsers = [];
@@ -27,7 +28,7 @@ async function as(id) {
     socket: () => inner("/artifacts/view").socket,
     doc: () => inner("/artifacts/frame/"),
     text: () => inner("/artifacts/frame/")?.window.document.body.textContent ?? "",
-    titles: () => [...person.viewer().querySelectorAll("#list li b")].map((b) => b.textContent).sort(),
+    titles: () => [...person.viewer().querySelectorAll("#list a .ui-item-text")].map((b) => b.textContent).sort(),
     /** Clicks a document in the list and waits until it is on show. */
     async open(title) {
       (await until(() => [...person.viewer().querySelectorAll("#list a")].find((a) => a.textContent.includes(title)), title)).click();
@@ -38,9 +39,12 @@ async function as(id) {
     api: async (path, method = "GET", body) => { const r = await fetch(`${server.base}/artifacts/v1/${path}`, { method, headers: { authorization: `Bearer ${await person.pass()}` }, ...(body && { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; },
     /** What the page's agent answers to a request, whatever document that names. */
     agent: async (address, text) => { const r = await browser.fetch(`${server.base}/agent`, { method: "POST", body: JSON.stringify({ conversation: "from-a-test", text, document: { address, type: "html", title: "", version: 1 }, selection: null, before: [] }) }); return (await r.text()).trim().split("\n").map((l) => JSON.parse(l)); },
-    button: (name) => [...person.viewer().querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name),
+    button: (name) => buttonsOf(person.viewer()).find((b) => nameOf(b) === name),
     /** Writes into the panel and sends it, as Enter does. */
-    tell(text) { const field = person.viewer().querySelector("#panel textarea"); field.value = text; field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true })); },
+    tell: (text) => tellIn(person.viewer().querySelector("#panel textarea"), text),
+    /** Opens what stands beside the document. */
+    chat: () => person.viewer().querySelector("#dock [data-key=ask]").click(),
+    history: () => person.viewer().querySelector(".edited").click(),
     panel: () => person.viewer().querySelector("#panel").textContent,
   };
   await until(() => person.viewer()?.querySelector("#list li"), "the list");
@@ -66,16 +70,14 @@ describe("three people", () => {
   it("one puts a document into a folder, and the other finds it there", async () => {
     const press = (person, name) => person.viewer().querySelector(`#list ${name}`).click();
     await mia.open("What to pack");
-    mia.button("Move…").click();
-    const field = mia.viewer().querySelector("#place");
-    field.value = "Trips/Spring";
-    field.closest("form").dispatchEvent(new (field.ownerDocument.defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    mia.button("Move to…").click();
+    await pickIn(mia.viewer(), "Trips/Spring", "Make the folder");
     await until(() => /Trips/.test(leo.viewer().querySelector("#list").textContent), "Leo to see the folder");
     assert.ok(!leo.titles().includes("What to pack"));
-    press(leo, "[aria-expanded=false]");
-    press(leo, "[aria-expanded=false]");
+    press(leo, ".shelf [aria-expanded=false]");
+    press(leo, ".shelf [aria-expanded=false]");
     await until(() => leo.titles().includes("What to pack"), "what is in it");
-    await until(() => /Trips \/ Spring/.test(mia.viewer().querySelector(".bar").textContent), "the path above the document");
+    await until(() => /TripsSpring/.test(mia.viewer().querySelector(".bar").textContent), "the path above the document");
     assert.equal((await kim.api("documents/packing", "PATCH", { folder: "Mine" })).status, 403); // she may only look
     assert.deepEqual([leo, mia].map((p) => [p.browser.blocked, p.browser.errors]), [[[], []], [[], []]]);
     assert.equal((await mia.api("folders/move", "POST", { from: "Trips/Spring", to: "" })).body.moved, 1);
@@ -92,26 +94,26 @@ describe("three people", () => {
     p.dispatchEvent(new window.Event("input", { bubbles: true }));
     p.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }));
     await until(() => /Friday at five/.test(leo.text()), "Leo to see it");
-    [...leo.viewer().querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "History").click();
-    assert.match(leo.viewer().querySelector("#panel").textContent, /MiaTyped in the text/);
+    leo.history();
+    assert.match(leo.viewer().querySelector("#panel").textContent, /Mia.*Typed in the text/);
   });
 
   it("an agent works for Leo: with his access, under his name, live on both screens", async () => {
-    leo.button("Chat").click();
+    leo.button("Chat").click(); // beside the history
     leo.tell("Bring <warm> socks & a torch");
     await until(() => /Where should that go\?|It's in/.test(leo.panel()), "an answer");
     leo.button("At the end")?.click(); // it asks when Leo is in some part of the document
     await until(() => /It's in/.test(leo.panel()), "the agent to finish");
     await until(() => /Bring <warm> socks & a torch/.test(mia.text()), "Mia to see it");
     leo.button("History").click();
-    await until(() => /Helper \w{3} for Leo/.test(leo.panel()), "the history");
+    await until(() => /Helper \w{3} for you/.test(leo.panel()), "the history");
   });
 
   it("Kim may read the trip and nothing more, and neither may her agent", async () => {
     await kim.open("Weekend trip");
     await until(() => /Friday/.test(kim.text()), "its text");
     assert.equal(kim.doc().window.document.querySelectorAll("[contenteditable]").length, 0);
-    assert.deepEqual([...kim.viewer().querySelectorAll("button")].map((b) => b.textContent).filter((b) => /draft|Delete|picture|Merge/i.test(b)), []);
+    assert.deepEqual([...kim.viewer().querySelectorAll("button")].map(nameOf).filter((b) => /draft|Delete|picture|Merge/i.test(b)), []);
     assert.deepEqual((await kim.agent("trip", "x")).at(-1).code, "not_allowed");
     // Going around the page doesn't help: the socket refuses too.
     const before = (await mia.api("documents/trip")).body.document.seq;
@@ -210,7 +212,7 @@ describe("three people", () => {
       const same = [board(leo), note(leo, "Coffee first")];
       drag(mia, "Coffee first", 400, 100);
       assert.deepEqual(place(mia, "Coffee first"), [48, 30]); // at once
-      await until(() => place(leo, "Coffee first")[0] === 48, "Leo to see it");
+      await until(() => [leo, kim].every((who) => place(who, "Coffee first")[0] === 48), "Leo and Kim to see it");
       assert.deepEqual([place(leo, "Coffee first"), place(kim, "Coffee first")], [[48, 30], [48, 30]]);
       assert.deepEqual([board(leo), note(leo, "Coffee first")], same);
       assert.ok("changed" in note(leo, "Coffee first").dataset); // lit up by its ID
@@ -248,7 +250,7 @@ describe("three people", () => {
         leo.doc().window.eval(`window.answer = null; artifact.run(${JSON.stringify(name)}, ${JSON.stringify(input)}).then((r) => { window.answer = r; })`);
         const { ok, text } = await until(() => leo.doc().window.answer, name);
         assert.equal(ok, false);
-        assert.ok(leo.viewer().querySelector("#toast").textContent === text && text);
+        await until(() => text && [...leo.viewer().querySelectorAll(".ui-toast > span")].some((el) => el.textContent === text), "the reason");
       }
       assert.equal((await mia.api("documents/stall")).body.document.seq, seq);
     });
@@ -270,16 +272,15 @@ describe("three people", () => {
     });
 
     it("the history and a draft are drawn by it too, the history only to look at", async () => {
-      mia.button("History").click();
-      [...mia.viewer().querySelectorAll(".history button")].at(-1).click();
+      mia.history();
+      [...mia.viewer().querySelectorAll("#times .time")].at(-1).click();
       await until(() => board(mia) && place(mia, "Coffee first")[0] === 8, "the first version");
       assert.equal(board(mia).querySelector("input").hidden, true);
       mia.button("Back to now").click();
       await until(() => board(mia) && place(mia, "Coffee first")[0] === 48, "the present one");
       assert.equal((await mia.api("tools/artifact_fork", "POST", { artifact: "stall", draft: "sorted" })).status, 200);
-      const pick = await until(() => mia.viewer().querySelector(".bar select"), "the draft");
-      pick.value = "sorted"; pick.onchange();
-      await until(() => /This is a draft/.test(mia.viewer().body.textContent) && note(mia, "Coffee first"), "the draft on show");
+      (await until(() => mia.button("sorted"), "the draft")).click();
+      await until(() => /Draft.*Merge…/.test(mia.viewer().querySelector("#dock").textContent) && note(mia, "Coffee first"), "the draft on show");
       drag(mia, "Coffee first", 100, 0);
       await until(async () => /x="58"/.test((await mia.api("documents/stall@sorted/content")).body.markup), "the draft to change");
       assert.match((await mia.api("documents/stall/content")).body.markup, /x="48"/);
@@ -290,7 +291,7 @@ describe("three people", () => {
       const agent = async (tool, input) => { const r = await leo.api(`tools/${tool}`, "POST", input); assert.equal(r.body.ok, true, r.body.text); };
       const running = board(mia);
       assert.deepEqual(look(mia), []);
-      mia.button("What changed").click();
+      mia.button("Changes").click();
       await until(() => look(mia).length, "the comparison");
       assert.deepEqual(look(mia), ["note changed: Coffee first", "note old: Coffee first"]);
       assert.equal(running.querySelector("input").hidden, true);
@@ -311,8 +312,7 @@ describe("three people", () => {
       const shown = places();
       assert.equal((await mia.api("tools/artifact_merge", "POST", { artifact: "stall@sorted", commit: true })).status, 200);
       await until(() => /has been merged/.test(mia.viewer().body.textContent) && !look(mia).length, "the merge");
-      const pick = mia.viewer().querySelector(".bar select");
-      pick.value = "main"; pick.onchange();
+      mia.button("Open Main").click();
       await until(() => board(mia) && note(mia, "Only in main") && note(mia, "Paper <b>bags"), "main");
       assert.deepEqual(places(), shown);
       assert.deepEqual([mia.browser.blocked, mia.browser.errors], [[], []]);
@@ -320,22 +320,22 @@ describe("three people", () => {
   });
 
   it("New makes an empty document of any type, which nobody else sees", async () => {
-    mia.button("New").click();
-    const $new = (selector) => mia.viewer().querySelector(`#panel ${selector}`);
-    $new("#newtitle").value = "Shopping";
+    mia.button("New document").click();
+    const $new = (selector) => mia.viewer().querySelector(`dialog ${selector}`);
+    $new("[name=title]").value = "Shopping";
     $new("[value=checklist]").checked = true;
-    $new("#newtitle").closest("form").dispatchEvent(new (mia.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    $new("[name=title]").closest("form").dispatchEvent(new (mia.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
     await until(() => /0 of 0 done/.test(mia.text()), "the new list");
     assert.ok(mia.titles().includes("Shopping") && !leo.titles().includes("Shopping"));
   });
 
-  it("New can ask the agent, which makes the document in front of whoever asked", async () => {
-    leo.button("New").click();
-    const field = leo.viewer().querySelector("#newwords");
-    field.value = "Tools: hammer, nails";
-    field.closest("form").dispatchEvent(new (leo.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+  it("with no document open the agent can be asked for one, and makes it in front of whoever asked", async () => {
+    leo.viewer().defaultView.artifactViewer.go(null);
+    leo.chat();
+    leo.tell("Tools: hammer, nails");
     await until(() => /hammer[\s\S]*nails/.test(leo.text()), "the list");
     await until(() => /with 2 things on it/.test(leo.panel()), "the agent to finish");
+    await until(() => !leo.viewer().querySelector("ui-composer").busy, "the end of its answer"); // until then nothing more is sent
     assert.match(leo.panel(), /Tools: hammer, nails/); // the conversation came along
     leo.tell("saw");
     await until(() => /saw/.test(leo.text()), "the third thing");
@@ -343,11 +343,10 @@ describe("three people", () => {
   });
 
   it("Stop ends the agent on the server too", async () => {
-    await until(() => leo.button("Send") && !leo.button("Send").hidden, "the agent to be free");
-    leo.button("New").click();
-    const field = leo.viewer().querySelector("#newwords");
-    field.value = `Long: ${Array.from({ length: 60 }, (_, i) => `thing ${i}`).join(", ")}`;
-    field.closest("form").dispatchEvent(new (leo.viewer().defaultView.Event)("submit", { bubbles: true, cancelable: true }));
+    await until(() => !leo.viewer().querySelector("ui-composer").busy, "the agent to be free");
+    leo.viewer().defaultView.artifactViewer.go(null);
+    if (leo.viewer().querySelector("#panel").hidden) leo.chat();
+    leo.tell(`Long: ${Array.from({ length: 60 }, (_, i) => `thing ${i}`).join(", ")}`);
     await until(() => /thing 1\b/.test(leo.text()), "it to begin");
     leo.button("Stop").click();
     await new Promise((r) => setTimeout(r, 1500));

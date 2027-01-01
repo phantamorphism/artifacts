@@ -1,5 +1,5 @@
 // The chat component (github.com/phantamorphism/chat-component) in the place of the viewer's own chat: many chats for
-// each person, one that runs the others, floating or as a sidebar. This file is all that stands between the two. It says
+// each person, one that runs the others, beside the document. This file is all that stands between the two. It says
 // who somebody is, by their pass, and gives whoever answers the documents' tools with that person's access.
 //
 //   const documents = serveArtifacts({ chats: "/chat" });        // tells the viewer where it is

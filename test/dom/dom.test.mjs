@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
+import { files } from "../../scripts/web.mjs";
+import { buttonsOf, complete, nameOf } from "../page.mjs";
 
 const file = (name) => readFileSync(new URL(`../../src/web/${name}`, import.meta.url), "utf8");
 const open = [];
@@ -205,6 +207,57 @@ describe("the bridge inside the frame", () => {
     same(said()[1], [["c"], ""]);
   });
 
+  describe("what is drawn around the document", () => {
+    const text = `<article data-read data-id="r"><h1 data-id="t" data-edit="t">T</h1><p data-id="a" data-edit="a">A</p><p data-id="b" data-edit="b">B</p><p data-id="c" data-edit="c">C</p></article>`;
+    const marks = [{ at: 4, ids: ["a", "b"], color: "#f60", fade: 1, about: "Claude, 2 minutes ago", what: "Edited 2 parts" }];
+    /** As if each part were twenty high, one under the other. */
+    const laid = (window) => { window.Element.prototype.getBoundingClientRect = function () { const i = [...window.document.querySelectorAll("[data-id]")].indexOf(this); return { top: i * 20, left: 40, right: 400, width: 360, height: 20, bottom: i * 20 + 20 }; }; };
+    const drawn = (f) => new Promise((done) => f.window.requestAnimationFrame(() => setTimeout(done)));
+    it("says beside each part who changed it last, and leads to that change. It is no part of the document", async () => {
+      const f = frame(text); laid(f.window);
+      f.receive({ artifact: "show", view: text, editable: true, marks }); await drawn(f);
+      const lines = f.document.querySelectorAll(".by");
+      assert.equal(lines.length, 1); // two parts under each other, one change
+      assert.equal(lines[0].getAttribute("aria-label"), "Claude, 2 minutes ago: Edited 2 parts. Show this change");
+      assert.ok(!f.document.body.contains(lines[0]));
+      lines[0].click();
+      same(f.sent.at(-1), { artifact: "look", at: 4 });
+      f.receive({ artifact: "show", view: text, editable: true, marks: [] }); await drawn(f);
+      assert.equal(f.document.querySelector(".by"), null);
+    });
+    it("is not there where a type has no text to read from top to bottom", async () => {
+      const plain = text.replace(" data-read", ""), f = frame(plain); laid(f.window);
+      f.receive({ artifact: "show", view: plain, editable: true, marks }); await drawn(f);
+      assert.equal(f.document.querySelector(".by"), null);
+    });
+    it("shows whose change has just come in, and what an earlier version's own change was", async () => {
+      const f = frame(text); f.window.Element.prototype.scrollIntoView = () => {};
+      f.receive({ artifact: "show", view: text.replace(">A<", ">A2<"), editable: true, changed: ["a"], by: "<b>Ann</b>", color: "#f60" });
+      assert.equal(f.$(".flag").textContent, "<b>Ann</b>"); // a name is text
+      f.receive({ artifact: "show", view: text, editable: false, lit: { ids: ["b", "r"], color: "#06f" } });
+      assert.deepEqual([...f.document.querySelectorAll("[data-lit]")].map((el) => el.dataset.id), ["b"]);
+      f.receive({ artifact: "show", view: text, editable: true });
+      assert.equal(f.$("[data-lit]"), null);
+    });
+    it("numbers stand on the right, and nothing of that is saved", async () => {
+      const table = `<article data-read><table><tr><th>Item</th><th>Price</th></tr><tr><td data-id="n" data-edit="n">Tart</td><td data-id="p" data-edit="p">$4</td></tr><tr><td>Bread</td><td>$7</td></tr></table></article>`, f = frame(table);
+      f.receive({ artifact: "show", view: table, editable: true });
+      assert.deepEqual([...f.document.querySelectorAll("[data-number]")].map((c) => c.textContent), ["Price", "$4", "$7"]);
+      f.type(f.$("[data-id=p]"), (el) => { el.textContent = "$5"; });
+      same(f.sent.filter((m) => m.artifact === "edit"), [{ artifact: "edit", id: "p", value: "$5", base: "$4" }]);
+    });
+    it("the viewer's keys go there, except while somebody types", async () => {
+      const f = frame(text), sent = () => f.sent.filter((m) => m.artifact === "key").map((m) => [m.key, m.cmd]);
+      f.receive({ artifact: "show", view: text, editable: true, keys: "Ctrl " });
+      const press = (el, key, more) => el.dispatchEvent(new f.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+      press(f.document.body, "h"); press(f.document.body, "x"); press(f.document.body, "j", { ctrlKey: true }); press(f.document.body, "z", { ctrlKey: true });
+      assert.deepEqual(sent(), [["h", false], ["j", true], ["z", true]]);
+      const input = f.document.body.appendChild(f.document.createElement("input"));
+      press(input, "h"); press(input, "z", { ctrlKey: true }); press(input, "k", { ctrlKey: true });
+      assert.deepEqual(sent().slice(3), [["k", true]]);
+    });
+  });
+
   describe("with a type's own viewer", () => {
     /** Keeps what it was handed, and draws the names as text. */
     const LIST = `window.log = []; window.ended = 0;
@@ -345,17 +398,17 @@ describe("the viewer", () => {
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
    * chat: what the server says about its chat. What it is asked is in net.requests, and net.replies says what it answers.
-   * address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
+   * width: of the window. address: what is after the # when the page is opened. around: a page around it, without an agent. folded: as this browser remembers it.
    */
-  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat } = {}) => {
+  const view = async (first = hello, { agent, address, around: inPage = !!agent, folded, list = address !== undefined, chat, width } = {}) => {
     const page = file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", JSON.stringify(TYPES).replaceAll('"', "&quot;")).replace("%EMBEDDERS%", HOST).replaceAll("%BASE%", "");
-    const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", virtualConsole: new VirtualConsole() });
+    const dom = new JSDOM(page, { url: `http://localhost:8799/view${address ? `#${address}` : agent ? `#agent=${encodeURIComponent(agent)}` : ""}`, runScripts: "outside-only", pretendToBeVisual: true, virtualConsole: new VirtualConsole() });
     open.push(dom);
     const { window } = dom;
     const told = [];
     const around = { postMessage: (m, origin) => told.push({ ...m, origin }) };
     if (inPage) Object.defineProperty(window, "parent", { value: around });
-    if (folded) window.localStorage.setItem("folded", "1");
+    if (folded) window.localStorage.setItem("ui-shell:artifacts", "1");
     window.Element.prototype.scrollIntoView = () => {};
     const sent = [];
     const net = { frames: [] };
@@ -373,7 +426,8 @@ describe("the viewer", () => {
     window.artifactRecording = net;
     window.structuredClone = structuredClone;
     net.create = async (document) => { net.made = [...net.made ?? [], document]; return net.answers?.shift() ?? { ok: true, document }; };
-    window.eval(file("viewer.js"));
+    complete(window, width);
+    window.eval(files["viewer.js"]);
     /** A message from the page around, or from anywhere else. */
     const fromHost = (data, source = around, origin = HOST) => window.dispatchEvent(new window.MessageEvent("message", { data, source, origin }));
     if (agent) fromHost({ artifacts: "theme", theme: null }); // from now on the viewer knows who is there
@@ -386,9 +440,25 @@ describe("the viewer", () => {
     const fromFrame = async (data, source = iframe().contentWindow) => { window.dispatchEvent(new window.MessageEvent("message", { data, source })); await tick(); };
     const type = (selector, value) => { window.document.querySelector(selector).value = value; };
     const submit = (selector) => window.document.querySelector(selector).closest("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => [...window.document.querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name) };
+    return { window, document: window.document, net, sent, posted, told, fromHost, type, submit, spy, iframe, fromFrame, text: () => window.document.body.textContent, button: (name) => buttonsOf(window.document).find((b) => nameOf(b) === name),
+      /** What was said last in a message that goes away. */
+      toast: () => [...window.document.querySelectorAll(".ui-toast > span")].at(-1)?.textContent,
+      panel: () => window.document.getElementById("panel"),
+      dialog: () => window.document.querySelector("dialog[open]"),
+      dock: () => window.document.getElementById("dock").textContent,
+      /** Opens the history, which the words on when it was last changed do. */
+      history: () => { const { body } = window.document; if (!body.classList.contains("paneled") || body.classList.contains("chatting")) window.document.querySelector(".edited").click(); return [...window.document.querySelectorAll("#times .time")]; },
+      /** What is in the chat, and as what. */
+      log: () => [...window.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]),
+      chat: () => window.document.querySelector("#dock [data-key=ask]")?.click(),
+      write: (text) => { type("#panel textarea", text); window.document.querySelector("ui-composer").send(); },
+      /** Types into the list that everything is found in, and says what it offers. */
+      find: async (words) => { const field = window.document.querySelector("dialog.ui-find input"); field.value = words; field.dispatchEvent(new window.Event("input", { bubbles: true })); await tick(150); return [...window.document.querySelectorAll("dialog.ui-find [role=option]")].map((o) => o.textContent); },
+      pick: async (name) => { [...window.document.querySelectorAll("dialog.ui-find [role=option]")].find((o) => o.textContent.startsWith(name)).click(); await tick(5); } };
   };
   const real = (sent) => sent.filter((m) => m.t !== "problem");
+  /** What the frame is given of the document itself, without what the viewer has drawn around it. */
+  const core = ({ room, titled, asks, keys, marks, lit, ...m }) => m;
 
   it("puts the document in a sandbox without an origin of its own", async () => {
     const plain = (await view()).iframe().getAttribute("sandbox").split(" ");
@@ -414,6 +484,40 @@ describe("the viewer", () => {
     assert.match(v.text(), /tried to open another page/);
   });
 
+  it("a document with scripts of its own can't press what is around it, and one without only in the right shape", async () => {
+    const asks = [{ artifact: "ask" }, { artifact: "key", key: "k", cmd: true }, { artifact: "key", key: "z", cmd: true }, { artifact: "key", key: "[" }, { artifact: "look", at: 1 }];
+    const state = (v) => [v.panel().hidden, v.dialog(), v.document.getElementById("shell").folded, real(v.sent).length];
+    const evil = await view({ ...hello, type: "app", data: lines([]), view: "code" }, { chat: { name: "Claude Code" } });
+    const was = state(evil);
+    for (const m of asks) await evil.fromFrame(m);
+    assert.deepEqual(state(evil), was);
+    const v = await view(hello, { chat: { name: "Claude Code" } });
+    for (const m of [{ artifact: "look", at: 99 }, { artifact: "look", at: "1" }, { artifact: "key", key: 5 }, { artifact: "key", key: "Delete", cmd: true }, { artifact: "key", key: "z", cmd: "yes" }]) await v.fromFrame(m);
+    assert.deepEqual(state(v), was);
+    await v.fromFrame({ artifact: "look", at: 1 });
+    assert.deepEqual([v.panel().hidden, v.document.body.classList.contains("chatting")], [false, false]);
+    await v.fromFrame({ artifact: "ask" });
+    assert.ok(v.document.body.classList.contains("chatting"));
+    await v.fromFrame({ artifact: "key", key: "z", cmd: true });
+    assert.equal(v.sent.at(-1).t, "undo");
+    await v.fromFrame({ artifact: "key", key: "k", cmd: true });
+    assert.ok(v.dialog());
+  });
+
+  it("the frame hears what to draw around a document, and one with scripts of its own only how much room there is", async () => {
+    const at = Date.now(), did = (seq, who, more) => ({ ...entry(seq, who), ts: at - 60_000, ids: ["a", "b"], ...more });
+    const history = [did(1, "ann", { tool: "artifact_create" }), did(2, "ann"), did(3, "Mia", { kind: "person", ids: ["b"] }), did(4, "ann", { ids: ["c"] }), did(5, "ann", { tool: "artifact_undo", undone: 4, ids: ["c"] })];
+    const v = await view({ ...hello, seq: 5, history }, { chat: { name: "Claude Code" } });
+    await v.fromFrame({ artifact: "ready" });
+    assert.ok(v.posted[0].fonts.every(([name, weight, bytes]) => name && weight && bytes.byteLength > 1000));
+    const { room, asks, marks } = v.posted.at(-1);
+    assert.ok(room > 0 && asks);
+    same(marks.map((m) => [m.at, m.ids, m.about]), [[2, ["a"], "ann, 1 minute ago"], [3, ["b"], "You, 1 minute ago"]]); // the last one of each part, and nothing that was taken back
+    const app = await view({ ...hello, type: "app", data: lines([]), history }, { chat: { name: "Claude Code" } });
+    await app.fromFrame({ artifact: "ready" });
+    assert.deepEqual(Object.keys(app.posted.at(-1)).sort(), ["artifact", "data", "pictures", "room", "theme", "user", "view"]);
+  });
+
   it("titles and names are text, never markup", async () => {
     const evil = `<img src=x onerror=alert(1)>`;
     const v = await view({ ...hello, title: evil, history: [entry(1, evil)] });
@@ -428,9 +532,9 @@ describe("the viewer", () => {
     const v = await view();
     v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }, { name: "cat", kind: "agent", draft: "main", tool: "artifact_thread_add", at: Date.now() }, { name: "dan", kind: "agent", draft: "main", tool: "artifact_wait", at: Date.now(), done: true }, { name: "bob", kind: "agent", draft: "other", tool: "artifact_edit", at: Date.now() }] });
     v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
-    same({ ...v.posted.at(-1), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "" });
+    same({ ...core(v.posted.at(-1)), color: "" }, { artifact: "show", view: "<p>new</p>", editable: true, theme: null, changed: ["a"], color: "", by: "ann" });
     assert.match(v.document.querySelector(".bar").textContent, /Plan 2/);
-    assert.deepEqual([...v.document.querySelectorAll(".face")].map((f) => f.getAttribute("aria-label")), ["ann, working", "cat, working"]);
+    assert.deepEqual([...v.document.querySelectorAll(".bar .face")].map((f) => f.getAttribute("aria-label")), ["ann, working", "cat, working"]);
   });
 
   it("puts patches together, and asks again when it has missed one", async () => {
@@ -450,7 +554,7 @@ describe("the viewer", () => {
   it("an app keeps running when data changes and restarts when code does", async () => {
     const v = await view({ ...hello, type: "app", data: lines([]), view: "code 1" });
     await v.fromFrame({ artifact: "ready" });
-    same(v.posted.at(-1), { artifact: "show", view: "code 1", data: { t: [] }, pictures: { base: "", key: "" }, user: "Mia", theme: null });
+    same(v.posted.at(-1), { artifact: "show", room: 0, view: "code 1", data: { t: [] }, pictures: { base: "", key: "" }, user: "Mia", theme: null });
     const change = (seq, view, data, restart) => v.net.receive({ t: "change", entry: entry(seq, "ann"), title: "P", seq, key: "k", view, data: full(lines(data)), restart });
     const frames = v.net.frames.length;
     change(3, null, [1, 2], false);
@@ -465,30 +569,32 @@ describe("the viewer", () => {
 
   it("history shows an earlier version, which can't be changed, goes back to now, and can restore it", async () => {
     const v = await view({ ...hello, history: [entry(1, "ann"), entry(2, "bob")], more: true });
-    v.button("History").click();
+    v.history();
     v.button("Show earlier changes").click();
     assert.deepEqual([v.sent.at(-1).t, v.sent.at(-1).at], ["history", 1]);
-    [...v.document.querySelectorAll(".history button")].at(-1).click();
+    v.history().at(-1).click();
     assert.deepEqual([v.sent.at(-1).t, v.sent.at(-1).at], ["version", 1]);
     v.net.receive({ t: "version", at: 1, title: "Plan", view: "<p>first</p>", data: null });
     v.spy();
     await v.fromFrame({ artifact: "ready" });
     assert.equal(v.posted.at(-1).view, "<p>first</p>");
     assert.equal(v.posted.at(-1).editable, false);
-    assert.match(v.text(), /An earlier version: after ann's change/);
+    assert.equal(v.document.querySelector("#dock [title]").title, "As it was after ann's change: Edited 1 part");
+    assert.deepEqual([...v.document.querySelectorAll("#times [aria-current=true]")].map((b) => b.querySelector("b").textContent), ["ann"]);
+    same(v.posted.at(-1).lit.ids, ["a"]); // what that change was, in the document
     const before = v.sent.length;
     await v.fromFrame({ artifact: "edit", id: "a", value: "x" });
     assert.equal(v.sent.length, before);
     assert.doesNotMatch(v.text(), /false|null|undefined/);
-    v.button("Restore this version").click();
+    v.button("Restore").click();
     assert.deepEqual([v.sent.at(-1).t, v.sent.at(-1).at], ["restore", 1]);
     assert.equal(v.button("Back to now"), undefined);
   });
 
   it("undo asks the server, and says what stayed", async () => {
     const v = await view({ ...hello, history: [entry(1, "ann"), entry(2, "Mia"), entry(3, "Mia"), { ...entry(4, "Mia"), tool: "artifact_undo", undone: 3 }] });
-    const toast = () => v.document.getElementById("toast").textContent;
-    const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(); return JSON.parse(JSON.stringify(m)); };
+    const { toast } = v;
+    const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(5); return JSON.parse(JSON.stringify(m)); };
     assert.deepEqual(await undo(true, "Applied. Edited a.\nTaken back: change 2."), { t: "undo" });
     assert.equal(toast(), "Taken back.");
     await undo(true, "Applied.\nTaken back, except for what ben has changed since.");
@@ -496,10 +602,8 @@ describe("the viewer", () => {
     await undo(false, "You have nothing left to take back here.");
     assert.match(toast(), /nothing left/);
     // One of my own changes can be picked in the history. Not somebody else's, nor one that is gone, nor an undo.
-    v.button("History").click();
-    assert.match(v.text(), /Took back an earlier change/);
-    const rows = () => [...v.document.querySelectorAll(".history button")].reverse();
-    for (const [i, mine] of [[0, false], [2, false], [1, true]]) { rows()[i].click(); assert.equal(!!v.button("Undo this change"), mine, String(i)); assert.equal(v.button("Undo"), undefined); }
+    assert.match(v.history()[0].textContent, /Took back an earlier change/);
+    for (const [i, mine] of [[0, false], [2, false], [1, true]]) { v.history().reverse()[i].click(); assert.equal(!!v.button("Undo this change"), mine, String(i)); assert.equal(v.button("Undo"), undefined); }
     assert.deepEqual(await undo(true, "Taken back: change 2.", "Undo this change"), { t: "undo", at: 2 });
     assert.equal(v.button("Back to now"), undefined);
     // A document can't ask for it.
@@ -511,58 +615,62 @@ describe("the viewer", () => {
   describe("the bar", () => {
     const names = (v, where) => [...v.document.querySelectorAll(`${where} > button`)].map((b) => b.getAttribute("aria-label") ?? b.textContent);
     const press = (el, key) => el.dispatchEvent(new el.ownerDocument.defaultView.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-    it("has what is done all the time as drawings with a name, and the rest in a menu, for each state of a document", async () => {
+    it("has what is done all the time on it, and the rest in a menu, for each state of a document", async () => {
       const chat = { name: "Claude Code" }, draft = { draft: "d", drafts: [{ name: "d", by: "ann", merged: null }] };
-      const bar = async (more, options = { chat }) => { const v = await view({ ...hello, ...more }, options); return [names(v, ".acts"), names(v, ".menu"), !!v.button("Merge…"), v.document.querySelector(".bar select")?.value ?? null]; };
-      assert.deepEqual(await bar({}), [["Undo", "History", "Chat", "More"], ["History", "Add picture", "New draft", "Move…", "Delete…"], false, null]);
-      assert.deepEqual(await bar({ type: "slides", ...draft }), [["Present", "Undo", "History", "Chat", "More"], ["Present", "History", "Add picture", "Delete…"], true, "d"]);
-      assert.deepEqual(await bar({ type: "board", ...draft }), [["What changed", "Undo", "History", "Chat", "More"], ["What changed", "History", "Delete…"], true, "d"]);
-      assert.deepEqual(await bar({ type: "board", ...draft, drafts: [{ name: "d", by: "ann", merged: 3 }], merged: 3 }), [["History", "Chat", "More"], ["History"], false, "d"]);
-      assert.deepEqual(await bar({ role: "view" }, {}), [["History", "More"], ["History"], false, null]);
-      const only = await view({ ...hello, role: "view" });
-      assert.ok(only.button("More").classList.contains("narrow")); // with room for the drawings there is nothing in it
+      const bar = async (more, options = { chat }) => {
+        const v = await view({ ...hello, ...more }, options), shown = (el) => !el.hidden;
+        return [[...v.document.querySelectorAll(".bar > button")].filter(shown).map(nameOf).filter((n) => !["Show the list", "Documents"].includes(n)).map((n) => n.replace(/ on \d.*| ago| just now/, "")), [...v.document.querySelectorAll(".bar > ui-menu:last-of-type button")].map(nameOf), [...v.document.querySelectorAll("#dock button")].map((b) => b.querySelector("span")?.textContent ?? nameOf(b))];
+      };
+      const fresh = { history: [{ ...entry(1, "ann"), ts: Date.now() }] };
+      assert.deepEqual(await bar(fresh), [["More", "Edited", "Undo"], ["New draft…", "Move to…", "Add picture", "Delete…"], ["Ask for a change"]]);
+      assert.deepEqual(await bar({ ...fresh, type: "slides", ...draft }), [["d", "More", "Edited", "Undo", "Present"], ["Add picture", "Delete draft…"], ["Ask", "Merge…"]]);
+      assert.deepEqual(await bar({ ...fresh, type: "board", ...draft }), [["d", "More", "Edited", "Undo"], ["Delete draft…"], ["Ask", "Changes", "Merge…"]]);
+      assert.deepEqual(await bar({ ...fresh, type: "board", ...draft, drafts: [{ name: "d", by: "ann", merged: 3 }], merged: 3 }), [["d", "Edited"], [], ["Open Main"]]);
+      assert.deepEqual(await bar({ ...fresh, role: "view" }, {}), [["Edited"], [], []]);
+      // With less room the history, the drafts and what is done now and then are all in the menu.
+      assert.deepEqual(await bar({ ...fresh, drafts: draft.drafts }, { chat, width: 390 }), [["Undo", "More"], ["History", "Draft: d", "New draft…", "Move to…", "Add picture", "Delete…"], ["Ask for a change"]]);
     });
     it("every drawing says what it is, to whoever sees it and whoever doesn't", async () => {
-      const v = await view(hello, { chat: { name: "Claude Code" } });
-      for (const b of v.document.querySelectorAll(".glyph")) assert.ok(b.getAttribute("aria-label") && b.dataset.about.startsWith(b.getAttribute("aria-label")), b.outerHTML);
-      for (const b of v.document.querySelectorAll(".menu button")) assert.ok(b.textContent && b.querySelector("svg[aria-hidden=true]"));
+      const v = await view(hello, { chat: { name: "Claude Code" }, list: false });
+      for (const b of v.document.querySelectorAll(".ui-only")) assert.ok(b.getAttribute("aria-label") && b.dataset.uiTip, b.outerHTML);
+      for (const b of v.document.querySelectorAll("ui-menu button")) assert.ok(nameOf(b) && b.querySelector("svg, ui-icon"), b.outerHTML);
     });
     it("shows the others who are here, agents first, and how many more there are", async () => {
       const v = await view();
-      const at = Date.now(), here = (...list) => { v.net.receive({ t: "presence", now: at, present: list.map((p) => ({ kind: "person", draft: "main", at, ...p })) }); return [...v.document.querySelectorAll(".face")].map((f) => [f.textContent, f.getAttribute("aria-label")]); };
+      const at = Date.now(), here = (...list) => { v.net.receive({ t: "presence", now: at, present: list.map((p) => ({ kind: "person", draft: "main", at, ...p })) }); return [...v.document.querySelectorAll(".bar .face")].map((f) => [f.textContent, f.getAttribute("aria-label")]); };
       assert.deepEqual(here({ name: "Mia" }), []); // the reader
-      assert.deepEqual(here({ name: "Mia" }, { name: "leo" }, { name: "Claude", kind: "agent", for: "Mia", tool: "artifact_read" }), [["C", "Claude for Mia, reading"], ["L", "leo, looking"]]);
+      assert.deepEqual(here({ name: "Mia" }, { name: "leo" }, { name: "Claude", kind: "agent", for: "Mia", tool: "artifact_read" }), [["", "Claude for you, reading"], ["L", "leo, looking"]]);
       assert.deepEqual(here(...["a", "b", "c", "d", "e"].map((name) => ({ name }))).slice(2), [["C", "c, looking"], ["+2", "Also here: d, e"]]);
+      assert.deepEqual(here({ name: "Claude", kind: "agent", tool: "artifact_edit" }).length, 1);
+      assert.match(v.document.querySelector(".bar").textContent, /Claude is changing it/);
     });
-    it("the menu works with the keyboard, stays open through news, and closes when somebody goes on elsewhere", async () => {
-      const v = await view(), more = v.button("More"), menu = v.document.querySelector(".menu"), at = () => v.document.activeElement.textContent;
-      const open = () => [!menu.hidden, more.getAttribute("aria-expanded") ?? more.ariaExpanded];
-      more.click();
-      assert.deepEqual([open(), at()], [[true, "true"], "History"]);
-      press(menu, "ArrowUp"); assert.equal(at(), "Delete…");
-      press(menu, "ArrowDown"); press(menu, "ArrowDown"); assert.equal(at(), "Add picture");
+    it("each menu belongs to its button, also where that comes later than the menu", async () => {
+      const v = await view(hello), menus = () => [...v.document.querySelectorAll(".bar > button[aria-haspopup=menu]")].map((b) => b.popoverTargetElement?.isConnected);
+      assert.deepEqual(menus(), [true]);
+      v.net.receive({ t: "drafts", drafts: [{ name: "d", by: "ann", merged: null }] });
+      assert.deepEqual(menus(), [true, true]);
+    });
+    it("the menu stays open through news, with the keyboard where it was", async () => {
+      const v = await view(), menu = v.document.querySelector(".bar > ui-menu:last-of-type"), item = [...menu.querySelectorAll("button")].find((b) => nameOf(b) === "Add picture");
+      menu.showPopover(); item.focus();
+      assert.ok(menu.matches(":popover-open"));
       v.net.receive({ t: "presence", now: Date.now(), present: [{ name: "ann", kind: "agent", draft: "main", tool: "artifact_edit", at: Date.now() }] });
       v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
-      assert.deepEqual([open()[0], at()], [true, "Add picture"]);
-      press(menu, "Escape"); assert.deepEqual([open(), v.document.activeElement], [[false, "false"], more]);
-      more.click(); v.window.dispatchEvent(new v.window.Event("blur")); assert.equal(open()[0], false); // a press in the document's frame
-      more.click(); v.document.body.dispatchEvent(new v.window.Event("pointerdown", { bubbles: true })); assert.equal(open()[0], false);
-      more.click(); [...menu.querySelectorAll("button")].find((b) => b.textContent === "Move…").click();
-      assert.deepEqual([open()[0], v.document.activeElement.id], [false, "place"]);
+      assert.deepEqual([menu.matches(":popover-open"), item.isConnected, v.document.activeElement], [true, true, item]);
     });
     it("leaves the keyboard on the button that was pressed", async () => {
-      const v = await view(), history = v.button("History");
+      const v = await view(), history = v.document.querySelector(".edited");
       history.focus(); history.click();
-      assert.deepEqual([v.document.activeElement, history.isConnected, history.getAttribute("aria-pressed") ?? history.ariaPressed], [history, true, "true"]);
+      assert.deepEqual([v.document.activeElement, history.isConnected, history.getAttribute("aria-pressed")], [history, true, "true"]);
     });
   });
 
   it("somebody who may only read sees no way to change anything", async () => {
     const v = await view({ ...hello, role: "view" });
-    for (const name of ["Undo", "New draft", "Delete…", "Add picture", "Merge…"]) assert.equal(v.button(name), undefined, name);
-    assert.ok(v.button("History"));
+    for (const name of ["Undo", "New draft…", "Delete…", "Add picture", "Merge…"]) assert.equal(v.button(name), undefined, name);
+    assert.ok(v.history().length);
     v.net.receive({ t: "role", role: "edit" });
-    assert.ok(v.button("New draft"));
+    assert.ok(v.button("New draft…"));
     assert.equal(v.button("Delete…"), undefined);
     assert.equal(v.posted.at(-1).editable, true);
   });
@@ -590,11 +698,55 @@ describe("the viewer", () => {
     assert.deepEqual(JSON.parse(JSON.stringify(last)), { t: "merge", commit: true, answers: { "a.#text@1.2": "draft" } });
   });
 
+  it("a merge that comes too late is looked at again, and that is said", async () => {
+    const v = await view({ ...hello, draft: "short", drafts: [{ name: "short", merged: null }] });
+    const merge = { changes: { set: 1, insert: 0, move: 0, delete: 0 }, blended: [], conflicts: [], problem: null, recheck: [], people: [] };
+    const answer = async (more) => { v.net.receive({ t: "done", command: v.sent.at(-1).command, ok: true, text: "", ...more }); await tick(10); };
+    v.button("Merge…").click(); await answer({ merge });
+    assert.match(v.dialog().textContent, /Edited 1 part without a problem/);
+    v.button("Merge").click(); await answer({ ok: false, text: "changed" });
+    assert.match(v.toast(), /Look again/);
+    assert.equal(v.sent.at(-1).commit, false);
+    await answer({ merge });
+    v.button("Merge").click(); await answer({});
+    assert.deepEqual([v.net.address, v.toast()], ["plan", "Merged."]);
+  });
+
+  it("deleting is asked about first, and says what went wrong", async () => {
+    const v = await view();
+    v.button("Delete…").click();
+    assert.match(v.dialog().textContent, /Delete “Plan”\?.*For 30 days/);
+    v.button("Cancel").click(); await tick();
+    assert.deepEqual([v.dialog(), real(v.sent)], [null, []]);
+    v.button("Delete…").click(); v.submit("dialog footer"); await tick();
+    const { command, ...sent } = v.sent.at(-1);
+    same(sent, { t: "delete" });
+    v.net.receive({ t: "done", command, ok: false, text: "you may not" }); await tick();
+    assert.match(v.dialog().textContent, /you may not/);
+    v.submit("dialog footer"); await tick();
+    v.net.onEnd("This document was deleted."); await tick(5); // comes instead of an answer, or before it
+    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted.", null]);
+  });
+
+  it("colors: as the device has it, as somebody chooses, and as the page around it says above all", async () => {
+    const v = await view(hello, { around: true, list: true }), { documentElement: root } = v.document;
+    v.net.toList({ t: "list", me: "Mia", folders: [], docs: [], more: false, create: true });
+    assert.equal(root.dataset.theme, undefined);
+    v.button("Dark").click();
+    assert.deepEqual([root.dataset.theme, v.window.localStorage.getItem("theme")], ["dark", "dark"]);
+    v.fromHost({ artifacts: "theme", theme: "light" });
+    assert.deepEqual([root.dataset.theme, v.document.getElementById("you").disabled], ["light", true]);
+    v.fromHost({ artifacts: "theme", theme: null });
+    assert.equal(root.dataset.theme, "dark");
+    v.button("Like this device").click();
+    assert.deepEqual([root.dataset.theme, v.window.localStorage.getItem("theme")], [undefined, null]);
+  });
+
   it("a type's own viewer gets the data beside the view, always the present one, in the stricter kind of frame", async () => {
     const v = await view({ ...hello, type: "board", viewer: "a1", data: lines(["a", "b"]) });
     assert.equal(v.iframe().getAttribute("sandbox"), (await view()).iframe().getAttribute("sandbox"));
     await v.fromFrame({ artifact: "ready" });
-    same(v.posted.at(-1), { artifact: "show", view: "<p>old</p>", editable: true, theme: null, data: { t: ["a", "b"] }, pictures: { base: "", key: "" }, user: "Mia" });
+    same(core(v.posted.at(-1)), { artifact: "show", view: "<p>old</p>", editable: true, theme: null, data: { t: ["a", "b"] }, pictures: { base: "", key: "" }, user: "Mia" });
     assert.ok(!v.sent.some((m) => m.t === "problem")); // that is for documents whose scripts are part of them
     const { diffLines, sum } = await patches();
     const now = lines(["a", "c"]);
@@ -631,20 +783,20 @@ describe("the viewer", () => {
     const shown = (v) => { const { data, before, editable, changed } = v.posted.at(-1); return [before?.t ?? null, data.t, editable, changed ?? null]; };
 
     it("is offered in a draft, where the type's viewer can show it, and nowhere else", async () => {
-      const offered = async (more) => !!(await view({ ...draft, ...more })).button("What changed");
+      const offered = async (more) => !!(await view({ ...draft, ...more })).button("Changes");
       assert.deepEqual([await offered({}), await offered({ role: "view" }), await offered({ draft: "main" }), await offered({ type: "checklist" }), await offered({ type: "unheard-of" }), await offered({ merged: 3 })], [true, true, false, false, false, false]);
     });
 
     it("hands both versions to the viewer, follows them, and goes back to the draft alone", async () => {
       const v = await view(draft), frame = v.iframe(), own = draft.data;
       await v.fromFrame({ artifact: "ready" });
-      v.button("What changed").click();
+      v.button("Changes").click();
       assert.deepEqual(compares(v), [true]);
       same(shown(v), [null, ["a", "b"], true, null]); // until the answer is there
       v.net.receive({ ...effect, first: true, before: await from(own, lines(["a", "b", "m"])), data: await from(own, lines(["A", "b", "m"])), conflicts: 2 });
       same(shown(v), [["a", "b", "m"], ["A", "b", "m"], false, null]);
       assert.match(v.text(), /What merging this draft would change.*2 things were changed on both sides/);
-      assert.equal(v.button("What changed").getAttribute("aria-pressed"), "true");
+      assert.equal(v.button("Changes").getAttribute("aria-pressed"), "true");
       // The draft changes: first what everybody hears, then what it comes to. Only that is drawn.
       const { length } = v.posted, next = lines(["a", "c"]);
       v.net.receive({ t: "change", entry: entry(2, "bob"), title: "Plan", seq: 2, key: "k", view: null, data: await from(own, next), restart: false });
@@ -657,7 +809,7 @@ describe("the viewer", () => {
       v.net.receive({ ...effect, first: true, before: null, data: null, changes: { set: 0, insert: 0, move: 0, delete: 0 } });
       same(shown(v), [["a", "c"], ["a", "c"], false, null]);
       assert.match(v.text(), /would change nothing/);
-      v.button("What changed").click();
+      v.button("Changes").click();
       assert.deepEqual(compares(v), [true, false]);
       same(shown(v), [null, ["a", "c"], true, null]);
       v.net.receive({ ...effect, first: false, before: null, data: null }); // was on its way
@@ -667,7 +819,7 @@ describe("the viewer", () => {
 
     it("comes back by itself after a lost connection or a missed change, and ends with the merge", async () => {
       const v = await view(draft);
-      v.button("What changed").click();
+      v.button("Changes").click();
       v.net.receive({ ...effect, first: true, before: null, data: await from(draft.data, lines(["A", "b"])) });
       v.net.receive({ ...draft, seq: 5, data: lines(["a", "z"]) });
       assert.deepEqual(compares(v), [true, true]);
@@ -679,7 +831,7 @@ describe("the viewer", () => {
       same(shown(v), [["a", "z"], ["A", "z"], false, null]);
       v.net.receive({ t: "drafts", drafts: [{ name: "d", by: "ann", merged: 7 }] });
       same(shown(v), [null, ["a", "z"], false, null]);
-      assert.equal(v.button("What changed"), undefined);
+      assert.equal(v.button("Changes"), undefined);
       assert.match(v.text(), /has been merged/);
     });
 
@@ -712,9 +864,9 @@ describe("the viewer", () => {
     const { command, ...sent } = v.sent.at(-1);
     same(sent, { t: "command", name: "tick", input: { id: "a" } });
     v.net.receive({ t: "done", command, ok: false, text: "there is no item a" });
-    await tick();
+    await tick(5);
     same(v.posted.at(-1), { artifact: "done", n: 7, ok: false, text: "there is no item a" });
-    assert.match(v.text(), /there is no item a/);
+    assert.match(v.toast(), /there is no item a/);
   });
 
   it("what a type offers decides which buttons there are, not its name", async () => {
@@ -727,33 +879,43 @@ describe("the viewer", () => {
     const listed = async (folders, docs = [], more = false, create = true) => {
       const v = await view({ ...hello, folder: "Clients/Acme" }, { list: true });
       v.net.toList({ t: "list", me: "Mia", create, more, docs, folders: Object.entries(folders).map(([path, documents]) => ({ path, documents })) });
-      const folder = (name) => [...v.document.querySelectorAll("#list [aria-expanded]")].find((b) => b.querySelector("b").textContent === name);
-      const shown = () => [...v.document.querySelectorAll("#list .shelf b")].map((b) => b.textContent);
+      const folder = (name) => [...v.document.querySelectorAll("#list .shelf [aria-expanded]")].find((b) => b.querySelector(".ui-item-text").textContent === name);
+      const shown = () => [...v.document.querySelectorAll("#list .shelf .ui-item-text")].map((b) => b.textContent);
       return { ...v, folder, shown, count: (name) => folder(name)?.querySelector("small").textContent };
     };
     it("are a tree. What is in one is asked for when it is opened, once", async () => {
-      const v = await listed({ "": 1, "Clients/Acme/2027": 2, "Clients/Bolt": 30, "a 10": 1, "a 2": 1 }, [doc("top")]);
-      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", "TOP"]);
+      const some = Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`z ${n}`, 1])), zs = Object.keys(some); // with so many, none stands open by itself
+      const v = await listed({ "": 1, "Clients/Acme/2027": 2, "Clients/Bolt": 30, "a 10": 1, "a 2": 1, ...some }, [doc("top")]);
+      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", ...zs, "TOP"]);
       assert.equal(v.count("Clients"), "32"); // everything below it
       assert.deepEqual(v.net.asked, []);
       v.folder("Clients").click();
-      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", "Acme", "Bolt", "TOP"]);
+      assert.deepEqual(v.shown(), ["a 2", "a 10", "Clients", "Acme", "Bolt", ...zs, "TOP"]);
       v.folder("Bolt").click();
       assert.deepEqual(v.net.asked, [{ t: "folder", folder: "Clients" }, { t: "folder", folder: "Clients/Bolt" }]);
       assert.match(v.text(), /Loading/);
       v.net.toList({ t: "folder", folder: "Clients", first: true, docs: [], more: false });
       v.net.toList({ t: "folder", folder: "Clients/Bolt", first: true, docs: [doc("b2", "Clients/Bolt", 9), doc("b1", "Clients/Bolt", 8)], more: true });
-      assert.deepEqual(v.shown().slice(3), ["Acme", "Bolt", "B2", "B1", "TOP"]);
+      assert.deepEqual(v.shown().slice(3), ["Acme", "Bolt", "B2", "B1", ...zs, "TOP"]);
       v.button("Show more").click();
       v.button("Show more").click(); // it is on its way already
       assert.deepEqual(v.net.asked.slice(2), [{ t: "folder", folder: "Clients/Bolt", after: [8, "b1"] }]);
       v.net.toList({ t: "folder", folder: "Clients/Bolt", first: false, docs: [doc("b0", "Clients/Bolt", 7)], more: false });
-      assert.deepEqual(v.shown().slice(5), ["B2", "B1", "B0", "TOP"]);
+      assert.deepEqual(v.shown().slice(5), ["B2", "B1", "B0", ...zs, "TOP"]);
       v.folder("Clients").click(); v.folder("Clients").click();
-      assert.deepEqual([v.net.asked.length, v.shown().length], [3, 9]);
+      assert.deepEqual([v.net.asked.length, v.shown().length], [3, 14]);
+    });
+    it("stand open by themselves the first time, when there are only a few", async () => {
+      const v = await listed({ "": 1, A: 1, "B/C": 1 }, [doc("top")]);
+      assert.deepEqual(v.net.asked.map((m) => m.folder).sort(), ["A", "B", "B/C"]);
+      v.folder("A").click();
+      v.net.toList({ t: "list", me: "Mia", create: true, more: false, docs: [doc("top")], folders: [{ path: "", documents: 1 }, { path: "A", documents: 1 }, { path: "B/C", documents: 1 }] });
+      assert.equal(v.folder("A").getAttribute("aria-expanded"), "false"); // and then stay as somebody has left them
+      assert.equal(v.folder("C").getAttribute("aria-expanded"), "true");
     });
     it("follow the news: new, moved and gone documents, and folders that come and go with them", async () => {
       const v = await listed({ "": 1, Old: 1 }, [doc("top")]);
+      v.folder("Old").click();
       const news = async (m) => { v.net.toList(m); await tick(120); };
       await news({ t: "doc", doc: doc("n", "New/Deep", 5), was: null });
       assert.deepEqual([v.shown(), v.count("New")], [["New", "Old", "TOP"], "1"]);
@@ -778,9 +940,9 @@ describe("the viewer", () => {
       v.window.artifactViewer.go("plan");
       await tick(5);
       assert.deepEqual(v.shown(), ["Clients", "Acme"]);
-      assert.match(v.document.querySelector(".bar .title").textContent, /Clients \/ Acme/);
+      assert.match(v.document.querySelector(".bar .title").textContent, /ClientsAcme/);
       v.net.toList({ t: "folder", folder: "Clients/Acme", first: true, docs: [doc("plan", "Clients/Acme")], more: false });
-      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
+      assert.equal(v.document.querySelector("#list [aria-current=page] .ui-item-text").textContent, "PLAN");
       v.net.asked.length = 0;
       v.net.toList({ t: "list", me: "Mia", create: true, folders: [{ path: "Clients/Acme", documents: 2 }], docs: [], more: false });
       assert.deepEqual(v.shown(), ["Clients", "Acme", "PLAN"]);
@@ -788,69 +950,68 @@ describe("the viewer", () => {
       v.net.receive({ t: "place", folder: "" });
       assert.doesNotMatch(v.document.querySelector(".bar .title").textContent, /Clients/);
     });
-    it("a drawing leaves the keyboard where it was, and the words in the search", async () => {
+    it("a drawing leaves the keyboard where it was", async () => {
       const v = await listed({ "": 1, A: 1, B: 1 }, [doc("top")]);
-      v.folder("B").focus();
-      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
-      assert.equal(v.document.activeElement, v.folder("B"));
-      v.button("New").focus();
-      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
-      assert.equal(v.document.activeElement, v.button("New"));
-      const search = v.document.querySelector("[type=search]");
-      search.focus(); search.value = "acme";
-      v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
-      assert.deepEqual([v.document.activeElement === search, search.value], [true, "acme"]);
+      for (const at of [() => v.folder("B"), () => v.button("New document"), () => v.button("Search"), () => v.button("New document in B")]) {
+        at().focus();
+        v.net.toList({ t: "folder", folder: "A", first: true, docs: [], more: false });
+        assert.equal(v.document.activeElement, at());
+      }
     });
-    it("a search goes to the server, says where things are, and ends when it is empty", async () => {
-      const v = await listed({ "": 1, A: 1 }, [doc("top")]);
-      const search = v.document.querySelector("[type=search]");
-      const write = async (text) => { search.value = text; search.dispatchEvent(new v.window.Event("input", { bubbles: true })); await tick(230); };
-      await write("bol");
+    it("a search goes to the server, says where things are, and can do things too", async () => {
+      const v = await listed({ "": 1 }, [doc("top")]);
+      v.button("Search").click(); await tick();
+      assert.ok((await v.find("")).some((row) => row.startsWith("TOP")));
+      assert.deepEqual(v.net.asked, []); // what is there already
+      await v.find("bol");
       assert.deepEqual(v.net.asked, [{ t: "search", search: "bol" }]);
       v.net.toList({ t: "found", search: "bo", first: true, docs: [doc("late")], more: false }); // an answer to something else
-      assert.doesNotMatch(v.text(), /LATE/);
       v.net.toList({ t: "found", search: "bol", first: true, docs: [doc("bolt", "Clients/Bolt")], more: true });
-      assert.deepEqual(v.shown(), ["BOLT"]);
-      assert.match(v.document.querySelector("#list a").textContent, /Clients \/ Bolt/);
-      v.button("Show more").click();
-      assert.deepEqual(v.net.asked.at(-1), { t: "search", search: "bol", after: [1000, "bolt"] });
-      await write("");
-      assert.deepEqual(v.shown(), ["A", "TOP"]);
+      await tick();
+      assert.deepEqual([...v.dialog().querySelectorAll("[role=option]")].map((o) => o.textContent), ["BOLTClients / Bolt"]);
+      assert.match(v.dialog().textContent, /There are more/);
+      await v.pick("BOLT");
+      assert.equal(v.net.address, "bolt");
+      v.button("Search").click();
+      const asked = v.find("new doc"); await tick(130);
+      v.net.toList({ t: "found", search: "new doc", first: true, docs: [], more: false });
+      assert.deepEqual(await asked, ["New document"]);
+      await v.pick("New document");
+      assert.match(v.dialog().className, /make/);
     });
     it("a document is put into one from its bar, and only by those who may change it", async () => {
       const v = await listed({ "": 1, "Clients/Acme": 3 }, [doc("plan")]);
       v.window.artifactViewer.go("plan");
       await tick(5);
-      v.button("Move…").click();
-      const field = v.document.querySelector("#place");
-      assert.deepEqual([field.value, field.getAttribute("list"), [...v.document.querySelectorAll("#place-all option")].map((o) => o.value)], ["Clients/Acme", "place-all", ["Clients", "Clients/Acme"]]);
-      v.type("#place", "Clients/Bolt");
+      v.button("Move to…").click(); await tick();
+      assert.deepEqual(await v.find(""), ["Clients", "Clients / AcmeIt is here", "The top, in no folder"]);
+      assert.deepEqual(await v.find("Clients / Bolt"), ["Make the folder “Clients / Bolt”"]);
       v.net.answers = [{ ok: false, text: "you may not" }];
-      v.submit("#place"); await tick();
-      assert.match(v.text(), /you may not/);
-      v.submit("#place"); await tick();
-      assert.deepEqual([v.net.placed, v.document.querySelector("#panel").hidden], [["plan", "Clients/Bolt"], true]);
+      await v.pick("Make");
+      assert.match(v.toast(), /you may not/);
+      v.button("Move to…").click(); await tick();
+      await v.pick("The top");
+      assert.deepEqual([v.net.placed, v.toast(), v.dialog()], [["plan", ""], "Moved to the top.", null]);
       v.net.receive({ t: "role", role: "view" });
-      assert.equal(v.button("Move…"), undefined);
+      assert.equal(v.button("Move to…"), undefined);
     });
     it("one is renamed with all that is in it, however many calls that takes, and what stayed is said", async () => {
       const v = await listed({ "Clients/Acme": 150 });
-      v.folder("Clients").click();
-      v.document.querySelector("[aria-label='Move or rename Clients / Acme']").click();
-      assert.equal(v.document.querySelector("#folderpath").value, "Clients/Acme");
-      v.type("#folderpath", "Clients/Acme Ltd");
+      v.button("Move or rename Clients / Acme").click();
+      assert.equal(v.document.querySelector("[name=path]").value, "Clients/Acme");
+      v.type("[name=path]", "Clients/Acme Ltd");
       v.net.answers = [{ ok: true, moved: 100, stayed: 0, why: null, next: "m" }, { ok: true, moved: 48, stayed: 2, why: "you may only read them", next: null }];
-      v.submit("#folderpath"); await tick(5);
+      v.submit("[name=path]"); await tick(20);
       assert.deepEqual(v.net.moves, [["Clients/Acme", "Clients/Acme Ltd", ""], ["Clients/Acme", "Clients/Acme Ltd", "m"]]);
-      assert.match(v.document.querySelector("#toast").textContent, /Moved 148 documents\. 2 stayed: you may only read them/);
-      assert.equal((await listed({ A: 1 }, [], false, false)).document.querySelector(".edit"), null);
+      assert.match(v.toast(), /Moved 148 documents\. 2 stayed: you may only read them/);
+      assert.equal((await listed({ A: 1 }, [], false, false)).button("Move or rename A"), undefined);
     });
     it("a new document goes into the one that was opened last", async () => {
       const v = await listed({ "Clients/Acme": 1 });
-      v.folder("Clients").click();
-      v.button("New").click();
-      assert.equal(v.document.querySelector("#newfolder").value, "Clients");
-      v.type("#newtitle", "T"); v.submit("#newtitle"); await tick();
+      v.folder("Clients").click(); v.folder("Clients").click();
+      v.button("New document").click();
+      assert.equal(v.document.querySelector("select[name=folder]").value, "Clients");
+      v.type("[name=title]", "T"); v.submit("[name=title]"); await tick();
       assert.equal(v.net.made[0].folder, "Clients");
     });
   });
@@ -858,24 +1019,21 @@ describe("the viewer", () => {
   describe("a document's own address", () => {
     const items = { t: "list", me: "Mia", create: true, more: false, folders: [{ path: "", documents: 2 }], docs: ["plan", "notes"].map((name, i) => ({ name, type: "html", title: name.toUpperCase(), folder: "", drafts: [], updated: 9 - i, by: "ann", deleted: null, role: "edit" })) };
     const passWith = (claims) => `x.${btoa(JSON.stringify({ exp: 4e9, ...claims }))}.x`;
-    const listed = (v) => !v.document.getElementById("list").hidden;
-    const button = (v) => v.document.getElementById("fold");
+    const listed = (v) => !!v.document.querySelector("#list h1");
     it("opened by somebody themselves has the list beside the document, and goes along to the next one", async () => {
       const v = await view(hello, { address: `doc=plan&pass=${passWith({})}` });
       v.net.toList(items);
       assert.deepEqual([v.net.address, listed(v), v.window.location.hash], ["plan", true, "#doc=plan"]);
-      assert.equal(v.document.querySelector("#list a.on b").textContent, "PLAN");
-      assert.ok(v.button("Move…"));
+      assert.equal(v.document.querySelector("#list [aria-current=page] .ui-item-text").textContent, "PLAN");
+      assert.ok(v.button("Move to…"));
       [...v.document.querySelectorAll("#list a")].find((a) => /NOTES/.test(a.textContent)).click();
       assert.deepEqual([v.net.address, v.window.location.hash], ["notes", "#doc=notes"]); // a reload stays with it
-      v.document.querySelector(".back").click();
-      assert.equal(v.window.location.hash, "");
     });
     it("shows that document alone in a page around it, without the bar, and with a pass that is good for nothing else", async () => {
       for (const [what, options] of Object.entries({ framed: { address: "doc=plan", around: true }, "no bar": { address: "doc=plan&bar=0" }, limited: { address: `doc=plan&pass=${passWith({ doc: "plan" })}` } })) {
         const v = await view({ ...hello, folder: "Secret name" }, options);
-        assert.deepEqual([v.net.address, listed(v), button(v).hidden, v.net.toList], ["plan", false, true, undefined], what);
-        assert.equal(v.button("Move…") ?? v.document.querySelector(".back"), null, what);
+        assert.deepEqual([v.net.address, listed(v), v.document.getElementById("list"), v.net.toList], ["plan", false, null, undefined], what);
+        assert.equal(v.button("Move to…") ?? v.document.querySelector(".back, .unfold"), null, what);
         assert.doesNotMatch(v.text(), /Secret name/, what);
       }
     });
@@ -894,16 +1052,16 @@ describe("the viewer", () => {
     });
     it("the list can be put away and brought back, and this browser remembers it", async () => {
       const v = await view(hello, { address: "doc=plan" });
-      const state = (v) => [v.document.body.classList.contains("folded"), button(v).getAttribute("aria-expanded") ?? button(v).ariaExpanded];
-      assert.deepEqual([button(v).hidden, state(v)], [false, [false, "true"]]);
-      button(v).click();
-      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[true, "false"], "1"]);
+      const shell = (v) => v.document.getElementById("shell"), press = (v) => { v.document.body.dispatchEvent(new v.window.KeyboardEvent("keydown", { key: "[", bubbles: true })); };
+      assert.equal(shell(v).folded, false);
+      v.button("Hide the list").click();
+      assert.deepEqual([shell(v).folded, v.window.localStorage.getItem("ui-shell:artifacts")], [true, "1"]);
       v.net.toList(items); // news doesn't bring it back
-      assert.equal(state(v)[0], true);
-      button(v).click();
-      assert.deepEqual([state(v), v.window.localStorage.getItem("folded")], [[false, "true"], ""]);
-      assert.equal(state(await view(hello, { address: "doc=plan", folded: true }))[0], true);
-      assert.equal(state(await view(hello, { list: true, folded: true }))[0], false); // with no document there is nothing else to look at
+      assert.equal(shell(v).folded, true);
+      press(v);
+      assert.equal(shell(v).folded, false);
+      assert.equal(shell(await view(hello, { address: "doc=plan", folded: true })).folded, true);
+      assert.equal(shell(await view(hello, { list: true, folded: true })).folded, false); // with no document there is nothing else to look at
     });
   });
 
@@ -911,19 +1069,19 @@ describe("the viewer", () => {
     const listed = async (create, options = {}) => { const v = await view(hello, { list: true, ...options }); v.net.toList({ t: "list", me: "Mia", folders: [], docs: [], more: false, create }); return v; };
     it("is offered only to those who may make one", async () => {
       const [may, mayNot] = [await listed(true), await listed(false)];
-      assert.ok(may.button("New"));
-      assert.equal(mayNot.button("New"), undefined);
-      assert.match(mayNot.text(), /Ask an agent/);
+      assert.ok(may.button("New document"));
+      assert.equal(mayNot.button("New document"), undefined);
+      assert.match(mayNot.text(), /Ask an agent to create one/);
     });
     it("gets a name from its title, another one when that is taken, and opens", async () => {
       const v = await listed(true);
-      v.button("New").click();
-      assert.deepEqual([...v.document.querySelectorAll("[name=newtype]")].map((r) => r.value), ["html", "slides", "app", "checklist", "board"]);
-      assert.equal(v.document.querySelector("textarea"), null); // no agent, so nothing about one
-      v.type("#newtitle", "Café plan: Año 2027!");
+      v.button("New document").click();
+      assert.deepEqual([...v.document.querySelectorAll("[name=type]")].map((r) => r.value), ["html", "slides", "app", "checklist", "board"]);
+      assert.equal(v.button("Ask for a first version"), undefined); // no agent, so nothing about one
+      v.type("[name=title]", "Café plan: Año 2027!");
       v.document.querySelector("[value=checklist]").checked = true;
       v.net.answers = [{ ok: false, code: "exists", text: "taken" }];
-      v.submit("#newtitle");
+      v.submit("[name=title]");
       await tick();
       assert.deepEqual(v.net.made.map((d) => [d.type, d.title]), [["checklist", "Café plan: Año 2027!"], ["checklist", "Café plan: Año 2027!"]]);
       assert.equal(v.net.made[0].name, "cafe-plan-ano-2027");
@@ -932,58 +1090,50 @@ describe("the viewer", () => {
     });
     it("in a script without plain letters gets a name too, and a refusal is shown", async () => {
       const v = await listed(true);
-      v.button("New").click();
-      v.type("#newtitle", "計画");
+      v.button("New document").click();
+      v.type("[name=title]", "計画");
       v.net.answers = [{ ok: false, code: "not_allowed", text: "your pass doesn't let you" }];
-      v.submit("#newtitle");
+      v.submit("[name=title]");
       await tick();
       assert.match(v.net.made[0].name, /^html-[0-9a-f]{6}$/);
       assert.match(v.text(), /your pass doesn't let you/);
       assert.equal(v.net.address, undefined);
     });
-    it("can be asked of the agent, which makes it, and the conversation goes along", async () => {
+    it("can be filled by the agent, which is asked about it in the chat beside it", async () => {
       const v = await listed(true, { agent: "Helper" });
-      v.button("New").click();
-      v.type("#newwords", "A packing list");
-      v.submit("#newwords");
-      const { run, request, origin } = v.told.at(-1);
+      v.button("New document").click();
+      v.type("[name=title]", "A packing list");
+      v.button("Ask for a first version").click(); await tick(10);
+      assert.equal(v.net.made[0].name, "a-packing-list");
+      const { request, origin } = v.told.filter((m) => m.artifacts === "agent").at(-1);
       assert.equal(origin, HOST);
-      same(request, { conversation: request.conversation, text: "A packing list", document: null, selection: null });
-      assert.equal(v.net.made, undefined);
-      v.fromHost({ artifacts: "agent", run, event: { type: "open", document: "packing" } });
-      await tick(5);
-      assert.equal(v.net.address, "packing");
-      v.fromHost({ artifacts: "agent", run, event: { type: "text", text: "Here it is." } });
-      v.fromHost({ artifacts: "agent", run, end: true });
-      assert.match(v.document.querySelector("#panel").textContent, /A packing list.*Here it is\./);
-      v.type("#panel textarea", "Add socks");
-      v.submit("#panel textarea");
-      assert.deepEqual([v.told.at(-1).request.conversation, v.told.at(-1).request.document.address], [request.conversation, "packing"]);
+      same([request.text, request.document?.address ?? null], ["Make a first version of “A packing list”.", "a-packing-list"]);
+      assert.deepEqual(v.log(), [["mine", "Make a first version of “A packing list”."]]);
     });
   });
 
   describe("the agent beside a document", () => {
     const talking = async (first = hello) => {
       const v = await view(first, { agent: "Helper" });
-      v.button("Chat").click();
-      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
-      v.say = (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); return v.told.at(-1); };
+      v.chat();
+      v.say = (text) => { v.write(text); return v.told.filter((m) => m.artifacts === "agent").at(-1); };
       v.event = (run, event) => v.fromHost({ artifacts: "agent", run, event });
       return v;
     };
     it("isn't there without an adapter, and an address alone doesn't make one", async () => {
-      assert.equal((await view()).button("Chat"), undefined);
-      const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]"), { url: "http://localhost:8799/view#agent=Helper", runScripts: "outside-only" });
+      assert.equal((await view()).dock(), "");
+      const dom = new JSDOM(file("view.html").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]"), { url: "http://localhost:8799/view#agent=Helper", runScripts: "outside-only", pretendToBeVisual: true });
       open.push(dom);
+      complete(dom.window);
       dom.window.artifactRecording = { list() {}, open: (_a, fn) => { fn(structuredClone(hello)); return { send() {}, close() {} }; }, fill() {} };
-      dom.window.eval(file("viewer.js"));
+      dom.window.eval(files["viewer.js"]);
       dom.window.artifactViewer.go("plan");
-      assert.equal([...dom.window.document.querySelectorAll("button")].some((b) => b.getAttribute("aria-label") === "Chat"), false);
+      assert.equal(dom.window.document.getElementById("dock").textContent, "");
     });
     it("gets the words, the document and what is selected, and shows what comes back", async () => {
       const v = await talking();
       await v.fromFrame({ artifact: "selected", ids: ["a", 5, "b"], text: "old words" });
-      assert.match(v.text(), /About “old words”/);
+      assert.match(v.text(), /“old words”/);
       const { run, request } = v.say("Make it shorter");
       same(request, { conversation: request.conversation, text: "Make it shorter", document: { address: "plan", type: "html", title: "Plan", version: 1 }, selection: { ids: ["a", "b"], text: "old words" } });
       v.event(run, { type: "activity", text: "Reading" });
@@ -1016,12 +1166,12 @@ describe("the viewer", () => {
       same(v.told.at(-1), { artifacts: "agent-stop", run, origin: HOST });
       v.event(run, { type: "text", text: "Chapter 1" });
       assert.deepEqual(v.log().at(-1), ["note", "Stopped."]);
-      assert.equal(v.button("Send").hidden, false);
+      assert.equal(v.document.querySelector("ui-composer").busy, false);
     });
     it("a failure is said, and one can go on", async () => {
       const v = await talking();
       const { run } = v.say("x");
-      assert.equal(v.button("Send").hidden, true);
+      assert.equal(v.document.querySelector("ui-composer").busy, true);
       v.fromHost({ artifacts: "agent", run, end: true, error: "no credit" });
       assert.match(v.log().at(-1).join(), /^failed,.*no credit/);
       assert.ok(v.say("again").run !== run);
@@ -1050,27 +1200,54 @@ describe("the viewer", () => {
       v.say("secret plans");
       assert.ok(!JSON.stringify(v.posted.slice(posted)).includes("secret plans"));
     });
-    it("one that has no document yet is found again under New, with its question", async () => {
+    it("what it asks while nobody is looking is said, and is there to answer", async () => {
+      const v = await talking();
+      const { run } = v.say("Something nice");
+      v.button("Close").click();
+      v.event(run, { type: "question", text: "For whom?", options: ["Leo"] });
+      v.fromHost({ artifacts: "agent", run, end: true }); await tick(5);
+      assert.match(v.toast(), /Helper asks: For whom\?/);
+      v.chat();
+      v.button("Leo").click();
+      assert.equal(v.told.at(-1).request.text, "Leo");
+    });
+    it("one that has no document yet is there where none is open, and goes along with what comes of it", async () => {
       const v = await view(hello, { list: true, agent: "Helper" });
       v.net.toList({ t: "list", me: "Mia", folders: [], docs: [], more: false, create: true });
-      v.button("New").click();
-      v.type("#newwords", "Something nice"); v.submit("#newwords");
-      const { run } = v.told.at(-1);
+      assert.match(v.dock(), /Ask for something new/);
+      v.chat(); v.write("Something nice");
+      const { run, request } = v.told.at(-1);
+      same(request, { conversation: request.conversation, text: "Something nice", document: null, selection: null });
       v.button("Close").click();
       v.fromHost({ artifacts: "agent", run, event: { type: "question", text: "For whom?", options: ["Leo"] } });
       v.fromHost({ artifacts: "agent", run, end: true });
-      assert.match(v.document.querySelector("#toast").textContent, /Helper asks: For whom\?/);
-      v.button("New").click();
-      v.button("Back to the chat").click();
-      v.button("Leo").click();
-      assert.equal(v.told.at(-1).request.text, "Leo");
+      v.chat(); v.button("Leo").click();
+      const next = v.told.at(-1);
+      assert.equal(next.request.conversation, request.conversation);
+      v.fromHost({ artifacts: "agent", run: next.run, event: { type: "open", document: "packing" } });
+      await tick(5);
+      assert.equal(v.net.address, "packing");
+      assert.deepEqual(v.log().map(([, text]) => text), ["Something nice", "For whom?", "Leo"]);
+      v.window.artifactViewer.go(null); v.chat();
+      assert.equal(v.log().length, 1); // the next one begins anew
+    });
+    it("what it has made opens where the conversation is, and the conversation goes along", async () => {
+      const v = await talking();
+      const { run, request } = v.say("A packing list");
+      v.event(run, { type: "open", document: "packing" }); await tick(5);
+      assert.equal(v.net.address, "packing");
+      v.event(run, { type: "text", text: "Here it is." });
+      v.fromHost({ artifacts: "agent", run, end: true });
+      assert.deepEqual(v.log(), [["mine", "A packing list"], ["theirs", "Here it is."]]);
+      const next = v.say("Add socks");
+      assert.deepEqual([next.request.conversation, next.request.document.address], [request.conversation, "packing"]);
     });
     it("somebody who may only read can ask too, and what is typed stays when the document changes", async () => {
       const v = await talking({ ...hello, role: "view" });
       v.type("#panel textarea", "half a sent");
       v.net.receive({ t: "change", entry: entry(2, "ann"), title: "Plan 2", seq: 2, key: "k2", view: full("<p>new</p>"), data: null, restart: false });
       assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
-      v.button("History").click();
+      v.history();
       v.button("Chat").click();
       assert.equal(v.document.querySelector("#panel textarea").value, "half a sent");
     });
@@ -1079,13 +1256,12 @@ describe("the viewer", () => {
   describe("the chat of the server", () => {
     const chatting = async (chat = { name: "Claude Code" }, first = hello) => {
       const v = await view(first, { chat });
-      v.log = () => [...v.document.querySelectorAll(".talk p")].map((p) => [p.className, p.textContent]);
-      v.say = async (text) => { v.type("#panel textarea", text); v.submit("#panel textarea"); await tick(5); };
+      v.say = async (text) => { v.write(text); await tick(5); };
       return v;
     };
     it("is there when the server has one, says who answers, and sends along what was said before", async () => {
       const v = await chatting();
-      v.button("Chat").click();
+      v.chat();
       assert.match(v.log()[0].join(), /^note,Claude Code answers here\./);
       v.net.reply = async function* () { yield { type: "activity", text: "Reading plan" }; yield { type: "text", text: "\n\n" }; yield { type: "text", text: "Do" }; yield { type: "text", text: "ne." }; };
       await v.say("Make it shorter");
@@ -1102,7 +1278,7 @@ describe("the viewer", () => {
     });
     it("Stop ends the request, and nothing it says after that is shown", async () => {
       const v = await chatting();
-      v.button("Chat").click();
+      v.chat();
       v.net.reply = async function* (_r, signal) { yield { type: "text", text: "Once" }; await new Promise((r) => signal.addEventListener("abort", r)); yield { type: "text", text: " upon" }; };
       await v.say("Write a book");
       v.button("Stop").click();
@@ -1112,47 +1288,43 @@ describe("the viewer", () => {
     });
     it("stays open from one document to the next, with a conversation for each", async () => {
       const v = await chatting();
-      let narrow = false;
-      v.window.matchMedia = () => ({ matches: narrow });
-      v.button("Chat").click();
+      v.chat();
       await v.say("About the plan");
       v.window.artifactViewer.go("other");
       await tick(5);
-      assert.equal(v.document.querySelector("#panel h3").textContent, "Chat");
+      assert.equal(v.document.querySelector("#panel [role=tab][aria-selected=true]").textContent, "Chat");
       assert.equal(v.log().length, 1); // only who answers
       assert.notEqual(v.document.activeElement.tagName, "TEXTAREA");
       v.window.artifactViewer.go("plan");
       await tick(5);
       assert.deepEqual(v.log()[0], ["mine", "About the plan"]);
-      narrow = true; // there it would lie on top of the document
+      v.window.innerWidth = 390; // there it would lie on top of the document
       v.window.artifactViewer.go("other");
       assert.equal(v.document.querySelector("#panel").hidden, true);
-      narrow = false;
+      v.window.innerWidth = 1280;
       v.window.artifactViewer.go("plan");
       assert.equal(v.document.querySelector("#panel").hidden, true); // it was closed
     });
     it("says what is wrong when the one that was asked for isn't there, and takes no words", async () => {
       const v = await chatting({ name: "Chat", problem: "ARTIFACTS_CHAT is codex. It needs the helper." });
-      v.button("Chat").click();
+      v.chat();
       assert.deepEqual(v.log(), [["failed", "ARTIFACTS_CHAT is codex. It needs the helper."]]);
       assert.equal(v.document.querySelector("#panel textarea"), null);
     });
     it("isn't there without one, when the page around says no, and gives way to that page's agent", async () => {
-      assert.equal((await chatting({ name: null })).button("Chat"), undefined);
-      assert.equal((await view(hello, { chat: { name: "Claude Code" }, address: "doc=plan&chat=0" })).button("Chat"), undefined);
+      assert.equal((await chatting({ name: null })).dock(), "");
+      assert.equal((await view(hello, { chat: { name: "Claude Code" }, address: "doc=plan&chat=0" })).dock(), "");
       const v = await view(hello, { chat: { name: "Claude Code" }, agent: "Helper" });
-      v.button("Chat").click();
-      v.type("#panel textarea", "x"); v.submit("#panel textarea");
+      v.chat();
+      v.write("x");
       assert.deepEqual([v.net.requests.length, v.told.at(-1).request.text], [0, "x"]);
     });
     it("what it did for the reader can be undone by them in the history, and what it did for others can't", async () => {
       const did = (seq, who, more) => ({ ...entry(seq, who), ...more });
       const v = await chatting(undefined, { ...hello, seq: 4, history: [entry(1, "ann"), did(2, "Claude Code", { chat: true, for: "Mia" }), did(3, "Claude Code", { chat: true, for: "Leo" }), did(4, "Claude", { for: "Mia" })] });
-      v.button("History").click();
       const offers = [];
       for (const at of [2, 3]) {
-        v.button("History").click(); if (!v.document.querySelector(".history")) v.button("History").click();
-        v.document.querySelectorAll(".history button")[4 - at].click();
+        v.history()[4 - at].click();
         await tick();
         offers.push(!!v.button("Undo this change"));
       }
