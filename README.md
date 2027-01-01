@@ -61,7 +61,7 @@ export default { fetch: app.fetch };
 
 ## Integrate it
 
-`npm run pack` makes `artifacts-0.3.0.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-0.3.0.tgz`. It has no dependencies.
+`npm run pack` makes `artifacts-<version>.tgz` here. It isn't in the repository. Install it wherever you need it: `npm install <path to>/artifacts-<version>.tgz`. It has no dependencies.
 
 ### 1. Give it a place to run
 
@@ -426,8 +426,9 @@ If you would rather decide yourself, put it in the pass: `passFor(user, { grant:
 `cutOff` ends what a user or an agent has in every space, whichever one the client is for, and in spaces that are new later. A user's agents end with them.
 
 - **Passes from before stop working.** New ones work, from the next second on, so stop making them first. Where the server runs in many places at once, as on Cloudflare, each of them notices within ten seconds.
-- **What they have open closes**: documents, the list, and an agent's `artifact_wait`. An open chat of the [chat component](#the-chat-of-this-server) stays on their screen until their pass runs out, but nothing answers in it any more.
-- **Two addresses need no pass and live on.** A picture's works until the end of the next day, for whoever has it. One for sending a picture to a document works once, for ten minutes at most.
+- **What they have open closes**: documents, the list, and an agent's `artifact_wait`. An open chat of the [chat component](#the-chat-of-this-server) closes with the next thing they do in it. Until then it shows what it did, and an answer that was being written is finished there.
+- **The addresses they got stop working**: the ones of pictures, and those for sending a picture to a document. Whoever else has such a document open gets new ones, and an app with pictures in it starts anew for that.
+- **Clocks count.** If the machine that signs passes is ahead of the server, by up to the 30 seconds that are allowed, a pass from just before counts as one from after.
 - **Documents stay shared with them.** Take them off with `share` if they may get passes again.
 - **If two of your users have one ID** in different spaces, both are cut off. Give them different ones.
 
