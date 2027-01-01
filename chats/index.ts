@@ -10,7 +10,7 @@ import type { Agent } from "chat-component/agents";
 import { serveChat } from "chat-component/server";
 import type { ChatEnv, Person, Served, Tool } from "chat-component/server";
 import { doing, LEFT_OUT, setting } from "../chat/work";
-import { mayChat } from "../src/chat";
+import { mayChat, presence } from "../src/chat";
 import { Artifacts } from "../src/client";
 import type { ArtifactsEnv } from "../src/env";
 import { CHAT, openPass, signPass } from "../src/pass";
@@ -85,16 +85,15 @@ export function serveChats({ path = "/chat", mount = "", documents, ready = (env
       // A run of its own for each answer, because what it read for an earlier one may have changed since.
       const session = new Artifacts({ url: base, secret: env.ARTIFACTS_SECRET, space: pass.space, fetch: (request) => documents(request, env) })
         .as({ agent: CHAT, name: agent, for: { id: pass.sub, name: pass.name, groups: pass.groups }, session: crypto.randomUUID().slice(0, 8) }, { max: "edit", document: pass.doc, grant: pass.grant, share: pass.share });
-      // Others see it at work in a document for a minute after its last call, so it says when it has finished. If it can't any more, the minute does it.
-      const touched = new Set<string>(); // also where it was refused something, because it was there
-      over.addEventListener("abort", () => { for (const artifact of touched) session.call("artifact_wait", { artifact, seconds: 1, done: true }).catch(() => {}); });
+      const here = presence(session);
+      over.addEventListener("abort", () => { here.finished(); });
       let opened = false;
       return (await session.tools()).filter((t) => !LEFT_OUT.has(t.name)).map(({ name, description, input_schema: input }) => ({
         name, description, input, title: (asked) => doing(name, asked),
         async run(asked) {
           await still();
-          const { ok, code, text, note } = await session.call(name, asked), about = (asked as { artifact?: unknown } | null)?.artifact;
-          if (typeof about === "string") touched.add(about);
+          const { ok, code, text, note } = await session.call(name, asked);
+          here.in(asked);
           // The page shows the first document that is made.
           const event = ok && name === "artifact_create" && !opened ? { name: "open", detail: { document: (asked as { artifact: string }).artifact } } : undefined;
           if (event) opened = true;
