@@ -160,6 +160,8 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     return `<h1>${escape(this.title(doc))}</h1><div class="grid"><table><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
   },
 
+  compares: true,
+
   css: `
 body{padding:0 0 var(--room,0px)}h1{font-size:13px;line-height:20px;font-weight:500;margin:0;padding:8px 16px;border-bottom:1px solid var(--line)}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.grid{overflow-x:auto;min-height:calc(100dvh - 37px - var(--room,0px))}
 table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}

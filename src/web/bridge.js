@@ -204,6 +204,7 @@
     /** Agents can't see the page. If a slide holds more than fits, this is how they hear of it. */
     let told = "";
     const crowded = () => {
+      if (lit?.two) return; // what was there before takes room that the document itself doesn't
       const full = [...document.querySelectorAll("[data-fit]")].filter((el) => el.scrollHeight > el.clientHeight + 2).map((el) => el.dataset.id);
       const text = full.length ? `There is more on ${full.length === 1 ? "slide" : "slides"} ${full.slice(0, 10).join(", ")} than fits.` : "";
       if (text !== told) tell({ artifact: "crowded", text: told = text });
@@ -256,7 +257,7 @@
     /** Where one is in a long text: a stroke for each heading, which open up into their words. */
     let heads = [];
     const drawOutline = () => {
-      const read = text(), now = read && at === null ? [...read.querySelectorAll("h2")].filter((el) => el.textContent.trim()) : [];
+      const read = text(), now = read && at === null ? [...read.querySelectorAll("h2")].filter((el) => el.textContent.trim() && !el.closest("[data-gone]")) : [];
       const fits = now.length > 2 && innerWidth >= 840 && document.documentElement.scrollHeight > innerHeight * 1.15;
       outline.hidden = !fits;
       if (!fits) { heads = []; outline.replaceChildren(); return; }
@@ -282,14 +283,105 @@
     addEventListener("scroll", follow, { passive: true });
     addEventListener("resize", redraw);
 
-    /** What an earlier version's own change was. It stays marked for as long as that is on show. */
-    const light = (now) => {
-      const before = JSON.stringify(lit?.ids);
-      lit = now ?? null;
+    // ---- What is different from before, marked in the page. Only ever text and elements that a view has made, never markup from a text. ----
+    /** What to take out of one text and put into the other, as [where in the new one, until where, what was there], or null when it is too much to go through. */
+    const between = (before, now) => {
+      const split = (t) => t.split(/(\s+)/).filter(Boolean), a = split(before), b = split(now);
+      let start = 0, end = 0;
+      while (start < a.length && start < b.length && a[start] === b[start]) start++;
+      while (end < a.length - start && end < b.length - start && a.at(-1 - end) === b.at(-1 - end)) end++;
+      const A = a.slice(start, a.length - end), B = b.slice(start, b.length - end), n = A.length, m = B.length;
+      if (n * m > 1e6) return null;
+      const long = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+      for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) long[i][j] = A[i] === B[j] ? long[i + 1][j + 1] + 1 : Math.max(long[i + 1][j], long[i][j + 1]);
+      const steps = [];
+      let at = b.slice(0, start).join("").length, step = null, kept = "";
+      for (let i = 0, j = 0; i < n || j < m;) {
+        if (i < n && j < m && A[i] === B[j]) { kept += A[i]; at += A[i].length; i++; j++; continue; }
+        // A space that stayed between two changes belongs to both, so that they read as one.
+        if (step && /^\s*$/.test(kept)) step.was += kept; else steps.push(step = { from: at, to: at, was: "" });
+        kept = "";
+        if (j < m && (i === n || long[i][j + 1] >= long[i + 1][j])) at += B[j++].length; else step.was += A[i++];
+        step.to = at;
+      }
+      return steps;
+    };
+    /** Marks the words that came, and puts in those that went. False when it isn't the words that are different. */
+    const words = (el, before) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), nodes = [];
+      for (let at = 0; walk.nextNode(); at += walk.currentNode.length) nodes.push({ node: walk.currentNode, at, end: at + walk.currentNode.length });
+      const now = nodes.map(({ node }) => node.data).join(""), steps = now === before ? null : between(before, now);
+      if (!steps) return false;
+      for (const { from, to, was } of steps.reverse()) { // from the end, so that the places before stay right
+        let first = null;
+        const last = from + now.slice(from, to).trimEnd().length;
+        for (const { node, at, end } of [...nodes].reverse()) {
+          const [a, b] = [Math.max(from, at) - at, Math.min(last, end) - at];
+          if (a >= b || !node.data.slice(a, b).trim()) continue;
+          if (b < node.length) node.splitText(b);
+          const piece = a ? node.splitText(a) : node;
+          first = make("ins", { "data-new": "" });
+          piece.replaceWith(first); first.append(piece);
+        }
+        if (!was.trim()) continue;
+        // The space around it is nobody's change, so it isn't struck out.
+        const gone = [/^\s/.test(was) && " ", make("del", { "data-old": "" }, was.trim()), !first && /\s$/.test(was) && " "].filter(Boolean);
+        const here = first ? null : nodes.find(({ at, end }) => from >= at && from < end) ?? nodes.at(-1);
+        if (first) first.before(...gone); else if (!here) el.append(...gone); else if (from === here.at) here.node.before(...gone); else if (from >= here.end) here.node.after(...gone); else here.node.splitText(from - here.at).before(...gone);
+      }
+      return true;
+    };
+    const partsOf = (id, root = document) => [...root.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)];
+    const placed = (el) => ["absolute", "fixed"].includes(getComputedStyle(el).position);
+    /** Puts back what is no longer there, struck out, after what it came after. It is only a picture of it: nobody can press, pick or type in it. */
+    const ghosts = (old) => {
+      const here = new Map();
+      const now = (el) => here.get(el) ?? (el.dataset?.id ? partsOf(el.dataset.id).find((x) => x.nodeName === el.nodeName) : undefined);
+      const beside = (el, way) => { for (let x = el[way]; x; x = x[way]) { const found = now(x); if (found) return found; } return null; };
+      const columns = new Set(); // those that have gone, by their head
+      const gone = [...old.querySelectorAll("[data-id]")].filter((el) => !partsOf(el.dataset.id).length);
+      for (const el of gone.filter((el) => !gone.includes(el.parentElement.closest("[data-id]"))).slice(0, 300)) {
+        const copy = document.importNode(el, true), before = beside(el, "previousElementSibling"), after = before ? null : beside(el, "nextElementSibling"), parent = el.parentElement.closest("[data-id]");
+        for (const x of copy.querySelectorAll("[data-id]")) if (partsOf(x.dataset.id).length) x.remove(); // that has only moved
+        for (const x of [copy, ...copy.querySelectorAll("*")]) { for (const { name } of [...x.attributes]) if (/^(id|contenteditable|tabindex|data-(id|edit|plain|source|slide|fit|read|command.*))$/.test(name)) x.removeAttribute(name); if ("disabled" in x) x.disabled = true; }
+        copy.dataset.gone = "";
+        if (before) before.after(copy); else if (after) after.before(copy); else if (parent && now(parent)) now(parent).append(copy); else continue;
+        // Where everything has a place of its own, the old one can be anywhere by now.
+        if (placed(copy)) { copy.remove(); continue; }
+        here.set(el, copy);
+        const row = copy.closest("table")?.querySelector("tr");
+        if (row && copy.nodeName === "TR") [...copy.children].forEach((cell, i) => cell.toggleAttribute("data-number", !!row.children[i]?.hasAttribute("data-number")));
+        if (row && copy.parentElement === row) columns.add(copy);
+      }
+      // A row that is new never had that column, and without a place for it the rest would stand under the wrong heads.
+      for (const head of columns) {
+        const row = head.parentElement, at = [...row.children].indexOf(head);
+        for (const other of head.closest("table").querySelectorAll("tr")) if (other.children.length < row.children.length && !("gone" in (other.children[at]?.dataset ?? {}))) other.insertBefore(make("td", { "data-gone": "" }), other.children[at] ?? null);
+      }
+    };
+
+    /**
+     * What an earlier version's own change was, or what a draft would change. It stays marked for as long as that is on show.
+     * With was, the view before that: down to the words. Without, the parts.
+     */
+    const light = (now, was) => {
+      const before = lit?.key;
+      lit = now ? { ...now, two: was !== undefined } : null;
       for (const el of document.querySelectorAll("[data-lit]")) delete el.dataset.lit;
-      const all = (lit?.ids ?? []).flatMap((id) => [...document.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)]).filter((el) => !el.querySelector("[data-id]"));
-      for (const el of all) { el.style.setProperty("--who", lit.color); el.dataset.lit = ""; }
-      if (all[0] && before !== JSON.stringify(lit.ids)) all[0].scrollIntoView({ block: "center" });
+      if (!lit) return;
+      const old = was === undefined ? null : new DOMParser().parseFromString(`<body>${was}</body>`, "text/html").body;
+      const all = lit.ids.flatMap((id) => partsOf(id)).filter((el) => !el.querySelector("[data-id]"));
+      for (const el of all) {
+        el.style.setProperty("--who", lit.colors?.[el.dataset.id] ?? lit.color);
+        const then = old && partsOf(el.dataset.id, old).find((x) => !x.querySelector("[data-id]"));
+        // Something with a place and a size of its own has no room for what was there.
+        if (!old || placed(el) || !words(el, then?.textContent ?? "")) el.dataset.lit = "";
+      }
+      if (old) ghosts(old);
+      const first = document.querySelector("[data-lit],[data-new],[data-old],[data-gone]");
+      if (!first || before === lit.key) return;
+      const { top, bottom } = first.getBoundingClientRect();
+      if (lit.key !== "draft" || bottom < 0 || top > innerHeight) first.scrollIntoView({ block: "center" });
     };
     /** Whose change it is that has just come in, over the first part of it, while that lights up. */
     let flag = null;
@@ -455,7 +547,7 @@
       if (m.changed) mark(m.changed, m.color);
       roomy(m);
       around = { marks: Array.isArray(m.marks) ? m.marks : [], asks: m.asks === true, keys: m.keys ?? "" };
-      light(m.lit);
+      if (!editing) light(m.lit, m.was);
       if (m.changed && !own.running) sign(m.changed, m.by, m.color);
       redraw();
       if (!begun) { begun = true; measure(); new ResizeObserver(redraw).observe(document.body); }
