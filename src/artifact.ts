@@ -327,6 +327,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const end = Math.min(Date.now() + seconds * 1000, caller.until);
     const from = this.store.seq; // for an agent that has never been here, only what happens from now on is news
     for (;;) {
+      if (this.live.hasEnded(caller)) return { ok: false, code: "not_allowed", text: "Your access has ended.", note: null };
       if (this.role(caller) && !this.store.get("deleted")) this.live.active(who, draft, "artifact_wait", finished);
       const done = this.guarded(() => {
         if (!this.role(caller) && Date.now() < end) return ""; // somebody may be about to create it, or to give access
@@ -632,7 +633,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
   }
   private get folder(): string { return this.store.get("folder") ?? ""; }
 
-  hangUp(sub: string): void { this.live.hangUp(sub); }
+  hangUp(sub: string, before = Date.now()): void { this.live.hangUp(sub, before); }
 
   info(caller: Caller): Info | null {
     const role = this.role(caller);
