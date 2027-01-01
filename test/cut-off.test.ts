@@ -173,3 +173,23 @@ it("a document that heard of it refuses their older pass at once, whatever a ser
   expect((await ask(token, "/v1/documents/plan/content")).status).toBe(404);
   expect((await ask(await pass(a, { sub: ann }, -1000), "/v1/documents/plan/content")).status).toBe(200);
 });
+
+it("taking somebody off a document ends their addresses there too, by name, by group and for everyone, and others get new ones", async () => {
+  const [a] = spaces("a") as [string], look = await pictured(a, "plan"), host = inSpace(a);
+  const sub = (name: string) => `${a}-${name}`, kims = await look(await pass(a, { sub: sub("kim") }));
+  await host.share("plan", { members: { [`user:${sub("kim")}`]: "view", [`user:${sub("ann")}`]: "edit", "group:board": "edit" } });
+  const ways: [object, object][] = [[{ sub: sub("leo") }, { everyone: null }], [{ sub: sub("ann") }, { members: { [`user:${sub("ann")}`]: null } }], [{ sub: sub("bob"), groups: ["board"] }, { members: { "group:board": null } }]];
+  for (const [who, change] of ways) {
+    const token = await pass(a, who), theirs = await look(token), had = theirs.address(), times = kims.hellos.length;
+    const ticket = /"(http[^"]+)"/.exec((await (await ask(token, "/v1/tools/artifact_image", { method: "POST", body: JSON.stringify({ artifact: "plan" }) })).json() as any).text)![1]!;
+    theirs.close(); // only the addresses are left
+    expect(await shows(had)).toBe(200);
+    await host.share("plan", change);
+    await until(() => kims.hellos.length > times);
+    expect([await shows(had), await shows(kims.address()), (await SELF.fetch(ticket, { method: "POST", body: PNG })).status], JSON.stringify(change)).toEqual([404, 200, 400]);
+  }
+  // Sharing with more people, or another role, leaves all as it is.
+  const [before, times] = [kims.address(), kims.hellos.length];
+  await host.share("plan", { members: { "user:new": "edit", [`user:${sub("kim")}`]: "edit" } });
+  expect([await shows(before), kims.hellos.length]).toEqual([200, times]);
+});
