@@ -482,6 +482,11 @@ describe("the bridge inside the frame", () => {
 describe("the viewer", () => {
   const entry = (seq, who, what = "1 edited") => ({ seq, who, kind: "agent", ts: 1_800_000_000_000 + seq * 1000, tool: "artifact_edit", what, ids: ["a"] });
   const hello = { t: "hello", name: "plan", type: "html", title: "Plan", draft: "main", merged: null, seq: 1, role: "manage", me: "Mia", view: "<p>old</p>", data: null, pictures: { base: "", key: "" }, drafts: [], history: [entry(1, "ann")], more: false };
+  /** As the server does it: it says whose everything is. Here that is simply their name. */
+  const marked = (m) => {
+    const by = (p) => ({ by: p.for ?? p.name ?? p.who, ...p });
+    return { ...m, ...(m.t === "hello" && { mine: m.mine ?? m.me }), ...(m.history && { history: m.history.map(by) }), ...(m.entry && { entry: by(m.entry) }), ...(m.present && { present: m.present.map(by) }) };
+  };
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
@@ -509,7 +514,7 @@ describe("the viewer", () => {
     net.place = async (name, folder) => { net.placed = [name, folder]; return net.answers?.shift() ?? { ok: true }; };
     net.bringBack = async (address) => { net.back = address; return net.answers?.shift() ?? { ok: true }; };
     net.moveFolder = async (...a) => { net.moves = [...net.moves ?? [], a]; return net.answers?.shift() ?? { ok: true, moved: 1, stayed: 0, why: null, next: null }; };
-    net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: fn, onEnd, closed: false }); setTimeout(() => fn(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
+    net.open = (address, fn, onState, onEnd) => { Object.assign(net, { address, receive: (m) => fn(marked(m)), onEnd, closed: false }); setTimeout(() => net.receive(structuredClone(first))); return { send: (m) => { sent.push(m); return true; }, close: () => { net.closed = true; } }; };
     net.fill = (frame, type) => net.frames.push({ frame, type });
     if (chat) {
       net.requests = [];
@@ -1495,6 +1500,26 @@ describe("the viewer", () => {
       }
       assert.deepEqual(offers, [true, false]);
     });
+  });
+
+  it("knows what is the reader's own by whose it is, not by a name", async () => {
+    const did = (seq, who, more) => ({ ...entry(seq, who), kind: "person", ...more });
+    // They were called "Me" until this computer could tell their name, and somebody else has the same one.
+    const v = await view({ ...hello, me: "Mia Jansen", mine: "m1", seq: 4, history: [did(1, "ann"), did(2, "Me", { by: "m1" }), did(3, "Mia Jansen", { by: "m2" }), did(4, "Claude", { kind: "agent", for: "Me", by: "m1" })] });
+    const rows = v.history(), offers = [];
+    assert.deepEqual(rows.map((row) => row.querySelector(".who")?.textContent ?? row.textContent).map((text) => /You|Mia Jansen|Claude for you/.exec(text)?.[0]), ["Claude for you", "Mia Jansen", "You", undefined]);
+    for (const at of [2, 3]) { v.history()[4 - at].click(); await tick(); offers.push(!!v.button("Undo this change")); }
+    assert.deepEqual(offers, [true, false]);
+    v.net.receive({ t: "presence", now: Date.now(), present: [["Mia Jansen", "m1"], ["Mia Jansen", "m2"]].map(([name, by]) => ({ name, by, kind: "person", draft: "main", at: Date.now() })) });
+    assert.deepEqual([...v.document.querySelectorAll(".bar .face")].map((f) => f.textContent), ["M"]);
+  });
+  it("names the reader, unless the computer couldn't tell", async () => {
+    const v = await view();
+    for (const [me, says] of [["Mia Jansen", "Mia Jansen"], ["Me", "You"]]) {
+      v.net.toList({ t: "list", me, folders: [], docs: [], more: false, create: true });
+      await tick();
+      assert.equal(v.document.querySelector("#you .ui-item-text").textContent, says);
+    }
   });
 
   it("switching documents closes the old connection", async () => {
