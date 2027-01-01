@@ -35,7 +35,8 @@ cell . --standalone    # by itself, with documents of its own
 - **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because Cell lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
 - **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
-- **In a browser it works too**, when you open Cell's manager in one. In Chrome, pictures in a document don't show there yet, because the sandboxed frame asks for them without the app's session. In Cell's own window they do.
+- **In a browser it works too**, when you open Cell's manager in one. A document's frame has no session there, so `"public": ["/files/"]` in `app.json` lets Cell hand out pictures without one. Each picture still asks for its own key, which only somebody who can open the document gets.
+- **It needs Cell 0.1.2 or later.** An older one stops at `unknown field "public"` and doesn't start it. Its documents stay, so update Cell and start it again.
 - **Its documents are its own.** They are where Cell keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
 
