@@ -16,6 +16,10 @@ Node 22 or later. Run `npm ci` first.
 
 Before you push, run `npm test` and `npm run typecheck`. Run `npm run test:e2e` too if you changed the package, the client, the routes or the example.
 
+## Versions
+
+`.github/workflows/versions.yml` gives every merge the next small version, and brings in small new versions of the projects this one uses. If a change may ask for changes in projects that use this one, raise the middle number of `version` in `package.json` in the same pull request. [How it works](https://github.com/phantamorphism/workerd-desktop/tree/main/.github/actions/versions).
+
 ## Rules of the code
 
 - `src/web.gen.ts` and `dist/` are made by the scripts and not committed. Change `src/web/` or `skills/`, never the generated file. If an editor or `npm run test:server` misses it, run `npm run build`.
