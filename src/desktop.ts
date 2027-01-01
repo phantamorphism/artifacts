@@ -4,6 +4,7 @@
 // only the app's own windows get past Cell's gate, so whoever opens /start is the person at this computer.
 import { DurableObject } from "cloudflare:workers";
 import { Artifacts } from "artifacts/client";
+import { id } from "../app.json";
 import { addExamples } from "../scripts/examples.mjs";
 import server from "./standalone";
 
@@ -35,15 +36,35 @@ export class Desk extends DurableObject<Env> {
 const YEAR = 365 * 24 * 3600;
 let secret: Promise<string> | undefined;
 
+/**
+ * The page that may show this app in a frame, or "" for none. Undefined: this isn't an address of the app at all. In its
+ * own window the app is at 127.0.0.1. In a browser Cell gives every app a name, <id>.<the core's name>.cell.localhost,
+ * and shows it in a frame at cell.localhost. Other apps end in .cell.localhost too, so that ending alone is not enough:
+ * an app that could put this one in a frame of its own could have its person press things they don't see.
+ */
+function shownBy({ protocol, hostname, port }: URL): string | undefined {
+  if (hostname === "127.0.0.1") return "";
+  const ours = hostname.startsWith(`${id}.`) && /^[a-z0-9-]+\.cell\.localhost$/.test(hostname.slice(id.length + 1));
+  return ours ? `${protocol}//cell.localhost${port && `:${port}`}` : undefined;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    const around = shownBy(url);
     const desk = env.DESK.getByName("desk");
     const ARTIFACTS_SECRET = await (secret ??= desk.secret());
-    if (url.pathname !== "/start") return server.fetch(request, { ...env, ARTIFACTS_SECRET });
+    if (url.pathname !== "/start") {
+      const response = await server.fetch(request, { ...env, ARTIFACTS_SECRET });
+      const policy = response.headers.get("content-security-policy");
+      if (!around || !policy?.includes("frame-ancestors 'self'")) return response;
+      const framed = new Response(response.body, response);
+      framed.headers.set("content-security-policy", policy.replace("frame-ancestors 'self'", `frame-ancestors 'self' ${around}`));
+      return framed;
+    }
 
     // This hands out full access. If the app is ever put on the web, there is no gate in front of it, so not there.
-    if (url.hostname !== "127.0.0.1") return new Response("This address is only for the desktop app.", { status: 403 });
+    if (around === undefined) return new Response("This address is only for the desktop app.", { status: 403 });
     await desk.examples(url.origin).catch((e) => console.error("The examples are not in:", e)); // the app is good without them
     const pass = await new Artifacts({ url: url.origin, secret: ARTIFACTS_SECRET }).passFor({ id: "me", name: "Me" }, { seconds: YEAR, share: "manage" });
     return new Response(null, { status: 303, headers: { location: `/#pass=${pass}`, "cache-control": "no-store", "referrer-policy": "no-referrer" } });

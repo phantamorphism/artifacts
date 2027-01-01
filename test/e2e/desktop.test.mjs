@@ -2,6 +2,7 @@
 // isn't here, so nothing of its gate and its windows is tested, only that app.json fits the code and wrangler.jsonc.
 import assert from "node:assert/strict";
 import { accessSync, constants, readFileSync } from "node:fs";
+import { request } from "node:http";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { start } from "./server.mjs";
@@ -35,6 +36,36 @@ describe("the desktop app", () => {
     const pass = await opened();
     await fetch(`${desktop}/v1/documents/market-plan`, { method: "DELETE", headers: { authorization: `Bearer ${pass}` } });
     assert.equal((await list(await opened())).length, 5);
+  });
+
+  // fetch() doesn't let a name be made up.
+  const at = (host, path) => new Promise((done, fail) => {
+    request({ host: "127.0.0.1", port: 8794, path, headers: { host } }, (r) => { r.resume(); done({ status: r.statusCode, location: r.headers.location, policy: r.headers["content-security-policy"] ?? "" }); }).on("error", fail).end();
+  });
+  const ancestors = ({ policy }) => /frame-ancestors ([^;]*)/.exec(policy)?.[1];
+
+  it("opens in a browser too, at the name that Cell gives it, in a frame of Cell's own page and of nobody else's", async () => {
+    for (const name of ["phantamorphism.artifacts.1a2b3c.cell.localhost", "phantamorphism.artifacts.feature-a.cell.localhost"]) {
+      const started = await at(`${name}:4400`, "/start");
+      assert.equal(started.status, 303, name);
+      assert.match(started.location, /^\/#pass=/);
+      assert.equal(ancestors(await at(`${name}:4400`, "/")), "'self' http://cell.localhost:4400");
+    }
+    assert.equal(ancestors(await at("127.0.0.1:8794", "/")), "'self'"); // its own window is no frame
+  });
+
+  it("is not at home at a name that only looks like it", async () => {
+    for (const name of [
+      "dev.example.other.1a2b3c.cell.localhost", // another app
+      "cell.localhost", "1a2b3c.cell.localhost", "phantamorphism.artifacts.cell.localhost", // not an app's name
+      "phantamorphism.artifacts.a.b.cell.localhost", "dev.phantamorphism.artifacts.1a2b3c.cell.localhost", "phantamorphism-artifacts.1a2b3c.cell.localhost",
+      "phantamorphism.artifacts.1a2b3c.cell.localhost.example.com", "phantamorphism.artifacts.1a2b3c.cell.example.com", "phantamorphism.artifacts.1a2b3c.evilcell.localhost",
+      "example.com", "192.168.1.2",
+    ]) {
+      const started = await at(name, "/start");
+      assert.deepEqual([started.status, started.location], [403, undefined], name);
+      assert.equal(ancestors(await at(name, "/")), "'self'", name);
+    }
   });
 
   it("hands out nothing at any other address, such as on the web", async () => {
