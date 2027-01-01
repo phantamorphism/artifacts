@@ -2,13 +2,15 @@
 // B5 is the same cell for everyone forever, whatever is added, moved or deleted around it. That is what makes
 // it safe for several agents to work in one sheet, and it is why the numbers can appear out of order.
 import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
-import type { Doc, Edit, Input, Place } from "../contract";
+import type { Doc, Edit, Input, Place, OnShow } from "../contract";
 import { GUIDES } from "../web.gen";
 import { between, CellError, evaluate, FUNCTION_NAMES, REFERENCE, split, tidy, tokens } from "./formula";
 import type { Result } from "./formula";
 
 const FORMATS = ["text", "number", "0.00", "$", "%"] as const;
 const COLUMNS = "columns", ROWS = "rows";
+/** A page shows at least this much of a sheet, and always something empty below and beside what is there, to go on in. */
+const SHOW = { columns: 5, rows: 10 }, SPARE = { columns: 1, rows: 2 };
 const MAX_CELLS = 20_000, MAX_GRID = 50_000, MAX_INPUT = 8_000, MAX_FORMULA = 2_000;
 
 const scalar = { type: ["string", "number", "boolean"] } as const satisfies Input;
@@ -138,7 +140,18 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     }),
   },
 
-  edit: (edit, id, value) => setCell(edit, id, value),
+  edit(edit, typed, value, { issued, base }) {
+    const id = typed.toUpperCase(), name = /^[A-Z]+$/.test(id);
+    if (value.trim()) reach(edit, id, usedIn(edit.doc, issued));
+    if (name) {
+      if (edit.node(id)?.kind !== "col") throw new EditError("no_such_node", `there is no column ${id}`);
+      edit.set(id, "title", value.trim() || null);
+      return;
+    }
+    const now = edit.node(id)?.props.input ?? "";
+    setCell(edit, id, value);
+    return base !== null && now !== base && now !== value.trim() ? ["Someone else has just changed this cell. Yours were kept, theirs are in the history."] : [];
+  },
 
   /** A cell by its row and its column, as people read it: "Seed crackers, Price". */
   named(doc, id) {
@@ -151,21 +164,8 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     return column === first ? words(row!) || id : words(row!) && title ? `${words(row!)}, ${title}` : id;
   },
 
-  view(doc) {
-    const value = evaluate(gridOf(doc));
-    const columns = columnsOf(doc);
-    const col = (c: string) => doc.nodes.get(c)!.props;
-    // Over numbers the title stands on the right, as they do.
-    const numbers = (c: string) => { const all = rowsOf(doc).map((row) => value(c + row)).filter((v) => v !== null); return all.length > 0 && all.every((v) => typeof v === "number"); };
-    const head = columns.map((c) => `<th data-id="${c}"${numbers(c) ? ' class="num"' : ""}><small>${c}</small>${escape(col(c).title ?? "")}</th>`).join("");
-    const body = rowsOf(doc).map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
-      const input = doc.nodes.get(c + row)?.props.input ?? "";
-      const result = value(c + row);
-      const kind = result instanceof CellError ? "bad" : typeof result === "number" ? "num" : "";
-      return `<td data-id="${c}${row}" data-edit="${c}${row}" data-plain data-source="${escapeAttr(input)}" class="${kind}">${escape(show(result, input, col(c).format))}</td>`;
-    }).join("")}</tr>`).join("\n");
-    return `<h1>${escape(this.title(doc))}</h1><div class="grid"><table><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
-  },
+  view: (doc) => draw(doc),
+  page: (doc, live) => draw(doc, live),
 
   compares: true,
 
@@ -173,14 +173,59 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
 body{padding:0 0 var(--room,0px)}h1{font-size:13px;line-height:20px;font-weight:500;margin:0;padding:8px 16px;border-bottom:1px solid var(--line)}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.grid{overflow-x:auto;min-height:calc(100dvh - 37px - var(--room,0px))}
 table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
 th,td{height:36px;padding:0 12px;border-bottom:1px solid var(--line);border-inline-start:1px solid var(--line);text-align:start;min-width:104px;max-width:22rem}
-thead th{font-size:13px;font-weight:500;white-space:nowrap;background:var(--bg);border-bottom-color:light-dark(#d5d3cf,#454440)}thead small{margin-inline-end:7px;color:var(--faint);font-size:11px;font-weight:400}
+thead th{font-size:13px;font-weight:500;white-space:nowrap;background:var(--bg);border-bottom-color:light-dark(#d5d3cf,#454440)}thead small{margin-inline-end:7px;line-height:20px;vertical-align:top;color:var(--faint);font-size:11px;font-weight:400}
 tbody th,thead th:first-child{min-width:44px;width:44px;padding:0;border-inline-start:0;text-align:center;color:var(--faint);font-size:11px;font-weight:400;position:sticky;left:0;z-index:1;background:var(--bg)}
-td{cursor:cell;border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
+thead th span{display:inline-block;vertical-align:top;min-width:calc(100% - 26px);min-height:20px;cursor:text}:root:not([data-editable]) .spare{display:none}
+td{cursor:cell}td[data-edit]{border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
 });
+
+/** live: for the page that people look at now, with what they can begin or go on with. */
+function draw(doc: Doc, live?: OnShow): string {
+  const value = evaluate(gridOf(doc));
+  const columns = columnsOf(doc), rows = rowsOf(doc);
+  // What isn't there yet has the name that it gets when somebody types into it.
+  const used = live && usedIn(doc, live.issued);
+  const beside = used ? spare(letters(), used, Math.max(SHOW.columns - columns.length, SPARE.columns)) : [];
+  const below = used ? spare(numbers(), used, Math.max(SHOW.rows - rows.length, SPARE.rows)) : [];
+  const col = (c: string) => doc.nodes.get(c)!.props;
+  // Over numbers the title stands on the right, as they do.
+  const numeric = (c: string) => { const all = rows.map((row) => value(c + row)).filter((v) => v !== null); return all.length > 0 && all.every((v) => typeof v === "number"); };
+  const head = columns.map((c) => `<th data-id="${c}"${numeric(c) ? ' class="num"' : ""}><small>${c}</small><span data-edit="${c}" data-plain>${escape(col(c).title ?? "")}</span></th>`).join("")
+    + beside.map((c) => `<th data-next="${c}" class="spare"><small>${c}</small><span data-edit="${c}" data-plain></span></th>`).join("");
+  const empty = (cell: string) => `<td data-next="${cell}" data-edit="${cell}" data-plain class="spare"></td>`;
+  const body = rows.map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
+    const input = doc.nodes.get(c + row)?.props.input ?? "";
+    const result = value(c + row);
+    const kind = result instanceof CellError ? "bad" : typeof result === "number" ? "num" : "";
+    return `<td data-id="${c}${row}" data-edit="${c}${row}" data-plain data-source="${escapeAttr(input)}" class="${kind}">${escape(show(result, input, col(c).format))}</td>`;
+  }).join("")}${beside.map((c) => empty(c + row)).join("")}</tr>`).concat(below.map((row) => `<tr data-next="${row}" class="spare"><th>${row}</th>${[...columns, ...beside].map((c) => empty(c + row)).join("")}</tr>`)).join("\n");
+  return `<h1>${escape(sheet.title(doc))}</h1><div class="grid"><table data-grid><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
 
 const columnsOf = (doc: Doc) => doc.nodes.get(COLUMNS)!.children;
 const rowsOf = (doc: Doc) => doc.nodes.get(ROWS)!.children;
 const gridOf = (doc: Doc) => ({ rows: rowsOf(doc), columns: columnsOf(doc), input: (cell: string) => doc.nodes.get(cell)?.props.input });
+
+/**
+ * Whether a name has been used. A sheet with nothing in it begins at A and 1 again for people, as after they took back the
+ * first thing they typed: there is nothing left that another B5 could be taken for, and a merge treats it as the same empty cell.
+ */
+const usedIn = (doc: Doc, issued: (id: string) => boolean) => (columnsOf(doc).length || rowsOf(doc).length ? issued : () => false);
+/** The next names that were never used. */
+function spare(names: Iterable<string>, issued: (id: string) => boolean, count: number): string[] {
+  const found: string[] = [];
+  for (const name of names) { if (found.length >= count) break; if (!issued(name)) found.push(name); }
+  return found;
+}
+/** Somebody types where there was nothing yet: makes the rows and columns up to there. Not what was there once and has been deleted. */
+function reach(edit: Edit, id: string, issued: (id: string) => boolean): void {
+  const [, column, row] = /^([A-Z]*)(\d*)$/.exec(id) ?? [];
+  for (const [parent, kind, names, wanted] of [[COLUMNS, "col", letters(), column], [ROWS, "row", numbers(), row]] as const) {
+    if (!wanted || edit.node(wanted) || issued(wanted)) continue;
+    const next = spare(names, issued, SHOW.columns + SHOW.rows), upTo = next.indexOf(wanted);
+    for (const name of next.slice(0, upTo + 1)) edit.insert(edit.last(parent), kind, {}, name);
+  }
+}
 
 function setCell(edit: Edit, id: string, value: string): void {
   const m = /^([A-Z]{1,2})([1-9]\d*)$/.exec(id);

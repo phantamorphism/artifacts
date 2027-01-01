@@ -12,7 +12,7 @@ import "./parts/icons.js";
 import { fetchPass, signOut, signsIn } from "./parts/sign-in.js";
 
 const $ = (id) => document.getElementById(id);
-/** The types this server has: name, label, about, icon, preview, presents, compares, pictures. The viewer knows none by itself. */
+/** The types this server has: name, label, about, icon, preview, presents, compares, pictures, starter. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
 defineIcons(Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])));
@@ -551,6 +551,8 @@ class OpenDocument {
   get fills() { return !!this.info && (this.scripted || !!this.info.viewer); }
   /** Whether there are two versions to show at once: a draft and main, or for a type's own viewer an earlier version and now. Only where the type can. */
   get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old && !!this.info.viewer); }
+  /** Nothing is in it yet, and nobody can begin it by typing. Then the stage says how to begin. */
+  get begins() { return this.at === null && !!this.info?.blank && !!typeOf(this.info.type)?.starter; }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
@@ -577,13 +579,13 @@ class OpenDocument {
       if (!info) return;
       const view = patched(info.view, m.view), data = info.data === null ? null : patched(info.data, m.data);
       if (view === undefined || data === undefined) { this.socket.send({ t: "sync", command: newId() }); return; }
-      const renamed = info.title !== m.title;
-      Object.assign(info, { view, data, title: m.title, seq: m.seq, pictures: { ...info.pictures, key: m.key } });
+      const renamed = info.title !== m.title, began = this.begins;
+      Object.assign(info, { view, data, title: m.title, blank: m.blank, seq: m.seq, pictures: { ...info.pictures, key: m.key } });
       info.history.push(m.entry);
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
-      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, isMe(m.entry) ? undefined : m.entry.who, inFrame(hueOf(m.entry)), !this.both && m.entry.kind === "agent" && !isMe(m.entry)); }
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart || began !== this.begins) this.load(); else this.refresh(m.entry.ids, isMe(m.entry) ? undefined : m.entry.who, inFrame(hueOf(m.entry)), !this.both && m.entry.kind === "agent" && !isMe(m.entry)); }
       this.say(m.entry);
       this.drawBar();
     } else if (m.t === "compared") {
@@ -646,6 +648,8 @@ class OpenDocument {
   /** Starts with an empty frame. It says when it is ready, and then gets the document. */
   load() {
     this.loads = 0;
+    if (this.begins) return this.drawBegin();
+    this.holder.drawn = null;
     const frame = h("iframe", { title: this.info.title || this.name });
     frame.setAttribute("sandbox", this.scripted ? SANDBOX.scripts : SANDBOX.plain);
     frame.setAttribute("referrerpolicy", "no-referrer");
@@ -657,6 +661,17 @@ class OpenDocument {
     this.holder.replaceChildren(frame);
     this.scrolled({});
   }
+  /** In the place of a document that has nothing in it: where to ask for it, and what there is to begin with. */
+  drawBegin() {
+    const { label, starter } = typeOf(this.info.type), asks = canAsk(), edits = this.canEdit;
+    this.frame = null;
+    this.holder.classList.remove("waits"); this.holder.removeAttribute("aria-busy");
+    redraw(this.holder, [asks, edits], () => h("div", { class: "home" }, h("h2", {}, `This ${label.toLowerCase()} is empty`),
+      edits && [h("p", {}, `${asks ? "Say in the chat what it should be, and it gets built here." : "An agent can build it."} Or start with something small that works: ${starter.about}.`),
+        h("div", { class: "ui-row" }, asks && h("button", { type: "button", class: "ui-button ui-main", "data-key": "ask", onclick: () => showPanel("chat") }, "Describe it"),
+          h("button", { type: "button", class: `ui-button${asks ? "" : " ui-main"}`, "data-key": "begin", onclick: async () => { const done = await this.ask({ t: "begin" }); if (!done.ok) toast(done.text, true); } }, starter.label))]));
+    this.scrolled({});
+  }
   /** What is on show: now, or an earlier version. With before, for a type's own viewer, or was, for a view, two at once: that and what came of it. */
   get shown() {
     const { both } = this;
@@ -665,6 +680,7 @@ class OpenDocument {
   }
   /** Hands the frame the whole document. pen: an agent made this change, so it may be written out once more. It works out what is different. An app only gets its data, because its page is already running. */
   refresh(changed, by, color, pen = false) {
+    if (this.begins && !this.frame) this.drawBegin();
     if (!this.frame || !this.info) return;
     const { data, before, view, was, pictures } = this.shown;
     // Two versions at once are only to look at: what is on show then is neither the draft nor main.
@@ -812,7 +828,9 @@ class OpenDocument {
 
     // Where one is: the folders, the document, and which version of it.
     const title = i ? i.title || this.name : this.name, folder = alone ? "" : i?.folder ?? "";
-    redraw(parts.title, [folder, title], () => [folder && folder.split("/").map((f) => [h("span", {}, f), icon("right")]), h("h1", { title }, title)]);
+    const renames = this.canEdit && i.retitles;
+    if (!this.naming || !renames) redraw(parts.title, [folder, title, renames], () => [folder && folder.split("/").map((f) => [h("span", {}, f), icon("right")]),
+      h("h1", { title }, renames ? h("button", { type: "button", "data-key": "title", "aria-description": "Press to change the title", onclick: () => this.rename() }, title) : title)]);
     const version = drafts.length > 0 && (!small || isDraft), forks = i && !isDraft && edits;
     parts.version.setAttribute("aria-label", `Version: ${isDraft ? this.draft : "Main"}`);
     redraw(parts.version, this.draft, () => [icon("branch"), h("span", {}, isDraft ? this.draft : "Main"), caret()]);
@@ -822,10 +840,10 @@ class OpenDocument {
     // What one does now and then, with its name. On a phone more goes there.
     const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)), pictures = this.canEdit && typeOf(i.type)?.pictures;
     const item = (drawing, name, onclick, cls) => h("button", { type: "button", class: cls, onclick }, icon(drawing), name);
-    const has = { small, loaded: !!i, drafts: small && !isDraft && drafts.map((d) => d.name), forks, pictures, moves: forks && !alone, removes };
+    const has = { small, loaded: !!i, renames, drafts: small && !isDraft && drafts.map((d) => d.name), forks, pictures, moves: forks && !alone, removes };
     redraw(parts.menu, has, () => {
       const first = [small && i && item("history", "History", () => showPanel("history")), small && !isDraft && drafts.map((d) => item("branch", `Draft: ${d.name}`, () => go(`${this.name}@${d.name}`))),
-        forks && item("plus", "New draft…", () => this.newDraft()), has.moves && item("folder", "Move to…", () => this.move()), pictures && item("picture", "Add picture", () => parts.file.click())].flat().filter(Boolean);
+        forks && item("plus", "New draft…", () => this.newDraft()), renames && item("edit", "Rename…", () => setTimeout(() => this.rename())), has.moves && item("folder", "Move to…", () => this.move()), pictures && item("picture", "Add picture", () => parts.file.click())].flat().filter(Boolean);
       return [...first, removes && first.length > 0 && h("hr"), removes && item("trash", isDraft ? "Delete draft…" : "Delete…", () => this.remove(), "ui-danger")];
     });
 
@@ -907,6 +925,24 @@ class OpenDocument {
       return [rows, this.info.more && h("button", { type: "button", class: "ui-button", "data-key": "earlier", onclick: () => this.socket.send({ t: "history", at: this.info.history[0].seq, command: newId() }) }, "Show earlier changes")];
     });
   }
+  /** The title in the bar becomes a field. Enter, or going elsewhere, keeps what was typed. Escape doesn't. */
+  rename() {
+    if (this.naming) return;
+    const { title } = this.parts, had = this.info.title, h1 = title.querySelector("h1");
+    const finish = async (keep, back) => {
+      if (this.naming !== field) return;
+      const now = field.value.replace(/\s+/g, " ").trim(), changed = keep && now && now !== had;
+      this.naming = null; title.drawn = null;
+      this.drawBar();
+      if (back) title.querySelector("button")?.focus();
+      const done = changed ? await this.ask({ t: "title", text: now }) : null;
+      if (done && !done.ok) toast(done.text, true);
+    };
+    const field = this.naming = h("input", { class: "ui-input", value: had, maxlength: 200, "aria-label": "Title", autocomplete: "off", spellcheck: "false", onblur: () => finish(true),
+      onkeydown: (e) => { if (e.isComposing || !["Enter", "Escape"].includes(e.key)) return; e.preventDefault(); e.stopPropagation(); finish(e.key === "Enter", true); } });
+    h1.replaceChildren(field);
+    field.focus(); field.select();
+  }
   async remove() {
     const what = this.draft === "main" ? `“${this.info.title || this.name}”` : `the draft “${this.draft}”`;
     if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. You can bring it back right after. Later, for 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } }))
@@ -968,6 +1004,7 @@ function sayWhat(e) {
   if (e.tool === "artifact_upgrade") return `Brought it up to version ${e.version} of its type`;
   if (e.tool === "artifact_restore") { const then = open?.info?.history.find((x) => x.seq === e.version); return `Went back to ${then ? when(then.ts) : "an earlier version"}`; }
   if (e.tool === "picture") return "Added a picture";
+  if (e.tool === "begin") return "Began it with something small";
   // Typing is one part. It can have been empty before, or be now.
   if (e.tool === "typed") return e.said ? capital(said.replace(/^(edited|added) /, "typed in ").replace(/^deleted /, "cleared ")) : "Typed in the text";
   if (e.kind === "app") return `Used the app: ${said}`;

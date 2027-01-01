@@ -17,6 +17,7 @@ export const html = defineType({
   ],
   schema: { root: "article", elements, inline },
   title: (doc) => plain([...doc.nodes.values()].find((n) => n.kind === "h1")?.props["#text"] ?? ""),
+  retitle(edit, title) { const h1 = [...edit.doc.nodes.values()].find((n) => n.kind === "h1"); if (h1) edit.set(h1.id, "#text", escape(title)); },
   start: (title) => `<article><h1>${escape(title)}</h1></article>`,
 
   check(doc) {

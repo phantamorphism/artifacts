@@ -6,6 +6,7 @@
 import { command, defineType, EditError, escapeAttr, only, required } from "../contract";
 import type { Data, Edit, FromInput, Input, Node } from "../contract";
 import { GUIDES } from "../web.gen";
+import { COLLECTION, MARKUP, SCRIPT, STYLE } from "./app-start";
 
 const NAME = /^[a-zA-Z]\w{0,39}$/;
 const FIELDS = /^\s*[a-zA-Z]\w{0,39}:(text|number|yesno)(\s+[a-zA-Z]\w{0,39}:(text|number|yesno))*\s*$/;
@@ -49,6 +50,13 @@ export const app = defineType({
   },
   title: (doc) => doc.nodes.get(doc.root)?.props.title ?? "",
   start: (title) => `<app title="${escapeAttr(title)}"></app>`,
+  starter: {
+    label: "Start with a list", about: "a list that everybody can add to and tick off",
+    fill(edit) {
+      const put = (kind: string, props: Record<string, string>) => edit.insert(edit.last(edit.doc.root), kind, props);
+      put("collection", COLLECTION); put("style", { "#text": STYLE }); put("markup", { "#text": MARKUP }); put("script", { "#text": SCRIPT });
+    },
+  },
 
   check(doc) {
     const names = new Set<string>();

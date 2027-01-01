@@ -1,7 +1,7 @@
 // A diagram: shapes with a position, and arrows between them. Agents can't see it, so the type does the parts
 // that need eyes: it sizes shapes to their text, places new ones, arranges the whole, and reports overlaps.
 import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
-import type { Doc, Edit, Input, Node } from "../contract";
+import type { Doc, Edit, Input, Node, OnShow } from "../contract";
 import { GUIDES } from "../web.gen";
 
 const SHAPES = ["box", "round", "ellipse", "diamond", "cylinder", "note"] as const;
@@ -82,6 +82,7 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
         remove: { type: "array", items: text, description: "Ids of shapes and arrows" },
         arrange: { type: "string", enum: ["right", "down"], description: "Lay the whole diagram out again, flowing this way. Overrides positions people chose" },
       } },
+      inView: true, // the buttons in the view
       run(edit, input) {
         const names = new Map<string, string>();
         const shape = (ref: string) => {
@@ -124,30 +125,8 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
     return kind === "arrow" ? `the arrow from ${name(props.from)} to ${name(props.to)}` : undefined;
   },
 
-  view(doc) {
-    const shapes = shapesOf(doc);
-    const boxes = new Map(shapes.map((s) => [s.id, boxOf(s)]));
-    const all = [...boxes.values()];
-    const left = Math.min(0, ...all.map((b) => b.x)) - 30, top = Math.min(0, ...all.map((b) => b.y)) - 30;
-    const width = Math.max(200, ...all.map((b) => b.x + b.w)) - left + 30, height = Math.max(120, ...all.map((b) => b.y + b.h)) - top + 30;
-    const labels: string[] = [];
-    const arrows = [...doc.nodes.values()].filter((n) => n.kind === "arrow").map(({ id, props }) => {
-      const [a, b] = [boxes.get(props.from!), boxes.get(props.to!)];
-      if (!a || !b) return "";
-      const { path, x, y } = route(a, b, all.filter((box) => box !== a && box !== b));
-      labels.push(`<div class="label" data-id="${id}" data-edit="${id}" data-plain style="left:${x - left}px;top:${y - top}px">${escape(props["#text"] ?? "")}</div>`);
-      return `<path d="${path}" fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#tip)"${props.line === "dashed" ? ' stroke-dasharray="6 5"' : ""}/>`;
-    });
-    const figures = shapes.map(({ id, props }) => {
-      const b = boxes.get(id)!;
-      return `<div class="shape ${props.kind ?? "box"} ${props.color ?? "plain"}" data-id="${id}" style="left:${b.x - left}px;top:${b.y - top}px;width:${b.w}px;height:${b.h}px">${props.kind === "diamond" ? DIAMOND : ""}<span data-edit="${id}" data-plain>${escape(props["#text"] ?? "")}</span></div>`;
-    });
-    return `<h1>${escape(this.title(doc))}</h1><div class="scroll"><div class="canvas" data-shrink style="width:${width}px;height:${height}px">
-<svg width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>${arrows.join("")}</svg>
-${figures.join("\n")}
-${labels.join("\n")}
-</div></div>`;
-  },
+  view: (doc) => draw(doc),
+  page: (doc, live) => draw(doc, live),
 
   compares: true,
 
@@ -160,9 +139,47 @@ h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled]
 .blue{--fill:light-dark(#f7f9ff,#20242f)}.green{--fill:light-dark(#f4fbf8,#1c2a25)}.yellow{--fill:light-dark(#fffcf0,#2b271b)}.red{--fill:light-dark(#fff8f8,#2e2020)}.purple{--fill:light-dark(#fcf8fe,#29212e)}
 .box{border-radius:8px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:8px;border-style:dashed;text-align:start;justify-content:start;font-weight:400}
 .cylinder{border-radius:50%/14px}.diamond{border:0;background:none}.diamond svg{position:absolute;left:0;top:0;width:100%;height:100%;color:var(--edge)}.diamond polygon{fill:var(--fill)}.diamond span{position:relative;max-width:64%}
-.label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}`,
+.label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}
+.tool{height:32px;padding:0 12px;border:1px solid light-dark(#dad9d6,#494844);border-radius:8px;background:var(--bg);color:var(--ink);font:500 14px/20px var(--sans);cursor:pointer}.tool:hover{background:var(--panel)}:is(.tool,.next):focus-visible{outline:2px solid var(--you);outline-offset:1px}.tool[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-12px 0 12px}.tools [role=status]{color:var(--soft);font-size:14px}.tools [role=status]>span{display:none}:root[data-picking="0"] .from,:root[data-picking="1"] .to{display:inline!important}:root:not([data-editable]) :is(.tools,.next,.begin .tool){display:none}
+@media(pointer:coarse){.tool{height:40px}.next{width:34px;height:34px;inset-inline-end:-17px}.next::before,.next::after{inset:16px 10px}}
+.begin{flex:1;display:grid;place-content:center;justify-items:center;gap:14px}.begin p{margin:0;color:var(--soft)}.begin .tool{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+.shape>span[contenteditable]{min-width:12px}.shape>span[contenteditable]:empty::before{content:"Name it";color:var(--faint);font-weight:400}
+.next{position:absolute;z-index:1;inset:50% -13px auto auto;width:26px;height:26px;translate:0 -50%;padding:0;border:0;border-radius:50%;background:var(--you);color:#fff;opacity:0;cursor:pointer}.next::before,.next::after{content:"";position:absolute;inset:12px 7px;background:currentColor}.next::after{rotate:90deg}.shape:is(:hover,:focus-within)>.next{opacity:1}[data-picking] .next{display:none}
+[data-picking] .shape{cursor:crosshair}[data-picking] .shape:hover,.shape[data-picked]{box-shadow:0 0 0 3px color-mix(in srgb,var(--you) 50%,transparent)}[data-picking] .shape>span{pointer-events:none}`,
 });
 
+/** live: for the page that people look at now, with what they can begin or go on with. */
+function draw(doc: Doc, live?: OnShow): string {
+  const shapes = shapesOf(doc);
+  const boxes = new Map(shapes.map((s) => [s.id, boxOf(s)]));
+  const all = [...boxes.values()];
+  const left = Math.min(0, ...all.map((b) => b.x)) - 30, top = Math.min(0, ...all.map((b) => b.y)) - 30;
+  const width = Math.max(200, ...all.map((b) => b.x + b.w)) - left + 30, height = Math.max(120, ...all.map((b) => b.y + b.h)) - top + 30;
+  const labels: string[] = [];
+  const arrows = [...doc.nodes.values()].filter((n) => n.kind === "arrow").map(({ id, props }) => {
+    const [a, b] = [boxes.get(props.from!), boxes.get(props.to!)];
+    if (!a || !b) return "";
+    const { path, x, y } = route(a, b, all.filter((box) => box !== a && box !== b));
+    labels.push(`<div class="label" data-id="${id}" data-edit="${id}" data-plain style="left:${x - left}px;top:${y - top}px">${escape(props["#text"] ?? "")}</div>`);
+    return `<path d="${path}" fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#tip)"${props.line === "dashed" ? ' stroke-dasharray="6 5"' : ""}/>`;
+  });
+  const figures = shapes.map(({ id, props }) => {
+    const b = boxes.get(id)!;
+    return `<div class="shape ${props.kind ?? "box"} ${props.color ?? "plain"}" data-id="${id}"${live ? " data-command-target" : ""} style="left:${b.x - left}px;top:${b.y - top}px;width:${b.w}px;height:${b.h}px">${props.kind === "diamond" ? DIAMOND : ""}<span data-edit="${id}" data-plain>${escape(props["#text"] ?? "")}</span>${live ? button({ add: [{ name: "new", text: "" }], connect: [{ from: id, to: "new" }] }, `class="next" data-command-then="type" aria-label="Add a shape after “${escapeAttr(props["#text"] || "this one")}”"`) : ""}</div>`;
+  });
+  const add = (label: string) => button({ add: [{ name: "new", text: "" }] }, 'class="tool" data-command-then="type"', label);
+  if (live && !shapes.length) return `<h1>${escape(diagram.title(doc))}</h1><div class="begin"><p>There is nothing in this diagram yet.</p>${add("Add the first shape")}</div>`;
+  const tools = live ? `<div class="tools">${add("Add a shape")}${shapes.length > 1 ? button({}, 'class="tool join" data-command-pick="connect.0.from connect.0.to" aria-pressed="false"', "Join two") : ""}<span role="status"><span class="from">Press the shape the arrow starts at</span><span class="to">Now the one it points to</span></span></div>` : "";
+  return `<h1>${escape(diagram.title(doc))}</h1>${tools}<div class="scroll"><div class="canvas" data-shrink style="width:${width}px;height:${height}px">
+<svg width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>${arrows.join("")}</svg>
+${figures.join("\n")}
+${labels.join("\n")}
+</div></div>`;
+}
+
+/** A button that changes the diagram as an agent would, with the command edit. */
+const button = (input: object, more: string, label = "") => `<button type="button" ${more} data-command="edit" data-command-input="${escapeAttr(JSON.stringify(input))}">${label}</button>`;
 const shapesOf = (doc: Doc): Node[] => doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).filter((n) => n.kind === "shape");
 const defined = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== undefined)) as Record<string, string>;
 const pair = (value: string) => value.split(",").map(Number) as [number, number];
@@ -203,7 +220,7 @@ function place(edit: Edit, id: string): void {
     spot = { x: props.to === id ? b.x + b.w + GAP.x : b.x - GAP.x - w, y: b.y };
     break;
   }
-  while (placed.some((s) => clash({ ...spot, w, h }, boxOf(s), 16))) spot.y += 20;
+  while (placed.some((s) => clash({ ...spot, w, h }, boxOf(s), 34))) spot.y += 20;
   edit.set(id, "at", `${Math.round(spot.x)},${Math.round(spot.y)}`);
 }
 

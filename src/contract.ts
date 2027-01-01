@@ -86,6 +86,11 @@ export interface Query<T = any> {
    */
   run(doc: DocView, input: T): string | { text: string; read?: readonly string[] };
 }
+/** What a page that people look at is made with, see page. */
+export interface OnShow {
+  /** Whether this document has ever used an ID, as in CommandContext. */
+  issued(id: string): boolean;
+}
 export interface CommandContext {
   /** Who does it, as their pass says. */
   by: Actor;
@@ -164,11 +169,22 @@ export interface DocType {
   /** What a document may contain. */
   schema: Schema;
   title(doc: DocView): string;
+  /**
+   * A person gave it another title. Left out, that sets the attribute title of the outermost element. Where title() then says
+   * something else, people aren't offered it, so a type whose title is somewhere else says here how to change it.
+   */
+  retitle?(edit: Edit, title: string): void;
 
   /** The source of an empty document, in the type's own markup. One of start and build is needed. */
   start?(title: string): string;
   /** For types that name their nodes themselves: builds the empty document. */
   build?(edit: Edit, title: string): void;
+  /**
+   * For a type whose documents people can't begin by themselves, such as an app, which is code: something small that works. As long as
+   * a document holds nothing but its outermost element, the viewer shows this in its place: a button with the label, and about in the words after
+   * "something small that works:".
+   */
+  starter?: { label: string; about: string; fill(edit: Edit): void };
 
   /** Rules about the document as a whole. Throws an EditError, or returns why it is not valid. */
   check?(doc: DocView): string | null;
@@ -196,11 +212,22 @@ export interface DocType {
    *   data-command        a click runs that command, if it is inView. On an <input> it is Enter that does.
    *   data-command-input  what the command gets, as JSON.
    *   data-command-value  on an <input>: the property that gets what was typed.
+   *   data-command-pick   on a button: what is still missing, as paths into the input, such as "connect.0.from connect.0.to". After a click on it,
+   *                       each click on something with data-command-target gives its data-id to the next of them, and then it runs.
+   *                       Meanwhile the outermost element of the page has data-picking, with how many there are.
+   *   data-command-then   "type": what the command has put in is ready to be typed into.
+   *   data-grid           on a table that people fill in: Enter goes to the cell below.
+   *   data-next           in the place of data-id, on something that isn't there yet: the ID it gets when somebody types into it.
    *   data-read           on text that is read from top to bottom, such as an article: beside it is who changed what lately, and where one is among its h2.
    *   data-shrink         on something with a width of its own, such as a drawing: it gets smaller until it fits beside nothing else, down to half its size.
    *   data-slide          with presents: one of the parts that are shown one at a time. data-fit: say so when it holds more than fits.
    */
   view(doc: DocView): string;
+  /**
+   * The same for the page that people look at now, with what is only good for somebody who is there: something empty to type into,
+   * and buttons. Left out, it is the view. An earlier version, a comparison and the HTTP interface always have the view.
+   */
+  page?(doc: DocView, live: OnShow): string;
   /**
    * What is different between two views can be marked in the newer one: the words that came and went, whole parts that are new,
    * and where something was. Then people can ask for that in a draft, to see what merging it would do, and an earlier version
@@ -208,6 +235,7 @@ export interface DocType {
    * no button for it, and an earlier version marks only which parts were changed. A type with a viewer says it there.
    */
   compares?: boolean;
+  /** Where the reader may change the document, :root has data-editable. */
   css?: string;
   /** A script of the type's own that draws the document in the browser, for what HTML and CSS can't do. */
   viewer?: Viewer;
@@ -219,8 +247,11 @@ export interface DocType {
    * Scripts change data with artifact.run(command, input).
    */
   data?(doc: DocView): Data;
-  /** A person typed `value` into the element with data-edit="id". Left out, it replaces the node's text. */
-  edit?(edit: Edit, id: string, value: string): void;
+  /**
+   * A person typed `value` into the element with data-edit="id". Left out, it replaces the node's text. Returns what they should hear.
+   * base: what was there when they began, or null if that isn't known.
+   */
+  edit?(edit: Edit, id: string, value: string, context: CommandContext & { base: string | null }): string[] | void;
 }
 
 /** Gives run the type of what its input lets through. */
@@ -252,6 +283,7 @@ function contractProblem(type: DocType): string | null {
   if (type.preview !== undefined && !(Array.isArray(type.preview) && type.preview.length && type.preview.length <= 20 && type.preview.every((part) => ["heading", "text", "line", "panel", "ink"].includes(part?.as) && typeof part.d === "string" && part.d.length <= 2000 && /^[a-zA-Z0-9\s.,-]+$/.test(part.d)))) return "its preview is not a list of 1 to 20 parts, each with the path of an SVG as d, and heading, text, line, panel or ink as as";
   for (const key of ["title", "view"] as const) if (typeof type[key] !== "function") return `it has no ${key}`;
   if (!type.start === !type.build) return "it needs either start or build";
+  if (type.starter !== undefined && (typeof type.starter?.fill !== "function" || ![type.starter.label, type.starter.about].every((text) => typeof text === "string" && text.trim()))) return "its starter needs a label, an about and a fill";
   if (/<\/style/i.test(type.css ?? "")) return "its css closes the style element";
   if (type.viewer !== undefined) {
     if (typeof type.viewer?.script !== "string" || !type.viewer.script.trim()) return "its viewer has no script, which is the text of one, not a function or an address";
