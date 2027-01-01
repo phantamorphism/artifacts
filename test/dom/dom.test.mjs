@@ -480,7 +480,7 @@ describe("the bridge inside the frame", () => {
       f.receive({ artifact: "saved", id: next, ok: true });
       f.keys.press("Escape"); // takes back what nobody has saved
       assert.deepEqual([f.keys.at, f.texts()[1]], [null, "p: "]);
-      f.keys.click(f.$(`[data-id=${next}]`)); f.keys.type("We open at eight"); f.keys.at.blur();
+      f.keys.click(f.$(`[data-id="${next}"]`)); f.keys.type("We open at eight"); f.keys.at.blur();
       assert.deepEqual(f.last("edit"), { artifact: "edit", id: next, value: "We open at eight", base: "" });
     });
 
