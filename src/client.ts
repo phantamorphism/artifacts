@@ -109,6 +109,16 @@ export interface Change {
   /** Stands for what is stored with a change and isn't shown: the call as it was made, and what its author had read. */
   call: string;
 }
+/** Somebody who has signed in here with a plugin from artifacts/identity. */
+export interface KnownLogin {
+  /** "<issuer>:<their ID there>", such as "access:7335d417". */
+  login: string;
+  /** Who that is in documents: the login itself, or the person it was linked to. */
+  person: string;
+  name: string | null;
+  /** Milliseconds: the first and the last time. null when it was linked before it was ever used. */
+  first: number | null; last: number | null;
+}
 export interface Result { ok: boolean; code: string; text: string; note: string | null }
 
 /** Refused, or gone wrong. `code` is stable, `message` is for people and agents. */
@@ -248,6 +258,25 @@ export class Artifacts extends Session {
    * Passes made afterwards work, so stop making them first.
    */
   cutOff = async (who: { user: string } | { agent: string }): Promise<void> => { await this.request("POST", "cut-off", { sub: "user" in who ? `user:${who.user}` : `agent:${who.agent}` }); };
+
+  /** Who has signed in. Only on a server with a sign-in of its own, as the other two. */
+  logins = async (): Promise<KnownLogin[]> => (await this.request("GET", "logins")).logins;
+  /**
+   * From now on this login is that person, by their ID: another login's, or any that documents are shared with. What the
+   * login had until then goes over to them. The history keeps the old ID, because its hashes are made of it. Make sure first
+   * that it is the same person: an equal email address or name proves nothing. Deleted documents stay as they are, and `left` names them.
+   */
+  linkLogin = async (login: string, person: string): Promise<{ person: string; carried: number; left: string[] }> => {
+    const all = { person, carried: 0, left: [] as string[] };
+    for (let after: string | null = ""; after !== null;) {
+      const part: { person: string; carried: number; left: string[]; next: string | null } = await this.request("POST", "logins", { login, person, after });
+      all.person = part.person; all.carried += part.carried; all.left.push(...part.left);
+      after = part.next;
+    }
+    return all;
+  };
+  /** This login is somebody of its own again. Documents stay with the person it was linked to. */
+  unlinkLogin = async (login: string): Promise<void> => { await this.request("DELETE", "logins", { login }); };
 }
 
 const path = (name: string) => `documents/${encodeURIComponent(name)}`;

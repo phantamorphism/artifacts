@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Chat } from "./chat.js";
+import type { SignIn } from "./identity.js";
 import type { DocType } from "./type.js";
 
 /** What your Worker has to provide. The names are fixed. */
@@ -28,6 +29,8 @@ export interface ServeOptions {
    * behind something that lets in only who has a cookie, because the frame has none. The page is then as large as the script.
    */
   viewers?: "inline";
+  /** Who signs people in when no page around the viewer does, with plugins from "artifacts/identity". Left out, only passes that your host has signed count. */
+  signIn?: SignIn;
 }
 export interface Served {
   /** Answers every request under the path: the viewer, live connections, MCP and the HTTP interface. */

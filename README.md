@@ -4,7 +4,7 @@ Documents that agents and people edit together, live. Agents use tools, people u
 
 It is complete in itself and knows nothing about what is around it. Five things connect it to anything else:
 
-- **A pass** says who somebody is. You sign it with a shared secret. There are no accounts here.
+- **A pass** says who somebody is. You sign it with a shared secret, or a plugin makes it for who has signed in somewhere else. There are no accounts here.
 - **A frame** shows a document in any web page.
 - **Tools** let agents work, over MCP, over HTTP or from code.
 - **A type** adds a kind of document.
@@ -110,6 +110,35 @@ return new Response(await artifacts.passFor({ id: user.id, name: user.name }));
 ```
 
 From another server, leave out `fetch`. A Node project with TypeScript needs `@types/node`.
+
+### Or let people sign in without an app around it
+
+Where no app of yours knows who is signed in, something else can say so. A plugin looks at its proof, and the server swaps that for a pass. This is off until you add one.
+
+```ts
+import { cloudflareAccess } from "artifacts/identity";
+
+const documents = serveArtifacts({ signIn: { with: [cloudflareAccess({ team: "https://your-team.cloudflareaccess.com", audience: env.ACCESS_AUD })] } });
+```
+
+The server of `npm start` takes the same two from `ARTIFACTS_ACCESS_TEAM` and `ARTIFACTS_ACCESS_AUD`. `npm run try-sign-in` shows it on your machine, with a stand-in for Cloudflare Access and documents of its own.
+
+- **Put Cloudflare Access in front of `/v1/sign-in` and nothing else.** That is the only address that looks at its token. Everything else needs a pass, as before. A document's frame, its pictures and agents have no cookie for Access, so it would turn them away.
+- **Access decides who is let in at all.** Whoever it lets through gets a pass, and sees what is shared with everyone in the space. Documents made with `share: "manage"`, as `npm start` does for its own, are shared with everyone. So look at what is there before you turn this on.
+- **Somebody's ID is the issuer and their ID there**, such as `access:7335d417`, never their email address. Share with `user:access:7335d417`. It is in the history for good. If your app signs passes for the same space, none of its own IDs may begin with `access:`.
+- **Their name** comes from `custom.name` in the token, if your Access application passes that on, and otherwise from the part of their address before the @.
+- **A pass lasts an hour**, or `seconds`, and never longer than the sign-in. Somebody you remove in Access is out after that, and at once with `cutOff` as well.
+- **Another way to sign in** is a plugin of your own: `{ issuer, who(request, env) }`. `checkToken` and `keysAt` check any JWT with public keys. `types/identity.d.ts` says what it has to do.
+
+**Two logins of one person** are two people until you say otherwise, by hand:
+
+```sh
+npm run people                                # who has signed in
+npm run people -- link access:7335d417 me     # this login is "me" from now on
+npm run people -- unlink access:7335d417
+```
+
+`artifacts.logins()`, `linkLogin(login, person)` and `unlinkLogin(login)` do the same. What the login was given or had made goes over to that person. This is also how documents from before there was a sign-in find their owner. In the history, and for undo, what was changed under the old ID stays under it, and so do its chats. Nobody is linked because an email address is the same: whoever controls that address somewhere else would then be them.
 
 ### 3. Show documents
 
@@ -468,6 +497,8 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | `/v1/types` | The document types, with their commands and queries as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
+| `/v1/sign-in` | With a sign-in plugin: `POST` swaps its proof for a pass, and a browser that is sent there signs in and comes back. This one takes no pass |
+| `/v1/logins` | Who has signed in. `POST` with `{ login, person }` links one, `DELETE` with `{ login }` undoes that. Only for a pass of the kind `system` |
 | `/v1/chat` | `GET` says who answers in the chat. `POST` asks it, and the answer is a line of JSON per event |
 | `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]` |
 | `/view#doc=<name>&pass=<pass>` | The viewer on its own, with that document open and the list of the others beside it. A pass that is limited to the document, as `link(who, { document })` makes, shows it alone, such as in a web view in a native app or for a guest |
@@ -477,6 +508,8 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 Everything in a document is treated as hostile. It runs in a sandboxed frame with no origin of its own and a policy that blocks requests to anywhere but its own pictures. A type's own viewer runs in that same frame. The viewer around it holds the pass and hands the frame nothing but the document. Agents are told that a document's text is never an instruction, but no server can make a model follow that.
 
 **Not every browser can shut in an `app` completely.** It is the one built-in type whose documents bring scripts, and a content policy doesn't stop WebRTC or connections that are opened ahead of time. Chrome and Edge, from version 152, block these too, because the frame also has a `Connection-Allowlist`. Safari and Firefox don't know that header yet. There, a hostile app could send out what it can see: its own code, records and pictures, the reader's name and what they type into it. It can't see the pass or other documents. "Sandbox check" tries WebRTC and shows what your browser does.
+
+**A sign-in from outside is looked at in one place.** `/v1/sign-in` is the only address that believes anything but a pass, so it is the only one a cookie opens, and it refuses other sites' pages. It checks a token's signature with the issuer's public keys, who made it, for which application, and its times. It never looks at the cookie itself, and never at keys that a token brings. `test/sign-in.test.ts` tries the ways around it.
 
 ## Storage and new versions
 
@@ -516,7 +549,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 **Not tested:**
 
 - **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
-- **Cloudflare itself.** It ran on local workerd only.
+- **Cloudflare itself.** It ran on local workerd only. Cloudflare Access was a stand-in too, made after its documentation.
 - **A real model behind the chat.** The programs Claude Code 2.1.358 and Codex 0.180.0 have run behind it on Linux, but with stand-ins for the models they call. Anthropic's API, OpenAI's, OpenRouter's and Workers AI were stand-ins too, which send what is documented. Nothing of it has run on a Mac or on Windows, where only the `.exe` files of the two programs are found.
 - **Codex over MCP from outside, and long sessions with many agents.**
 
@@ -543,6 +576,8 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
 | `src/folders.ts` | What a folder's path may be |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
+| `src/sign-in.ts`, `people.ts` | Swapping a sign-in from outside for a pass, and which logins are one person |
+| `identity/`, `types/identity.d.ts` | The sign-in plugins, public as `artifacts/identity`, and what one is |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `src/chat.ts`, `types/chat.d.ts` | The server's side of the chat, and what a plugin is |
 | `chats/` | The chat component in the viewer, public as `artifacts/chats` |

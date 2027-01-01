@@ -8,6 +8,7 @@ import { ask as dialog, find, h, icon, defineIcons, toast as toasted } from "@ph
 import { agent } from "./parts/agent.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
 import "./parts/icons.js";
+import { fetchPass, signOut, signsIn } from "./parts/sign-in.js";
 
 const $ = (id) => document.getElementById(id);
 /** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
@@ -117,7 +118,7 @@ const passes = {
   async get() {
     if (this.now && this.runsOut(this.now) > Date.now() + 5000) return this.now;
     // Without a page around it there is nobody to ask, so the one it has goes on until it runs out.
-    if (framed) this.now = await embedder.ask(); else if (this.first && this.runsOut(this.first) > Date.now()) this.now = this.first; else this.now = null;
+    if (framed) this.now = await embedder.ask(); else if (this.first && this.runsOut(this.first) > Date.now()) this.now = this.first; else this.now = signsIn ? await fetchPass() : null;
     return this.now;
   },
 };
@@ -144,7 +145,8 @@ const live = {
     const start = async () => {
       const pass = await passes.get();
       if (closed) return;
-      if (!pass) return finish("This page needs a pass. Open it again from where you came from.");
+      if (pass === undefined) { onState?.(false); timer = setTimeout(start, wait); wait = Math.min(wait * 2, 8000); return; }
+      if (!pass) return finish(signsIn && !framed ? "You aren't signed in." : "This page needs a pass. Open it again from where you came from.");
       const url = new URL(`${base}/live${doc ? `?doc=${encodeURIComponent(doc)}` : ""}`, location.href);
       url.protocol = url.protocol.replace("http", "ws");
       const next = new WebSocket(url, ["artifacts", pass]);
@@ -312,7 +314,7 @@ function drawPane() {
   const menu = h("ui-menu", { for: "you" }, h("div", { role: "group", "aria-label": "Colors" }, themes.map(([theme, name, drawing]) => h("button", { type: "button", "aria-checked": theme === (isTheme(chosen) ? chosen : null), onclick: (e) => {
     choose(theme);
     for (const b of menu.querySelectorAll("button")) b.setAttribute("aria-checked", String(b === e.currentTarget));
-  } }, icon(drawing), name))));
+  } }, icon(drawing), name))), !framed && signOut());
   pane = { make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, you, menu),
     head: h("header", {}, h("h1", {}, "Artifacts"), tool("search", "Search", () => search(), { keys: `${CMD}K` })), fold: tool("side", "Hide the list", null, { keys: "[", cls: "wide", "data-ui-fold": "" }) };
   pane.head.append(pane.fold);
@@ -352,7 +354,8 @@ function drawList() {
   pane.body.scrollTop = top;
   if (key) [...pane.body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
   if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.fold.before(pane.make);
-  // Who that is, there is no more to say about yet than that it is you.
+  // Where people sign in, it says who that was. Elsewhere there is no more to say about it yet than that it is you.
+  if (me && signsIn && !framed) pane.you.querySelector(".ui-item-text").textContent = me;
   pane.foot.hidden = !me;
   pane.you.disabled = isTheme(given); // then the page around this one has decided
   if (me && !pane.you.querySelector(".face")) pane.you.prepend(face({ name: me, kind: "person" }));
