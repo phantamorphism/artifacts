@@ -595,14 +595,18 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   /** Who may open this document. Only for people who manage it, and for agents whose pass says "manage". */
   async share(caller: Caller, change: AccessChange): Promise<ToolResult & { access?: Access }> {
-    let access: Access | undefined;
+    let access: Access | undefined, less = false;
     const result = this.guarded(() => {
-      access = this.setAccess(caller, change);
+      const had = this.access, now = access = this.setAccess(caller, change);
+      // Who is in a group, only the passes say. So whenever somebody is taken off, the addresses of pictures end for all. One for sending a picture asks for itself.
+      less = !!had.everyone && !now.everyone || Object.keys(had.members).some((name) => !Object.hasOwn(now.members, name));
+      if (less) this.dropKeys();
       this.unlisted();
       return "Shared.";
     });
     if (!result.ok) return result;
     this.live.recheck((each) => this.role(each));
+    if (less) this.showAgain();
     this.live.wake();
     await this.report();
     return { ...result, access };
@@ -642,8 +646,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const keys = this.store.prefixed("key:"), holders = this.store.prefixed("had:");
     // A key from before it was kept who has it, may be anybody's.
     if (!holders.some(([, names]) => JSON.parse(names).includes(sub)) && keys.length === holders.length) return;
-    for (const [name] of [...keys, ...holders]) this.store.set(name, null);
-    // The others get a new key, in all that they have on show.
+    this.dropKeys();
+    this.showAgain();
+  }
+  /** The addresses of pictures, as everybody has them, stop working. */
+  private dropKeys(): void { for (const [name] of [...this.store.prefixed("key:"), ...this.store.prefixed("had:")]) this.store.set(name, null); }
+  /** Whoever is still here gets new ones, in all that they have on show. */
+  private showAgain(): void {
     if (this.store.imageBytes()) for (const socket of this.live.sockets(null)) {
       const { caller, draft, role } = this.live.who(socket);
       try { socket.send(JSON.stringify(this.hello(caller, draft, role))); } catch (e) { if (!(e instanceof EditError)) throw e; hangUp(socket, CLOSE.gone, e.message); }
