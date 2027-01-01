@@ -53,7 +53,7 @@ h1, h2, h3, p { margin: 0; }
 .dragging iframe { pointer-events: none; }
 
 /* With nothing open, or not yet. */
-.home { flex: 1; display: grid; place-content: center; justify-items: start; gap: 6px; width: min(420px, 100%); margin: 0 auto; padding: 24px 24px 120px; } .home h2 { font: 400 38px/44px var(--ui-font-head); letter-spacing: -.02em; text-wrap: balance; } .home p { color: var(--ui-soft); font-size: var(--ui-size-read); text-wrap: pretty; } .home .ui-button { margin-top: 12px; } .holder > .home { align-self: stretch; }
+.home { flex: 1; display: grid; place-content: center; justify-items: start; gap: 6px; width: min(420px, 100%); margin: 0 auto; padding: 24px 24px 120px; } .home h2 { font: 400 38px/44px var(--ui-font-head); letter-spacing: -.02em; text-wrap: balance; } .home p { color: var(--ui-soft); font-size: var(--ui-size-read); text-wrap: pretty; } .home .ui-button { margin-top: 12px; } .holder > .home { flex: 0 1 420px; align-self: stretch; }
 .holder.waits { display: block; padding: 48px 28px; } .waits > i { display: block; max-width: 660px; height: 14px; margin: 0 auto 13px; border-radius: 5px; background: var(--ui-hover); opacity: 0; animation: waits 1s .25s ease-in-out infinite alternate; } .waits > .t { height: 30px; margin-bottom: 26px; } .waits > .h { height: 18px; margin-block: 40px 18px; } @keyframes waits { from { opacity: 1; } to { opacity: .5; } }
 
 /* ---- The bar at its foot ---- */

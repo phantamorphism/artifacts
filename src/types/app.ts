@@ -43,7 +43,7 @@ export const app = defineType({
   title: (doc) => doc.nodes.get(doc.root)?.props.title ?? "",
   start: (title) => `<app title="${escapeAttr(title)}"></app>`,
   starter: {
-    label: "Start with a list", about: "A list that everybody can add to and tick off. It works at once, and can become something else later.",
+    label: "Start with a list", about: "a list that everybody can add to and tick off",
     fill(edit) {
       const put = (kind: string, props: Record<string, string>) => edit.insert(edit.last(edit.doc.root), kind, props);
       put("collection", COLLECTION); put("style", { "#text": STYLE }); put("markup", { "#text": MARKUP }); put("script", { "#text": SCRIPT });

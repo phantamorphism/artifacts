@@ -604,7 +604,7 @@ describe("the viewer", () => {
   const full = (text) => ({ full: text });
   const lines = (records) => `{"t":[\n${records.map((r) => JSON.stringify(r)).join(",\n")}\n]}`;
 
-  const TYPES = [["html", "Document", { pictures: true, compares: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", { starter: { label: "Start with a list", about: "Ticks off things." } }], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
+  const TYPES = [["html", "Document", { pictures: true, compares: true }], ["slides", "Slides", { pictures: true, presents: true }], ["app", "App", { starter: { label: "Start with a list", about: "ticking off things" } }], ["checklist", "Checklist", {}], ["board", "Board", { compares: true }]].map(([name, label, more]) => ({ name, label, about: `About ${label}.`, icon: "M4 4h16", presents: false, pictures: false, ...more }));
   const HOST = "https://host.example";
   /**
    * agent: the name of one, as a page around the viewer gives it. Then the viewer is in a frame, and what it tells that page is in told.
@@ -1218,7 +1218,7 @@ describe("the viewer", () => {
     it("says so in its place, with what there is to begin with, and is on show when something is there", async () => {
       const v = await view(blank);
       assert.equal(v.iframe(), null);
-      assert.match(v.text(), /This app is empty.*An agent can build it\. Or begin with something small\. Ticks off things\./);
+      assert.match(v.text(), /This app is empty.*An agent can build it\. Or start with something small that works: ticking off things\./);
       assert.equal(v.button("Describe it"), undefined); // there is nobody to say it to
       v.button("Start with a list").click();
       assert.equal(v.sent.at(-1).t, "begin");

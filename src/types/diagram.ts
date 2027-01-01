@@ -135,6 +135,7 @@ h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled]
 .label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}
 .tool{height:32px;padding:0 12px;border:1px solid light-dark(#dad9d6,#494844);border-radius:8px;background:var(--bg);color:var(--ink);font:500 14px/20px var(--sans);cursor:pointer}.tool:hover{background:var(--panel)}:is(.tool,.next):focus-visible{outline:2px solid var(--you);outline-offset:1px}.tool[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-12px 0 12px}.tools [role=status]{color:var(--soft);font-size:14px}.tools [role=status]>span{display:none}:root[data-picking="0"] .from,:root[data-picking="1"] .to{display:inline!important}:root:not([data-editable]) :is(.tools,.next,.begin .tool){display:none}
+@media(pointer:coarse){.tool{height:40px}.next{width:34px;height:34px;inset-inline-end:-17px}.next::before,.next::after{inset:16px 10px}}
 .begin{flex:1;display:grid;place-content:center;justify-items:center;gap:14px}.begin p{margin:0;color:var(--soft)}.begin .tool{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .shape>span[contenteditable]{min-width:12px}.shape>span[contenteditable]:empty::before{content:"Name it";color:var(--faint);font-weight:400}
 .next{position:absolute;z-index:1;inset:50% -13px auto auto;width:26px;height:26px;translate:0 -50%;padding:0;border:0;border-radius:50%;background:var(--you);color:#fff;opacity:0;cursor:pointer}.next::before,.next::after{content:"";position:absolute;inset:12px 7px;background:currentColor}.next::after{rotate:90deg}.shape:is(:hover,:focus-within)>.next{opacity:1}[data-picking] .next{display:none}
@@ -212,7 +213,7 @@ function place(edit: Edit, id: string): void {
     spot = { x: props.to === id ? b.x + b.w + GAP.x : b.x - GAP.x - w, y: b.y };
     break;
   }
-  while (placed.some((s) => clash({ ...spot, w, h }, boxOf(s), 16))) spot.y += 20;
+  while (placed.some((s) => clash({ ...spot, w, h }, boxOf(s), 34))) spot.y += 20;
   edit.set(id, "at", `${Math.round(spot.x)},${Math.round(spot.y)}`);
 }
 

@@ -654,7 +654,7 @@ class OpenDocument {
     this.frame = null;
     this.holder.classList.remove("waits"); this.holder.removeAttribute("aria-busy");
     redraw(this.holder, [asks, edits], () => h("div", { class: "home" }, h("h2", {}, `This ${label.toLowerCase()} is empty`),
-      edits && [h("p", {}, `${asks ? "Say in the chat what it should be, and it gets built here." : "An agent can build it."} Or begin with something small. ${starter.about}`),
+      edits && [h("p", {}, `${asks ? "Say in the chat what it should be, and it gets built here." : "An agent can build it."} Or start with something small that works: ${starter.about}.`),
         h("div", { class: "ui-row" }, asks && h("button", { type: "button", class: "ui-button ui-main", "data-key": "ask", onclick: () => showPanel("chat") }, "Describe it"),
           h("button", { type: "button", class: `ui-button${asks ? "" : " ui-main"}`, "data-key": "begin", onclick: async () => { const done = await this.ask({ t: "begin" }); if (!done.ok) toast(done.text, true); } }, starter.label))]));
     this.scrolled({});

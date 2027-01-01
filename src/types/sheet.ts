@@ -166,10 +166,10 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
 body{padding:0 0 var(--room,0px)}h1{font-size:13px;line-height:20px;font-weight:500;margin:0;padding:8px 16px;border-bottom:1px solid var(--line)}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.grid{overflow-x:auto;min-height:calc(100dvh - 37px - var(--room,0px))}
 table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
 th,td{height:36px;padding:0 12px;border-bottom:1px solid var(--line);border-inline-start:1px solid var(--line);text-align:start;min-width:104px;max-width:22rem}
-thead th{font-size:13px;font-weight:500;white-space:nowrap;background:var(--bg);border-bottom-color:light-dark(#d5d3cf,#454440)}thead small{margin-inline-end:7px;color:var(--faint);font-size:11px;font-weight:400}
+thead th{font-size:13px;font-weight:500;white-space:nowrap;background:var(--bg);border-bottom-color:light-dark(#d5d3cf,#454440)}thead small{margin-inline-end:7px;line-height:20px;vertical-align:top;color:var(--faint);font-size:11px;font-weight:400}
 tbody th,thead th:first-child{min-width:44px;width:44px;padding:0;border-inline-start:0;text-align:center;color:var(--faint);font-size:11px;font-weight:400;position:sticky;left:0;z-index:1;background:var(--bg)}
-thead th span{display:inline-block;min-width:calc(100% - 26px);min-height:20px;cursor:text}:root:not([data-editable]) .spare{display:none}
-td{cursor:cell;border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
+thead th span{display:inline-block;vertical-align:top;min-width:calc(100% - 26px);min-height:20px;cursor:text}:root:not([data-editable]) .spare{display:none}
+td{cursor:cell}td[data-edit]{border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
 });
 
 /** live: for the page that people look at now, with what they can begin or go on with. */

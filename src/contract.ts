@@ -165,7 +165,8 @@ export interface DocType {
   build?(edit: Edit, title: string): void;
   /**
    * For a type whose documents people can't begin by themselves, such as an app, which is code: something small that works. As long as
-   * a document holds nothing but its outermost element, the viewer shows this in its place: a button with the label, and what it is about.
+   * a document holds nothing but its outermost element, the viewer shows this in its place: a button with the label, and about in the words after
+   * "something small that works:".
    */
   starter?: { label: string; about: string; fill(edit: Edit): void };
 
