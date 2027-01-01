@@ -219,7 +219,8 @@ artifact.viewer((element, now) => {
 The types are in `artifacts/viewer`. What to know:
 
 - **The script is the type's, so it is trusted. The document isn't.** The frame lets in this one script, by an address that has its fingerprint in it. So nothing in a document runs, even if your script puts it into the page as HTML. The data holds text as people wrote it, so still show it with `textContent`.
-- **It is as shut in as everything else in the frame:** no requests, no storage, no `eval`, no workers, no downloads. WebRTC is not blocked for a type's viewer, because the script is yours. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`.
+- **It can fill its frame.** `100vh` is all that can be seen of it: the frame ends above the viewer's bar at the foot, and gets larger when that bar goes.
+- **It is as shut in as everything else in the frame:** no requests, no storage, no `eval`, no workers, no downloads. WebRTC is not blocked for a type's viewer, because the script is yours. Styles, fonts and pictures have to be in the script or the type's `css`, fonts as `data:`. The viewer's own letters, `var(--sans)`, `var(--title)` and `var(--code)`, are there beside them.
 - **Bundle it into one file that isn't a module**, such as with `esbuild --bundle --minify --format=iife`. A browser fetches it once and keeps it until it changes, so it may be large. Anybody can fetch it, so it holds no secrets.
 - **Somebody who may only view, an earlier version and a merged draft** come with `editable: false`. Then `run` sends nothing. The history and drafts are drawn like the document.
 - **HTML elements with `data-id`** light up when that part changes, and text marked in them counts as selected, as in a view. For SVG, a canvas, or a library that draws later, use `now.changed` and `artifact.select`. `data-edit` and `data-command` belong to views and do nothing in what a script draws.

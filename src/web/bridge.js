@@ -10,9 +10,22 @@
   addEventListener("securitypolicyviolation", (e) => report(`Blocked: this document may not use ${e.blockedURI || e.violatedDirective} (${e.effectiveDirective}).`));
   const themed = ({ theme }) => { document.documentElement.style.colorScheme = theme ?? ""; };
   /** The letters come as bytes from the viewer, because this page may fetch nothing. Until then the system's own stand in. */
-  const letters = (fonts) => { if (typeof FontFace === "function" && !document.fonts.size) for (const [name, weight, bytes] of fonts) { const face = new FontFace(name, bytes, { weight }); document.fonts.add(face); face.load().catch(() => {}); } };
+  const letters = (fonts) => {
+    if (typeof FontFace !== "function") return;
+    // A type can bring letters of its own. Under the same name, those are the ones it wants.
+    const own = new Set([...document.fonts].map((face) => face.family.replace(/["']/g, "")));
+    for (const [name, weight, bytes] of fonts) if (!own.has(name)) { const face = new FontFace(name, bytes, { weight }); document.fonts.add(face); face.load().catch(() => {}); }
+  };
   /** What the viewer lays over the foot of this page is left free at its end. And where its bar has the title, a type needn't say it again. */
-  const roomy = ({ room, titled }) => { if (Number.isFinite(room)) document.documentElement.style.setProperty("--room", `${room}px`); document.documentElement.toggleAttribute("data-titled", titled === true); };
+  const roomy = ({ room, titled }) => {
+    const { style } = document.documentElement;
+    document.documentElement.toggleAttribute("data-titled", titled === true);
+    if (!Number.isFinite(room) || document.documentElement.classList.contains("presenting")) return;
+    style.setProperty("--room", `${room}px`);
+    // The body has it as its padding. Where a type has set that to something else, it comes under the body.
+    const left = room - (Number.parseFloat(getComputedStyle(document.body).paddingBottom) || 0);
+    style.paddingBottom = left > 0 ? `${left}px` : "";
+  };
   /** Tells how far it is scrolled, as far as the bars around it have to know. */
   const scrolls = () => {
     let was = "", last = 0, down = false;

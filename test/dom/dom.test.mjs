@@ -225,6 +225,26 @@ describe("the bridge inside the frame", () => {
       f.receive({ artifact: "show", view: text, editable: true, marks: [] }); await drawn(f);
       assert.equal(f.document.querySelector(".by"), null);
     });
+    it("the end of a text is never under the bar at the foot, whatever the type does with the page's padding", () => {
+      const f = frame(text), html = f.document.documentElement, { body } = f.document, show = (room) => { f.receive({ artifact: "show", view: text, editable: true, room }); return [html.style.getPropertyValue("--room"), html.style.paddingBottom]; };
+      body.style.paddingBottom = "116px"; // as the page has it by itself, with the bar's 88 in it
+      assert.deepEqual(show(88), ["88px", ""]);
+      body.style.paddingBottom = "0px"; // a type that fills its page
+      assert.deepEqual(show(88), ["88px", "88px"]);
+      body.style.paddingBottom = "28px";
+      assert.deepEqual(show(88), ["88px", "60px"]);
+      assert.deepEqual(show(0), ["0px", ""]);
+    });
+    it("the viewer's letters come beside a type's own, and not in the place of one with the same name", () => {
+      const f = frame(text), added = [];
+      const all = new Set([{ family: '"Theirs"' }, { family: "Geist Mono" }]);
+      Object.defineProperty(f.document, "fonts", { value: { [Symbol.iterator]: () => all[Symbol.iterator](), get size() { return all.size; }, add: (face) => { added.push(face.family); all.add(face); } } });
+      f.window.FontFace = class { constructor(family) { this.family = family; } async load() {} };
+      const fonts = [["Geist", "100 900", 0], ["Geist Serif", "400", 0], ["Geist Mono", "100 900", 0]];
+      f.receive({ artifact: "fonts", fonts });
+      f.receive({ artifact: "fonts", fonts });
+      assert.deepEqual(added, ["Geist", "Geist Serif"]);
+    });
     it("is not there where a type has no text to read from top to bottom", async () => {
       const plain = text.replace(" data-read", ""), f = frame(plain); laid(f.window);
       f.receive({ artifact: "show", view: plain, editable: true, marks }); await drawn(f);
@@ -696,6 +716,20 @@ describe("the viewer", () => {
     v.button("Merge").click();
     const { command: _, ...last } = v.sent.at(-1);
     assert.deepEqual(JSON.parse(JSON.stringify(last)), { t: "merge", commit: true, answers: { "a.#text@1.2": "draft" } });
+  });
+
+  it("what draws by itself ends above the bar at the foot, and a text goes on under it", async () => {
+    const chat = { name: "Claude Code" }, above = (v) => v.document.body.classList.contains("above");
+    for (const [what, more, ends] of [["a text", {}, false], ["an app", { type: "app", data: lines([]) }, true], ["a type's own viewer", { type: "board", viewer: "a1", data: lines([]) }, true]]) {
+      const v = await view({ ...hello, ...more }, { chat });
+      await v.fromFrame({ artifact: "ready" });
+      assert.deepEqual([above(v), v.posted.at(-1).room], [ends, ends ? 0 : 88], what);
+      await v.fromFrame({ artifact: "scrolled", down: true });
+      assert.equal(v.document.body.classList.contains("down"), !ends, what); // on a phone the bar goes while one reads on
+      v.chat();
+      assert.equal(above(v), false, what); // with the chat open there is no bar
+    }
+    assert.equal(above(await view({ ...hello, type: "app", data: lines([]) })), false); // nor where nobody answers
   });
 
   it("a merge that comes too late is looked at again, and that is said", async () => {
