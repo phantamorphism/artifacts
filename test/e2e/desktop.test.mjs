@@ -1,4 +1,4 @@
-// The desktop app's own part, src/desktop.ts: the pass for its window, its secret and the examples. workerd-desktop
+// The desktop app's own part, src/desktop.ts: the pass for its window, its secret and the examples. Cell
 // isn't here, so nothing of its gate and its windows is tested, only that app.json fits the code and wrangler.jsonc.
 import assert from "node:assert/strict";
 import { accessSync, constants, readFileSync } from "node:fs";
@@ -11,7 +11,7 @@ const read = (path) => JSON.parse(readFileSync(new URL(path, root), "utf8").repl
 let server, desktop;
 before(async () => {
   server = await start(fileURLToPath(root), 8794, "/view", ["--config", "test/desktop/wrangler.jsonc"]);
-  desktop = server.base.replace("localhost", "127.0.0.1"); // where workerd-desktop opens its windows
+  desktop = server.base.replace("localhost", "127.0.0.1"); // where Cell opens its windows
 });
 after(() => server?.stop());
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# workerd-desktop starts this beside the app, with the path of a Unix socket, see app.json. It is the helper that runs
+# Cell starts this beside the app, with the path of a Unix socket, see app.json. It is the helper that runs
 # Claude Code for the chat, from the chat component. An app that was opened from the desktop has a short PATH, so it looks for Node itself.
 # Without one the app is as good as before, only without Claude Code. So it says "ready" anyway, and waits for the end.
 for bin in "" /opt/homebrew/bin/ /usr/local/bin/ "$HOME/.local/bin/" "$HOME/.volta/bin/" "$HOME"/.nvm/versions/node/*/bin/ "$HOME"/.local/share/fnm/node-versions/*/installation/bin/ "$HOME/Library/Application Support/fnm/node-versions"/*/installation/bin/; do

@@ -29,5 +29,5 @@ Before you push, run `npm test` and `npm run typecheck`. Run `npm run test:e2e` 
 - A program that the helper runs gets the documents' tools and nothing else, and ends when the helper does. `test/helper` tries both. When Claude Code or Codex gets a new version, check what tools it has: its flags are in `chat/helper.mjs`. Whatever starts a process here starts it with `leashed`.
 - Everything in a document is hostile input. A change to `src/frame.ts`, `src/pass.ts`, `src/access.ts`, `src/web/bridge.js` or `chat/helper.mjs` needs a test that tries to get past it, as in `test/hostile.test.ts`, `test/access.test.ts` and `test/helper/`. Types themselves are trusted code. What is in their documents isn't, so a view escapes it.
 - The texts in `skills/` are also what the tool `artifact_guide` gives to agents. Change them together with the tools they describe.
-- `src/desktop.ts` hands full access to whoever opens `/start`. That is safe only behind workerd-desktop's gate, so `app.json` never gets `"access": "local"` while it does, and the check of the address stays.
+- `src/desktop.ts` hands full access to whoever opens `/start`. That is safe only behind Cell's gate, so `app.json` never gets `"access": "local"` while it does, and the check of the address stays.
 - Secrets stay in `.dev.vars`, which is never committed.
