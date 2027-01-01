@@ -10,7 +10,7 @@
 //   const helper = await startHelper({ secret });     // helper.address is for ARTIFACTS_CHAT_HELPER
 //
 // Or as a program: ARTIFACTS_SECRET=… node helper.js [--port 8790 | --socket /path]. It says "ready", then where it is and
-// what it found, and ends when its stdin does. That is how workerd-desktop wants its services, see app.json.
+// what it found, and ends when its stdin does. That is how Cell wants its services, see app.json.
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { accessSync, chmodSync, constants, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:http";

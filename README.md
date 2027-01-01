@@ -25,17 +25,18 @@ It prints a link to the viewer and the command that connects Claude Code. If Cla
 
 ### As a desktop app
 
-It also runs in [workerd-desktop](https://github.com/phantamorphism/workerd-desktop), in a window of its own. `app.json` says how. After `npm ci` here, choose **Add app** in its manager and give it this folder. Or start it by itself, from a clone of workerd-desktop:
+It also runs in [Cell](https://github.com/phantamorphism/workerd-desktop), in a window of its own. `app.json` says how. Once you have the `cell` command, which [Cell's own page](https://github.com/phantamorphism/workerd-desktop#run-it) explains, run this here after `npm ci`:
 
 ```sh
-npm start <path to>/artifacts
+cell .                 # in Cell's manager, where it stays in the list
+cell . --standalone    # by itself, with documents of its own
 ```
 
-- **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because workerd-desktop lets in only the app's own windows.
+- **Whoever sits at the computer** is the one person there, and may do everything. No link or pass is needed, because Cell lets in only the app's own windows.
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
-- **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the manager.
+- **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
 - **A viewer that a type brings** doesn't load there yet, and people see the type's plain view. Its script is fetched without the window's session. The built-in types have none.
-- **Its documents are its own.** They are where workerd-desktop keeps an app's data, not in `.wrangler/state`.
+- **Its documents are its own.** They are where Cell keeps an app's data, not in `.wrangler/state`.
 - **On a Mac the window is Safari's engine**, so what [Safety](#safety) says about Safari holds.
 
 After an update, run `npm ci` again before you start it.

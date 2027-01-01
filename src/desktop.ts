@@ -1,7 +1,7 @@
-// The server of npm start as a desktop app, on workerd-desktop. app.json names this file. It isn't in the package.
+// The server of npm start as a desktop app, on Cell. app.json names this file. It isn't in the package.
 //
 // Two things are different there. Nobody is around to make a secret, so the app makes its own on the first start. And
-// only the app's own windows get past workerd-desktop's gate, so whoever opens /start is the person at this computer.
+// only the app's own windows get past Cell's gate, so whoever opens /start is the person at this computer.
 import { DurableObject } from "cloudflare:workers";
 import { Artifacts } from "artifacts/client";
 import { addExamples } from "../scripts/examples.mjs";
