@@ -7,7 +7,7 @@ import { defineType, escape, escapeAttr, only, prose, subtree } from "../contrac
 import type { Node } from "../contract";
 import { GUIDES } from "../web.gen";
 
-const { attribute, elements, inline, plain, show } = prose;
+const { attribute, elements, inline, named, plain, show } = prose;
 const LAYOUTS = ["title", "text", "columns", "picture", "quote"];
 const LOOKS = ["plain", "night", "paper", "bold"];
 const PARTS = ["h1", "h2", "h3", "p", "ul", "ol", "table", "blockquote", "pre", "figure", "img"];
@@ -51,6 +51,8 @@ export const slides = defineType({
     }
     return null;
   },
+
+  named,
 
   /** Nobody who writes markup sees that a slide is full, so say it when it probably is. */
   follow(_before, edit) {

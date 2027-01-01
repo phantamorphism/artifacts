@@ -83,6 +83,15 @@ export const app = defineType({
     }),
   },
 
+  /** A record by the first words in it, in the order of its fields. */
+  named(doc, id) {
+    const { kind, parent, props } = doc.nodes.get(id)!;
+    if (kind === "collection") return `the collection ${props.name}`;
+    if (kind !== "record") return undefined;
+    const words = [...fieldsOf(doc.nodes.get(parent!)!)].filter(([, { type }]) => type === "text").map(([key]) => props[key]?.trim()).find(Boolean);
+    return words ? `“${words}”` : undefined;
+  },
+
   view(doc) {
     const parts = (kind: string) => doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).filter((n) => n.kind === kind).map((n) => n.props["#text"] ?? "");
     return [...parts("style").map((s) => `<style>\n${s}\n</style>`), ...parts("markup"), ...parts("script").map((s) => `<script>\n${s}\n</script>`)].join("\n");

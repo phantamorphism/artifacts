@@ -73,7 +73,7 @@ function contained(type: DocType): DocType {
     }
   }) as F;
   const guards = (what: string, all: Record<string, (...args: any[]) => any>) => Object.fromEntries(Object.entries(all).map(([name, fn]) => [name, guard(`${what} ${name}`, fn, all)]));
-  const own = Object.fromEntries((["title", "start", "build", "check", "follow", "read", "view", "data", "edit"] as const).flatMap((key) => (type[key] ? [[key, guard(key, type[key] as (...args: any[]) => any, type)]] : [])));
+  const own = Object.fromEntries((["title", "start", "build", "check", "follow", "read", "view", "data", "edit", "named"] as const).flatMap((key) => (type[key] ? [[key, guard(key, type[key] as (...args: any[]) => any, type)]] : [])));
   // The schema's own checks run on whatever anybody writes, so they are held in the same way.
   const elements = <E extends Element>(all: Record<string, E>) => Object.fromEntries(Object.entries(all).map(([kind, element]) => [kind, element.attribute ? { ...element, attribute: guard(`the attributes of <${kind}>`, element.attribute, element) } : element]));
   return {

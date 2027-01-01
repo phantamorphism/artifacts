@@ -181,6 +181,11 @@ export interface DocType {
   queries?: Record<string, Query>;
   /** What agents read instead of markup. A type with this is changed only by its commands. */
   read?(doc: DocView, id: string): string;
+  /**
+   * What people call a part, for the history: "Seed crackers, Price" for a cell. Left out, or when it returns nothing, a part goes by
+   * the first words in it. So it is only needed for parts that hold no words of their own.
+   */
+  named?(doc: DocView, id: string): string | undefined;
   /** With read: the kinds of element that a search looks at, one by one. All that have no children, if left out. */
   searched?: string[];
 

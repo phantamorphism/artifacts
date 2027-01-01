@@ -612,6 +612,15 @@ describe("the viewer", () => {
     assert.equal(v.button("Back to now"), undefined);
   });
 
+  it("history says what each change was, in the words of the document, and only as text", async () => {
+    const said = (seq, tool, said, more = {}) => ({ ...entry(seq, "ann"), tool, said, ...more });
+    const v = await view({ ...hello, seq: 9, history: [entry(1, "ann"), said(2, "artifact_edit", "edited “Rain” and 2 more, deleted “Rye”"), said(3, "typed", "edited “Sun <b>”", { kind: "person" }), said(4, "typed", "deleted Rye, Price", { kind: "person" }),
+      said(5, "app", "edited “Borrow it”", { kind: "app" }), said(6, "artifact_merge", "added “Storm”", { draft: "short" }), said(7, "artifact_undo", "edited “Rain”", { undone: 2 }), said(8, "artifact_restore", "edited “Sun”", { version: 3 }), said(9, "artifact_restore", "edited “Sun”", { version: 77 })] });
+    const rows = v.history().map((row) => row.querySelector(".what").textContent).reverse();
+    assert.match(rows[7], /^Went back to .*\d/);
+    assert.deepEqual(rows.toSpliced(7, 1), ["Edited 1 part", "Edited “Rain” and 2 more, deleted “Rye”", "Typed in “Sun <b>”", "Cleared Rye, Price", "Used the app: edited “Borrow it”", "Merged the draft “short”: added “Storm”", "Took back an earlier change: edited “Rain”", "Went back to an earlier version"]);
+  });
+
   it("undo asks the server, and says what stayed", async () => {
     const v = await view({ ...hello, history: [entry(1, "ann"), entry(2, "Mia"), entry(3, "Mia"), { ...entry(4, "Mia"), tool: "artifact_undo", undone: 3 }] });
     const { toast } = v;
