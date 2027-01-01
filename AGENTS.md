@@ -16,6 +16,10 @@ Node 22 or later. Run `npm ci` first.
 
 Before you push, run `npm test` and `npm run typecheck`. Run `npm run test:e2e` too if you changed the package, the client, the routes or the example.
 
+## Versions
+
+Every merge to main gets the next small version, as a tag such as `v0.3.1`, from `.github/workflows/versions.yml`. Once a day the same file brings in small new versions of the projects this one uses, if the tests pass. So nobody raises the last number. If a change may ask for changes in a project that uses this one, or looks different there, raise the middle number of `version` in `package.json` in the same pull request. [How it works](https://github.com/phantamorphism/workerd-desktop/tree/main/.github/actions/versions).
+
 ## Rules of the code
 
 - `src/web.gen.ts` and `dist/` are made by the scripts and not committed. Change `src/web/` or `skills/`, never the generated file. If an editor or `npm run test:server` misses it, run `npm run build`.
@@ -25,8 +29,8 @@ Before you push, run `npm test` and `npm run typecheck`. Run `npm run test:e2e` 
 - A document type is made with `src/contract.ts` and nothing else, the built-in ones too. If one needs more, make the contract better, so that everybody's types can do it. No other file knows a type by name.
 - A type changes documents only through commands on an `Edit`. If a change would make existing documents invalid, raise the type's `version` and add a step to `upgrades`. Never edit a step that has been released.
 - `artifacts/worker` has no agent, model or harness in it. The viewer's chat talks to an adapter of the page around it, described in `types/agent.d.ts`, or to what the host hands to `serveArtifacts({ chat })`, described in `types/chat.d.ts`. Nothing that comes over either may change a document or be shown as anything but text. The plugins in `chat/` are a part of their own, `artifacts/chat`, and a plugin is made with that contract and nothing else.
-- The viewer is made of Palette, and `package.json` names the commit. `scripts/web.mjs` puts Palette, its letters and everything in `src/web/` into one script and one stylesheet, so the page needs nothing else and its content policy stays as it is. Colors, sizes and fonts are Palette's tokens. What Palette lacks is added there, in its own repository. The mark of an agent is one path, in `src/web/parts/agent.js`.
-- `chats/` puts the chat component into the viewer, public as `artifacts/chats`. This server uses it. What the component lacks is added there, in its own repository, and `package.json` names the commit. `test/chats.test.ts` tries to get past the limits of a pass in it.
+- The viewer is made of Palette, and `package.json` names the version. `scripts/web.mjs` puts Palette, its letters and everything in `src/web/` into one script and one stylesheet, so the page needs nothing else and its content policy stays as it is. Colors, sizes and fonts are Palette's tokens. What Palette lacks is added there, in its own repository. The mark of an agent is one path, in `src/web/parts/agent.js`.
+- `chats/` puts the chat component into the viewer, public as `artifacts/chats`. This server uses it. What the component lacks is added there, in its own repository, and `package.json` names the version. `test/chats.test.ts` tries to get past the limits of a pass in it.
 - A program that the helper runs gets the documents' tools and nothing else, and ends when the helper does. `test/helper` tries both. When Claude Code or Codex gets a new version, check what tools it has: its flags are in `chat/helper.mjs`. Whatever starts a process here starts it with `leashed`.
 - Everything in a document is hostile input. A change to `src/frame.ts`, `src/pass.ts`, `src/access.ts`, `src/web/bridge.js` or `chat/helper.mjs` needs a test that tries to get past it, as in `test/hostile.test.ts`, `test/access.test.ts` and `test/helper/`. Types themselves are trusted code. What is in their documents isn't, so a view escapes it.
 - The texts in `skills/` are also what the tool `artifact_guide` gives to agents. Change them together with the tools they describe.
