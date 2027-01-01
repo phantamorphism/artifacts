@@ -25,7 +25,7 @@ export const diagram = defineType({
   label: "Diagram",
   about: "Shapes joined by arrows: flows, architectures, org charts, state machines.",
   guide: GUIDES["artifact-diagram"]!,
-  icon: "M4 4h7v5H4zM13 15h7v5h-7zM7.5 9v8.500H13",
+  icon: "M3.83 9.15h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM18.38 2.78h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM18.38 15.52h1.8a1.95 1.95 0 0 1 1.95 1.95v1.8a1.95 1.95 0 0 1-1.95 1.95h-3.75v-3.75a1.95 1.95 0 0 1 1.95-1.95zM7.57 12h4.2M16.42 5.63h-1.8a2.85 2.85 0 0 0-2.85 2.85v7.05a2.85 2.85 0 0 0 2.85 2.85h1.8",
   schema: {
     root: "diagram",
     elements: {
@@ -129,7 +129,7 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
       const b = boxes.get(id)!;
       return `<div class="shape ${props.kind ?? "box"} ${props.color ?? "plain"}" data-id="${id}" style="left:${b.x - left}px;top:${b.y - top}px;width:${b.w}px;height:${b.h}px">${props.kind === "diamond" ? DIAMOND : ""}<span data-edit="${id}" data-plain>${escape(props["#text"] ?? "")}</span></div>`;
     });
-    return `<h1>${escape(this.title(doc))}</h1><div class="scroll"><div class="canvas" style="width:${width}px;height:${height}px">
+    return `<h1>${escape(this.title(doc))}</h1><div class="scroll"><div class="canvas" data-shrink style="width:${width}px;height:${height}px">
 <svg width="${width}" height="${height}" viewBox="${left} ${top} ${width} ${height}" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L8 4L0 8z" fill="currentColor"/></marker></defs>${arrows.join("")}</svg>
 ${figures.join("\n")}
 ${labels.join("\n")}
@@ -137,15 +137,15 @@ ${labels.join("\n")}
   },
 
   css: `
-h1{font-size:1.5rem;line-height:1.2;margin:0 0 .6rem;letter-spacing:-.01em}.scroll{overflow:auto}
-.canvas{position:relative}.canvas>svg{position:absolute;left:0;top:0;color:var(--soft)}
-.shape{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px 12px;line-height:1.25;font-size:15px;border:1.6px solid var(--edge);background:var(--fill);overflow-wrap:anywhere}
-.plain{--fill:light-dark(#fff,#20262b);--edge:light-dark(#4c565e,#9aa6ae)}.blue{--fill:light-dark(#dcebff,#16365c);--edge:light-dark(#2166c2,#7db4f7)}
-.green{--fill:light-dark(#d9f5e3,#123f28);--edge:light-dark(#1b8a4c,#6fd39c)}.yellow{--fill:light-dark(#fff1c2,#4a3a08);--edge:light-dark(#b07a00,#f0c14b)}
-.red{--fill:light-dark(#ffe0dc,#561d18);--edge:light-dark(#c8382a,#ff9a8f)}.purple{--fill:light-dark(#ebe2ff,#37235f);--edge:light-dark(#7446c9,#bda0f7)}
-.box{border-radius:5px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:2px;border-style:dashed;text-align:start;justify-content:start}
+body{min-height:100dvh;display:flex;flex-direction:column;background:radial-gradient(circle,light-dark(#1f180021,#fbfbeb23) .75px,transparent 1px) 50% 50%/20px 20px var(--bg)}
+h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.scroll{flex:1;display:flex;overflow:auto}
+.canvas{position:relative;flex:none;margin:auto}.canvas>svg{position:absolute;left:0;top:0;color:light-dark(#bcbbb5,#62605b)}
+.shape{position:absolute;box-sizing:border-box;display:flex;align-items:center;justify-content:center;text-align:center;padding:6px 12px;line-height:1.3;font-size:14px;font-weight:500;border:1px solid var(--edge);background:var(--fill);overflow-wrap:anywhere}.shape:not(.plain){border-width:1.5px}
+.shape{--fill:light-dark(#fff,#282826)}.plain{--edge:light-dark(#cfceca,#62605b)}.blue{--edge:#3e63dd}.green{--edge:#29a383}.yellow{--edge:#ffc53d}.red{--edge:#e5484d}.purple{--edge:#8e4ec6}
+.blue{--fill:light-dark(#f7f9ff,#20242f)}.green{--fill:light-dark(#f4fbf8,#1c2a25)}.yellow{--fill:light-dark(#fffcf0,#2b271b)}.red{--fill:light-dark(#fff8f8,#2e2020)}.purple{--fill:light-dark(#fcf8fe,#29212e)}
+.box{border-radius:8px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:8px;border-style:dashed;text-align:start;justify-content:start;font-weight:400}
 .cylinder{border-radius:50%/14px}.diamond{border:0;background:none}.diamond svg{position:absolute;left:0;top:0;width:100%;height:100%;color:var(--edge)}.diamond polygon{fill:var(--fill)}.diamond span{position:relative;max-width:64%}
-.label{position:absolute;transform:translate(-50%,-50%);font-size:13px;line-height:1.2;color:var(--ink);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}`,
+.label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}`,
 });
 
 const shapesOf = (doc: Doc): Node[] => doc.nodes.get(doc.root)!.children.map((id) => doc.nodes.get(id)!).filter((n) => n.kind === "shape");

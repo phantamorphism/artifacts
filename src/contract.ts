@@ -175,6 +175,8 @@ export interface DocType {
    *   data-command        a click runs that command, if it is inView. On an <input> it is Enter that does.
    *   data-command-input  what the command gets, as JSON.
    *   data-command-value  on an <input>: the property that gets what was typed.
+   *   data-read           on text that is read from top to bottom, such as an article: beside it is who changed what lately, and where one is among its h2.
+   *   data-shrink         on something with a width of its own, such as a drawing: it gets smaller until it fits beside nothing else, down to half its size.
    *   data-slide          with presents: one of the parts that are shown one at a time. data-fit: say so when it holds more than fits.
    */
   view(doc: DocView): string;

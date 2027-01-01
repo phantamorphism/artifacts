@@ -20,7 +20,7 @@ export const sheet = defineType({
   label: "Spreadsheet",
   about: "A spreadsheet with formulas. For numbers, budgets, trackers and anything in rows and columns.",
   guide: GUIDES["artifact-sheet"]!,
-  icon: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 5v14",
+  icon: "M7.13 4.13h9.75a4.5 4.5 0 0 1 4.5 4.5v6.75a4.5 4.5 0 0 1-4.5 4.5h-14.25v-11.25a4.5 4.5 0 0 1 4.5-4.5zM2.63 9.38h18.75M2.63 14.63h18.75M9 9.38v10.5",
   schema: {
     root: "sheet",
     elements: {
@@ -137,7 +137,9 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
     const value = evaluate(gridOf(doc));
     const columns = columnsOf(doc);
     const col = (c: string) => doc.nodes.get(c)!.props;
-    const head = columns.map((c) => `<th data-id="${c}"><small>${c}</small>${escape(col(c).title ?? "")}</th>`).join("");
+    // Over numbers the title stands on the right, as they do.
+    const numbers = (c: string) => { const all = rowsOf(doc).map((row) => value(c + row)).filter((v) => v !== null); return all.length > 0 && all.every((v) => typeof v === "number"); };
+    const head = columns.map((c) => `<th data-id="${c}"${numbers(c) ? ' class="num"' : ""}><small>${c}</small>${escape(col(c).title ?? "")}</th>`).join("");
     const body = rowsOf(doc).map((row) => `<tr data-id="${row}"><th>${row}</th>${columns.map((c) => {
       const input = doc.nodes.get(c + row)?.props.input ?? "";
       const result = value(c + row);
@@ -148,12 +150,12 @@ To reorder rows or columns use artifact_move. The reply shows what the formulas 
   },
 
   css: `
-h1{font-size:1.5rem;line-height:1.2;margin:0 0 1rem;letter-spacing:-.01em}.grid{overflow-x:auto}
-table{border-collapse:collapse;font-size:.94rem;font-variant-numeric:tabular-nums}
-th,td{border:1px solid var(--line);padding:.42rem .7rem;text-align:start;min-width:5rem;max-width:22rem}
-thead th{background:var(--panel);font-weight:650;vertical-align:bottom}thead small{display:block;font-weight:400;color:var(--soft)}
-tbody th,thead th:first-child{background:var(--panel);color:var(--soft);font-weight:400;min-width:2.4rem;text-align:center}
-td.num{text-align:end}td.bad{color:var(--bad)}`,
+body{padding:0 0 var(--room,0px)}h1{font-size:13px;line-height:20px;font-weight:500;margin:0;padding:8px 16px;border-bottom:1px solid var(--line)}[data-titled] h1{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}.grid{overflow-x:auto;min-height:calc(100dvh - 37px - var(--room,0px))}
+table{border-collapse:separate;border-spacing:0;width:max-content;min-width:100%;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums}
+th,td{height:36px;padding:0 12px;border-bottom:1px solid var(--line);border-inline-start:1px solid var(--line);text-align:start;min-width:104px;max-width:22rem}
+thead th{font-size:13px;font-weight:500;white-space:nowrap;background:var(--bg);border-bottom-color:light-dark(#d5d3cf,#454440)}thead small{margin-inline-end:7px;color:var(--faint);font-size:11px;font-weight:400}
+tbody th,thead th:first-child{min-width:44px;width:44px;padding:0;border-inline-start:0;text-align:center;color:var(--faint);font-size:11px;font-weight:400;position:sticky;left:0;z-index:1;background:var(--bg)}
+td{cursor:cell;border-radius:0}td[contenteditable]:hover{box-shadow:none}td[contenteditable]:focus{position:relative;z-index:1;border-radius:0;box-shadow:inset 0 0 0 2px var(--you);font-family:var(--code);font-size:13px}:is(td,th).num{text-align:end}td.bad{color:var(--bad)}`,
 });
 
 const columnsOf = (doc: Doc) => doc.nodes.get(COLUMNS)!.children;

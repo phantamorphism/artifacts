@@ -1,68 +1,70 @@
 // The viewer: a list of documents, and one of them in a sandboxed frame with its people, history and drafts.
 // Everything it shows comes from documents or other users, so it only ever sets text, never markup.
+//
+// The document is the one sheet of paper. The list, the chat and the history lie on the ground around it. Color means that
+// somebody is there: you are blue, an agent is orange, and everybody else has their own. What it is made of is Palette's:
+// the shell, menus, dialogs, tabs, tips and toasts. scripts/web.mjs puts all of it into one file.
+import { ask as dialog, find, h, icon, defineIcons, toast as toasted } from "@phantamorphism/palette";
+import { agent } from "./parts/agent.js";
+import { FONTS, useFonts } from "./parts/fonts.js";
+import "./parts/icons.js";
 
-{
 const $ = (id) => document.getElementById(id);
-const h = (tag, props = {}, ...children) => {
-  const el = Object.assign(document.createElement(tag), props);
-  for (const [k, v] of Object.entries(props.data ?? {})) el.dataset[k] = v;
-  if (props.label) el.setAttribute("aria-label", props.label);
-  el.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
-  return el;
-};
 /** The types this server has: name, label, about, icon, presents, compares, pictures. The viewer knows none by itself. */
 const TYPES = JSON.parse(document.documentElement.dataset.types ?? "[]");
 const typeOf = (name) => TYPES.find((t) => t.name === name);
-const PAGE = "M6 4h9l4 4v12H6zM15 4v4h4";
-const FOLDER = "M3 6.5h6.5l2 2.5H21v10.5H3z";
-const icon = (type) => drawing(typeOf(type)?.icon ?? PAGE);
-const drawing = (d) => {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 1.6, "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v); svg.classList.add("icon");
-  const path = document.createElementNS(svg.namespaceURI, "path");
-  path.setAttribute("d", d);
-  svg.append(path);
-  return svg;
-};
-/** Those of the bar. On 24 by 24, as lines. */
-const DRAWN = {
-  undo: "M8.5 5L4.5 9l4 4M4.5 9H14a5.5 5.5 0 0 1 0 11H9", history: "M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5M12 8v4.5l3 1.8", present: "M8 5.5v13l10.5-6.5z", changed: "M12 4v10M7 9h10M7 19h10",
-  chat: "M5.5 4.5h13a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-4.5 4v-4h-1a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z", more: "M5 12h.01M12 12h.01M19 12h.01",
-  picture: "M4 5.5h16v13H4zM4.5 16l4.5-4.5 4 4 2.5-2.5 4 4M15.5 9.5h.01", draft: "M4.5 19.5l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L9 18.5zM14 6.5l3.5 3.5", move: FOLDER,
-  remove: "M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 11.7a1.5 1.5 0 0 0 1.5 1.3h6.4a1.5 1.5 0 0 0 1.5-1.3L17.5 7M10.3 11v5M13.7 11v5",
-};
+defineIcons(Object.fromEntries(TYPES.filter((t) => t.icon).map((t) => [`type-${t.name}`, t.icon])));
+const typeIcon = (name) => (typeOf(name)?.icon ? `type-${name}` : "page");
+const shell = $("shell");
+/** As narrow as where the shell shows one part at a time. */
+const phone = matchMedia("(max-width: 719.98px)");
+const MAC = /Mac|iP(hone|ad)/.test(navigator.platform), CMD = MAC ? "⌘" : "Ctrl ";
+useFonts();
+
+let me = "";
+let mayCreate = false;
+let open = null; // the document on the stage
+
+/** A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. */
+const tool = (drawing, name, onclick, { keys, pressed, tip = name, cls = "", ...rest } = {}) => h("button", { type: "button", class: `ui-button ui-plain ui-only ${cls}`, "aria-label": name, "data-ui-tip": tip, "data-ui-keys": keys, "aria-pressed": pressed, onclick, ...rest }, icon(drawing));
+const caret = () => h("i", { class: "caret" });
 /** Puts these in it, in this order. What is there already isn't touched, so a menu stays open and the keyboard stays where it is. */
-const arrange = (el, ...wanted) => { const all = wanted.flat().filter(Boolean); if (all.length !== el.childNodes.length || all.some((c, i) => c !== el.childNodes[i])) el.replaceChildren(...all); };
-/** A menu under a button. It closes when something in it is chosen, with Escape, and when somebody goes on elsewhere, also in the document's frame. */
-function menuUnder(button) {
-  const menu = h("div", { className: "menu", hidden: true, role: "menu" });
-  const items = () => [...menu.querySelectorAll("button")].filter((b) => !b.checkVisibility || b.checkVisibility());
-  const away = (e) => { if (e.type === "blur" || (!menu.contains(e.target) && !button.contains(e.target))) show(false); };
-  const show = (on) => {
-    if (on === !menu.hidden) return;
-    menu.hidden = !on;
-    button.ariaExpanded = String(on);
-    for (const [target, type] of [[document, "pointerdown"], [document, "focusin"], [window, "blur"]]) if (on) target.addEventListener(type, away); else target.removeEventListener(type, away);
-    if (on) items()[0]?.focus();
-  };
-  Object.assign(button, { ariaHasPopup: "menu", ariaExpanded: "false", onclick: () => show(menu.hidden) });
-  // The keyboard goes back to the button first. What is chosen may take it from there.
-  menu.addEventListener("click", (e) => { if (e.target.closest("button")) { button.focus(); show(false); } }, true);
-  menu.onkeydown = (e) => {
-    const all = items(), at = all.indexOf(document.activeElement);
-    const next = { ArrowDown: all[(at + 1) % all.length], ArrowUp: all.at(at - 1), Home: all[0], End: all.at(-1) }[e.key];
-    if (next) next.focus(); else if (e.key === "Escape") { button.focus(); show(false); } else return;
-    e.preventDefault();
-  };
-  return menu;
+function arrange(el, ...wanted) {
+  const all = wanted.flat(2).filter(Boolean);
+  for (const c of [...el.childNodes]) if (!all.includes(c)) c.remove();
+  let at = el.firstChild;
+  for (const c of all) if (c === at) at = at.nextSibling; else el.insertBefore(c, at);
 }
-const COLORS = ["#d6336c", "#1c7ed6", "#e8590c", "#7048e8", "#0c8599", "#a16207", "#c2255c", "#2b8a3e"];
-const colorOf = (name) => COLORS[[...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
-const ago = (ts) => {
-  const s = Math.max(0, (Date.now() - ts) / 1000);
-  return s < 50 ? "just now" : s < 3000 ? `${Math.round(s / 60)} min ago` : s < 72000 ? `${Math.round(s / 3600)} h ago` : new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+/** Draws something again only when what it says is different. Whoever has the keyboard on a part with a data-key keeps it. */
+function redraw(el, says, make) {
+  const key = JSON.stringify(says);
+  if (el.drawn === key) return;
+  el.drawn = key;
+  const at = el.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  el.replaceChildren(...[make()].flat(Infinity).filter(Boolean));
+  if (at) [...el.querySelectorAll("[data-key]")].find((b) => b.dataset.key === at)?.focus({ preventScroll: true });
+}
+
+// ---- Who somebody is, and when ----
+const WHO = [1, 4, 5, 7, 8, 6]; // Palette has eight. Two of them are close to "you" and "an agent"
+const hueOf = ({ who, name = who, kind, chat: said }) => (kind === "agent" || said ? "var(--ui-agent)" : name === me ? "var(--ui-focus)" : `var(--ui-who-${WHO[[...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % WHO.length]})`);
+/** The same for the frame of a document, which has none of this page's styles. */
+const inFrame = (hue) => getComputedStyle(document.documentElement).getPropertyValue(hue.slice(4, -1)).trim();
+const named = ({ who, name = who }) => (name === me ? "You" : name);
+const whom = (e) => (e.for ? (e.for === me ? "you" : e.for) : null);
+/** Round for a person. An agent has its own drawing. */
+function face(p, { big = false, working = false, ...rest } = {}) {
+  return h("span", { class: `face ${p.kind === "agent" || p.chat ? "is-agent" : "is-person"}${big ? " big" : ""}`, style: { "--who": hueOf(p) }, ...rest },
+    p.kind === "agent" || p.chat ? agent({ working }) : h("span", { "aria-hidden": true }, [...named(p).trim()][0]?.toUpperCase() ?? "?"));
+}
+const date = (ts) => new Date(ts).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const clock = (ts) => new Date(ts).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+const day = (ts) => { const days = Math.round((new Date(new Date().toDateString()) - new Date(new Date(ts).toDateString())) / 864e5); return days === 0 ? "Today" : days === 1 ? "Yesterday" : new Date(ts).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }); };
+const when = (ts) => `${day(ts)}, ${clock(ts)}`;
+const ago = (ts, long = false) => {
+  const m = Math.round(Math.max(0, Date.now() - ts) / 60000), [n, short, word] = m < 60 ? [m, "m", "minute"] : m < 1440 ? [Math.round(m / 60), "h", "hour"] : [Math.round(m / 1440), "d", "day"];
+  return m < 1 ? (long ? "just now" : "now") : m > 7 * 1440 ? (long ? `on ${date(ts)}` : date(ts)) : long ? `${n} ${word}${n === 1 ? "" : "s"} ago` : `${n}${short}`;
 };
-const when = (ts) => new Date(ts).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 const newId = () => crypto.randomUUID();
 const atLeast = (role, needs) => ["view", "edit", "manage"].indexOf(role) >= ["view", "edit", "manage"].indexOf(needs);
 /** Like core/patch.ts on the server. */
@@ -75,12 +77,18 @@ const patched = (had, change) => (!change ? had : "full" in change ? change.full
 const { base = "", embedders = "", chats: chatsAt } = document.documentElement.dataset;
 const asked = new URLSearchParams(location.hash.slice(1));
 const framed = parent !== window;
-if (asked.get("bar") === "0") document.body.classList.add("bare");
-let theme = asked.get("theme");
-const paint = () => { document.documentElement.style.colorScheme = theme === "light" || theme === "dark" ? theme : ""; };
+const bare = asked.get("bar") === "0";
+document.body.classList.toggle("bare", bare);
+/** What the page around this one says, and otherwise what somebody chose here. Neither: as the device has it. */
+let given = asked.get("theme"), chosen = null;
+try { chosen = localStorage.getItem("theme"); } catch { /* then it is as the device has it */ }
+const isTheme = (t) => t === "light" || t === "dark";
+const themeNow = () => (isTheme(given) ? given : isTheme(chosen) ? chosen : null);
+const paint = () => { const now = themeNow(); if (now) document.documentElement.dataset.theme = now; else delete document.documentElement.dataset.theme; };
 paint();
+function repaint() { paint(); chats.paint(); open?.post({ artifact: "theme", theme: themeNow() }); }
+function choose(theme) { chosen = theme; try { if (theme) localStorage.setItem("theme", theme); else localStorage.removeItem("theme"); } catch { /* then only for now */ } repaint(); }
 
-// ---- The page around this one, if there is one. It hands over the pass, and hears what is shown. ----
 const embedder = {
   origin: null, // known once a message has come from it
   waiting: [],
@@ -95,7 +103,7 @@ addEventListener("message", ({ source, origin, data: m }) => {
   if (m.artifacts === "pass") embedder.waiting.splice(0).forEach((resolve) => resolve(typeof m.pass === "string" ? m.pass.trim() : null));
   if (m.artifacts === "open" && typeof m.document === "string") go(m.document);
   if (m.artifacts === "agent" && typeof m.run === "string") Talk.hear(m);
-  if (m.artifacts === "theme") { theme = m.theme; paint(); chats.paint(); open?.post({ artifact: "theme", theme }); }
+  if (m.artifacts === "theme") { given = m.theme; repaint(); drawList(); }
 });
 
 /** Puts what is asked for in the address bar, without a new step in the history. */
@@ -215,10 +223,6 @@ const live = {
 };
 const net = window.artifactRecording ?? live;
 
-let me = "";
-let mayCreate = false;
-let open = null; // the document on the stage
-
 // ---- The list: folders, and what is in those that are open ----
 // The server says which folders there are and how much is in each. What is in one it only sends when somebody opens it,
 // a page at a time, so it makes no difference how many documents there are.
@@ -232,7 +236,8 @@ const shelf = {
   open: new Set(),
   /** The folder that a new document goes into unless somebody says otherwise. */
   at: "",
-  words: "", found: null,
+  /** Whoever waits for the answer to a search. */
+  asking: null,
 
   ask(path, more = false) {
     const known = this.inside.get(path);
@@ -240,15 +245,15 @@ const shelf = {
     const last = more && known ? known.last : null;
     this.inside.set(path, { docs: new Map(), more: false, ...known, asked: !!this.line?.send({ t: "folder", folder: path, ...(last && { after: last }) }) });
   },
-  search(more = false) {
-    clearTimeout(this.later);
-    if (!this.words) { this.found = null; drawList(); return; }
-    if (more && this.found.asked) return;
-    const sent = this.line?.send({ t: "search", search: this.words, ...(more && { after: this.found.last }) });
-    if (more) this.found.asked = !!sent;
+  /** Looks in all documents, not only in those that are in the list already. Resolves with { docs, more }, or null when there is no answer. */
+  search(words) {
+    this.asking?.done(null);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.asking?.done(null), 8000);
+      const mine = this.asking = { words, done: (found) => { clearTimeout(timer); if (this.asking === mine) this.asking = null; resolve(found); } };
+      if (!this.line?.send({ t: "search", search: words })) mine.done(null);
+    });
   },
-  /** Something changed while a search is on show. What matches is for the server to say, but not at every keystroke of others. */
-  searchLater(ms) { clearTimeout(this.later); this.later = setTimeout(() => this.search(), ms); },
   toggle(path, on = !this.open.has(path)) {
     if (on) { this.open.add(path); if (!this.inside.has(path)) this.ask(path); } else this.open.delete(path);
     this.at = on ? path : parentOf(path);
@@ -258,20 +263,22 @@ const shelf = {
 
   hear(m) {
     if (m.t === "list") {
+      const first = !this.ready;
       this.ready = true;
       this.counts = new Map(m.folders.map(({ path, documents }) => [path, documents]));
       this.take("", m, true);
       // After a lost connection: what is on show is asked for again, and stays until the answer is here.
       for (const [path, known] of [...this.inside]) if (path) { if (this.open.has(path)) { known.asked = false; this.ask(path); } else this.inside.delete(path); }
-      if (this.words) this.search();
+      // The first time, a few folders stand open. With many of them that would be a long way to the last one.
+      const tree = this.tree(), tops = first ? tree.get("").folders : [], { at } = this;
+      if (tops.length <= 6) for (const path of tree.size <= 9 && first ? [...tree.keys()].filter(Boolean) : tops) this.toggle(path, true);
+      this.at = at;
     } else if (m.t === "folder") this.take(m.folder, m, m.first);
-    else if (m.t === "found") {
-      if (m.search === this.words) this.found = { docs: new Map([...(m.first || !this.found ? [] : this.found.docs), ...m.docs.map((d) => [d.name, d])]), more: m.more, last: lastOf(m.docs) };
-    } else if (m.t === "doc" || m.t === "gone") {
+    else if (m.t === "found") { if (m.search === this.asking?.words) this.asking.done(m); }
+    else if (m.t === "doc" || m.t === "gone") {
       const { doc, was = null } = m;
       if (was !== null) { this.count(was, -1); this.inside.get(was)?.docs.delete(doc?.name ?? m.name); }
       if (doc) { this.count(doc.folder, 1); this.inside.get(doc.folder)?.docs.set(doc.name, doc); }
-      if (this.words) this.searchLater(600);
     }
   },
   take(path, { docs, more }, first) {
@@ -297,62 +304,59 @@ const leafOf = (path) => path.slice(path.lastIndexOf("/") + 1);
 const spaced = (path) => path.replaceAll("/", " / ");
 const lastOf = (docs) => (docs.length ? [docs.at(-1).updated, docs.at(-1).name] : undefined);
 
-/** The parts of the list that stay when what is in it is drawn again. Somebody may be typing in one of them. */
+/** The parts of the list that stay when what is in it is drawn again. */
 let pane = null;
 function drawPane() {
-  const make = h("button", { textContent: "New", label: "New document", onclick: () => { if (panel === "new") closePanel(); else drawNew(); } });
-  const search = h("input", { type: "search", label: "Search documents", placeholder: "Search", autocomplete: "off", oninput: () => { shelf.words = search.value.trim(); shelf.searchLater(200); } });
-  pane = { title: h("header", {}, h("h1", { textContent: "Artifacts" })), make, find: h("div", { className: "find" }, search), body: h("div", { className: "shelf" }), foot: h("footer") };
-  $("list").replaceChildren(pane.title, pane.find, pane.body, pane.foot);
+  const themes = [["light", "Light", "sun"], ["dark", "Dark", "moon"], [null, "Like this device", "device"]];
+  const you = h("button", { type: "button", class: "ui-item", id: "you" }, h("span", { class: "ui-item-text" }, "You"), h("ui-icon", { name: "more" }));
+  const menu = h("ui-menu", { for: "you" }, h("div", { role: "group", "aria-label": "Colors" }, themes.map(([theme, name, drawing]) => h("button", { type: "button", "aria-checked": theme === (isTheme(chosen) ? chosen : null), onclick: (e) => {
+    choose(theme);
+    for (const b of menu.querySelectorAll("button")) b.setAttribute("aria-checked", String(b === e.currentTarget));
+  } }, icon(drawing), name))));
+  pane = { make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, you, menu),
+    head: h("header", {}, h("h1", {}, "Artifacts"), tool("search", "Search", () => search(), { keys: `${CMD}K` })), fold: tool("side", "Hide the list", null, { keys: "[", cls: "wide", "data-ui-fold": "" }) };
+  pane.head.append(pane.fold);
+  $("list").replaceChildren(pane.head, pane.body, pane.foot);
 }
 /** Loads the next page when its button comes into view, where the browser can tell. */
-const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { root: $("list"), rootMargin: "300px" }) : null;
+const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { rootMargin: "300px" }) : null;
 
 function drawList() {
   if (alone) return;
   if (!pane) drawPane();
   nearing?.disconnect();
-  const link = (address, ...inside) => h("a", { href: "#", className: open?.address === address ? "on" : "", data: { key: `d:${address}` }, onclick: (e) => { e.preventDefault(); go(address); } }, inside);
-  const row = (d, where) => h("li", { className: open?.name === d.name ? "here" : "" },
-    link(d.name, icon(d.type), h("span", {}, h("b", { textContent: d.title || d.name }), where && d.folder && h("small", { textContent: spaced(d.folder) }), h("small", { textContent: `${d.by}, ${ago(d.updated)}` }))),
-    d.drafts.map((draft) => h("div", { className: "draft" }, link(`${d.name}@${draft}`, h("span", { textContent: `Draft: ${draft}` })))));
-  const rows = ({ docs }, where) => [...docs.values()].sort((a, b) => b.updated - a.updated).map((d) => row(d, where));
-  const next = (key, ask) => { const button = h("button", { textContent: "Show more", data: { key }, onclick: ask }); nearing?.observe(button); return h("li", { className: "more" }, button); };
-  const tree = shelf.words ? null : shelf.tree();
-  const folder = (path) => {
-    const on = shelf.open.has(path), here = shelf.inside.get(path);
-    return h("li", { className: "folder" },
-      h("div", {},
-        h("button", { ariaExpanded: String(on), data: { key: `f:${path}` }, onclick: () => { shelf.toggle(path); drawList(); } }, drawing(FOLDER), h("b", { textContent: leafOf(path) }), h("small", { textContent: String(tree.get(path).total) })),
-        mayCreate && h("button", { className: "edit", label: `Move or rename ${spaced(path)}`, title: "Move or rename", textContent: "⋯", data: { key: `e:${path}` }, onclick: () => drawMoveFolder(path) })),
-      on && h("ul", {}, level(path), !here?.docs.size && here?.asked && h("li", { className: "hint", textContent: "Loading…" })));
+  const link = (address, ...inside) => h("a", { class: "ui-item", href: `#doc=${address}`, "aria-current": open?.address === address ? "page" : null, "data-key": `d:${address}`, onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); go(address); } }, inside);
+  const row = (d) => h("li", {}, link(d.name, icon(typeIcon(d.type)), h("span", { class: "ui-item-text" }, d.title || d.name), h("small", { title: `${d.by}, ${ago(d.updated, true)}` }, ago(d.updated))),
+    // The drafts of the one that is open. Of the others, a row each would only be in the way.
+    open?.name === d.name && d.drafts.length > 0 && h("ul", { class: "ui-list inside" }, d.drafts.map((draft) => h("li", {}, link(`${d.name}@${draft}`, icon("branch"), h("span", { class: "ui-item-text" }, draft), h("span", { class: "ui-unseen" }, "draft"))))));
+  const tree = shelf.tree(), { total } = tree.get("");
+  const rows = (path) => {
+    const here = shelf.inside.get(path);
+    if (!here) return [];
+    const more = here.more && h("button", { type: "button", class: "ui-item more", "data-key": `m:${path}`, onclick: () => { shelf.ask(path, true); } }, "Show more");
+    if (more) nearing?.observe(more);
+    return [...[...here.docs.values()].sort((a, b) => b.updated - a.updated).map(row), more && h("li", {}, more)];
   };
-  const level = (path) => { const here = shelf.inside.get(path); return [...tree.get(path).folders.map(folder), ...(here ? rows(here) : []), here?.more && next(`m:${path}`, () => { shelf.ask(path, true); })]; };
+  const fold = (path, cls, ...inside) => h("button", { type: "button", class: cls, "aria-expanded": shelf.open.has(path), "data-key": `f:${path}`, onclick: () => { shelf.toggle(path); drawList(); } }, inside, caret(), !shelf.open.has(path) && h("small", {}, String(tree.get(path).total)));
+  const tools = (path) => mayCreate && [tool("more", `Move or rename ${spaced(path)}`, () => moveFolder(path), { tip: "Move or rename", "data-key": `e:${path}` }), tool("plus", `New document in ${spaced(path)}`, () => makeNew(path), { tip: "New document here", "data-key": `n:${path}` })];
+  const waits = (path) => { const here = shelf.inside.get(path); return !here?.docs.size && here?.asked && h("li", { class: "ui-label" }, "Loading…"); };
+  const under = (path) => [...rows(path), waits(path), ...tree.get(path).folders.map((sub) => h("li", {}, h("div", { class: "sub" }, fold(sub, "ui-item", icon("folder"), h("span", { class: "ui-item-text" }, leafOf(sub))), tools(sub)), shelf.open.has(sub) && h("ul", { class: "ui-list inside" }, under(sub))))];
+  const some = !shelf.ready ? "Connecting…" : total ? null : mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one.";
+  const loose = rows("");
 
-  const { found, words } = shelf;
-  const some = !shelf.ready ? "Connecting…" : words ? (!found ? "Searching…" : found.docs.size ? null : "Nothing matches.") : shelf.counts.size ? null : mayCreate ? "No documents yet." : "No documents yet. Ask an agent to create one.";
-  // Whoever goes through the list with the keyboard stays where they are.
-  const key = pane.body.contains(document.activeElement) ? document.activeElement.dataset.key : null;
-  pane.body.replaceChildren(some ? h("p", { className: "hint", textContent: some }) : h("ul", {}, words ? [...rows(found, true), found.more && next("m", () => shelf.search(true))] : level("")));
+  // Whoever goes through the list with the keyboard stays where they are, and so does what one sees of it.
+  const key = pane.body.contains(document.activeElement) ? document.activeElement.dataset.key : null, top = pane.body.scrollTop;
+  pane.body.replaceChildren(...(some ? [h("p", { class: "ui-label" }, some)] : [
+    ...tree.get("").folders.map((path) => h("section", { class: "group" }, h("div", { class: "ui-label" }, fold(path, "fold", h("span", { class: "ui-item-text" }, path)), tools(path)), shelf.open.has(path) && h("ul", { class: "ui-list" }, under(path)))),
+    ...(loose.length ? [h("section", { class: "group" }, h("ul", { class: "ui-list" }, loose))] : [])]));
+  pane.body.scrollTop = top;
   if (key) [...pane.body.querySelectorAll("[data-key]")].find((el) => el.dataset.key === key)?.focus({ preventScroll: true });
-  if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.title.append(pane.make);
-  pane.make.ariaPressed = String(panel === "new");
-  pane.find.hidden = !shelf.ready || (!shelf.counts.size && !words);
+  if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.fold.before(pane.make);
+  // Who that is, there is no more to say about yet than that it is you.
   pane.foot.hidden = !me;
-  pane.foot.textContent = me && `You are ${me}`;
-  $("list").hidden = false;
+  pane.you.disabled = isTheme(given); // then the page around this one has decided
+  if (me && !pane.you.querySelector(".face")) pane.you.prepend(face({ name: me, kind: "person" }));
 }
-/** Whether the list is put away, to leave its room to the document. This browser remembers it. On a narrow screen the list and a document take turns instead. */
-let folded = false;
-function fold(on) {
-  folded = on;
-  document.body.classList.toggle("folded", on);
-  $("fold").hidden = false;
-  $("fold").ariaExpanded = String(!on);
-  $("fold").title = on ? "Show the documents" : "Hide the documents";
-}
-$("fold").append(drawing("M3.5 5h17v14h-17zM9.5 5v14"));
-$("fold").onclick = () => { fold(!folded); try { localStorage.setItem("folded", folded ? "1" : ""); } catch { /* then it is open again next time */ } };
 /** For news from the server, which can come a hundred at a time: at once, and then not again for a moment. */
 let drawn = 0, drawTimer = 0;
 function drawListSoon() {
@@ -363,64 +367,87 @@ function drawListSoon() {
   drawn = Date.now();
 }
 
-/** A field for a folder's path, which offers the ones there are. */
-function folderField(id, value) {
-  const paths = [...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b));
-  return [h("input", { id, value, maxLength: 600, autocomplete: "off", placeholder: "Clients/Acme" }), h("datalist", { id: `${id}-all` }, paths.map((path) => h("option", { value: path })))];
-}
-/** The browser only offers the paths once the field knows the list, and that is an attribute. */
-const offer = (field) => { field.setAttribute("list", `${field.id}-all`); return field; };
-
-function drawMoveFolder(from) {
-  open?.leavePanel();
-  panel = "folder";
-  const [field, all] = folderField("folderpath", from);
-  const button = h("button", { className: "main", textContent: "Move" });
-  const form = h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    button.disabled = true;
-    const sum = { moved: 0, stayed: 0, why: null };
-    let failed = null;
-    for (let after = ""; after !== null && !failed;) {
-      const part = await net.moveFolder(from, field.value, after).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
-      if (!part.ok) { failed = part.text; break; }
-      sum.moved += part.moved; sum.stayed += part.stayed; sum.why ??= part.why;
-      after = part.next;
+// ---- Search, which also does things ----
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+let typing = 0;
+function search() {
+  if (document.querySelector("dialog[open]")) return;
+  const doc = open?.info ? open : null, edits = doc && atLeast(doc.info.role, "edit"), isMain = doc?.draft === "main";
+  const dark = themeNow() === "dark" || (!themeNow() && matchMedia("(prefers-color-scheme: dark)").matches);
+  const acts = [canAsk() && { name: doc ? "Ask for a change" : "Ask for something new", icon: "edit", keys: `${CMD}J`, run: () => showPanel("chat") },
+    !alone && mayCreate && { name: "New document", icon: "create", run: () => makeNew() },
+    doc && { name: "History", icon: "history", keys: "H", run: () => showPanel("history") },
+    edits && isMain && { name: "New draft…", icon: "branch", run: () => doc.newDraft() },
+    edits && isMain && !alone && { name: "Move to…", icon: "folder", run: () => doc.move() },
+    !isTheme(given) && { name: dark ? "Light colors" : "Dark colors", icon: dark ? "sun" : "moon", run: () => { choose(dark ? "light" : "dark"); pane = null; drawList(); } }].filter(Boolean);
+  find({ hint: alone ? "Do something" : "Search or do something", async list(words) {
+    const mine = ++typing, has = (text) => text.toLowerCase().includes(words.toLowerCase());
+    const known = () => [...new Map([...shelf.inside.values()].flatMap((f) => [...f.docs])).values()].sort((a, b) => b.updated - a.updated);
+    let docs = [], note = null;
+    if (!alone && !words) docs = known().slice(0, 12);
+    else if (!alone) {
+      await pause(120); // not at every letter
+      const found = mine === typing ? await shelf.search(words) : null;
+      docs = found ? found.docs : known().filter((d) => has(d.title || d.name));
+      if (found?.more) note = "There are more. Another word narrows it down.";
     }
-    button.disabled = false;
-    if (failed) return toast(failed, true);
-    const count = (n) => (n === 1 ? "1 document" : `${n} documents`);
-    toast(`Moved ${count(sum.moved)}.${sum.stayed ? ` ${sum.stayed === 1 ? "1 stayed" : `${sum.stayed} stayed`}: ${sum.why}` : ""}`, sum.stayed > 0);
-    const to = field.value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
-    if (sum.moved) { shelf.open.delete(from); shelf.reveal(to); }
-    if (panel === "folder") closePanel();
-    drawList();
-  } }, h("label", { htmlFor: "folderpath", textContent: "Its whole path" }), offer(field), all, button);
-  fillPanel(`Move or rename “${leafOf(from)}”`, h("p", { textContent: "Change the last part to rename it, or the parts before that to put it elsewhere. A folder that is there already takes in what is moved. Everybody finds it in the new place." }), form);
-  field.focus();
-  drawList();
+    const rows = docs.map((d) => ({ name: d.title || d.name, icon: typeIcon(d.type), note: spaced(d.folder), run: () => go(d.name) })), can = acts.filter((a) => has(a.name));
+    return [...(rows.length ? [words ? "Documents" : "Changed last", ...rows, ...(note ? [note] : [])] : []), ...(can.length ? ["Actions", ...can] : [])];
+  } });
+}
+
+/** Folders to pick from, and one that isn't there yet, made from what was typed. */
+const folderRows = (words, now, run) => {
+  const all = [...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b)), clean = words.split("/").map((p) => p.trim()).filter(Boolean).join("/");
+  return [...all.filter((f) => f.toLowerCase().includes(words.toLowerCase())).map((f) => ({ name: spaced(f), icon: "folder", note: f === now ? "It is here" : "", run: () => run(f) })),
+    ...(!words && now ? [{ name: "The top, in no folder", icon: "nofolder", run: () => run("") }] : []),
+    ...(clean && !all.includes(clean) ? [{ name: `Make the folder “${spaced(clean)}”`, icon: "newfolder", run: () => run(clean) }] : [])];
+};
+const NO_LINE = { ok: false, text: "Not connected. Try again in a moment." };
+async function moveFolder(from) {
+  const path = h("input", { class: "ui-input", name: "path", value: from, maxlength: 600, autocomplete: "off", spellcheck: "false" });
+  const done = await dialog({ title: `Move or rename “${leafOf(from)}”`, text: "Change the last part to rename it, or the parts before that to put it elsewhere. A folder that is there already takes in what is moved. Everybody finds it in the new place.",
+    body: h("ui-field", {}, h("label", {}, "Its whole path"), path), yes: "Move", async run(data) {
+      const to = data.get("path"), sum = { moved: 0, stayed: 0, why: null };
+      for (let after = ""; after !== null;) {
+        const part = await net.moveFolder(from, to, after).catch(() => NO_LINE);
+        if (!part.ok) throw new Error(part.text);
+        sum.moved += part.moved; sum.stayed += part.stayed; sum.why ??= part.why;
+        after = part.next;
+      }
+      if (sum.moved) { shelf.open.delete(from); shelf.reveal(to.split("/").map((part) => part.trim()).filter(Boolean).join("/")); }
+      drawList();
+      return sum;
+    } });
+  // Said only now: a toast that comes while a dialog is open goes with it.
+  if (done) toast(`Moved ${done.moved === 1 ? "1 document" : `${done.moved} documents`}.${done.stayed ? ` ${done.stayed} stayed: ${done.why}` : ""}`, done.stayed > 0);
 }
 
 // ---- One document ----
 function go(address, again = false) {
   if (open?.address === address && !again) return;
-  // The chat stays where it is, and goes on about the next document. Not where it would lie on top of that.
-  const chatting = panel === "agent" && !window.matchMedia?.("(max-width: 1100px)").matches;
   open?.close();
-  closePanel();
   open = address ? new OpenDocument(address) : null;
-  if (open && chatting) open.chat(false);
-  document.body.classList.toggle("reading", !!open);
+  // The chat stays where it is, and goes on about the next document. The history was the last one's.
+  if (panel === "history" || (panel && phone.matches) || !canAsk()) closePanel(); else drawPanel();
+  document.body.classList.toggle("drafted", !!address?.includes("@"));
   // So that a reload, or a copy of the address, has the document that is on show.
   if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
-  if (!open) { drawHome(); document.title = "Artifacts"; }
+  if (!open) { shell.folded = false; drawHome(); document.title = "Artifacts"; }
   chats.look();
   drawList();
+  drawDock();
 }
-
 let home = false; // whether the stage has nothing more to say than that there is a list
-const say = (title, text) => { home = false; $("stage").replaceChildren(h("div", { className: "home" }, h("h2", { textContent: title }), text && h("p", { textContent: text }))); };
-function drawHome() { say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists."); home = true; }
+const say = (title, text, ...more) => { home = false; $("stage").replaceChildren(h("header", { class: "ui-bar bar" }, ways()), h("div", { class: "home" }, h("h2", {}, title), text && h("p", {}, text), more)); };
+function drawHome() {
+  const some = shelf.counts.size > 0;
+  if (!some && shelf.ready) say("No documents yet", mayCreate ? "Make one here, or let an agent make it. It shows up in the list as soon as it exists." : "Let an agent make one. It shows up in the list as soon as it exists.", mayCreate && h("button", { type: "button", class: "ui-button ui-main", onclick: () => makeNew() }, "New document"));
+  else say(mayCreate ? "Pick a document, or make a new one" : "Pick a document, or let an agent make one", "A new document shows up in the list as soon as it exists.");
+  home = true;
+}
+/** The way back to the list, at the start of the bar: when it is put away, and on a phone. */
+const ways = () => (alone ? [] : [tool("side", "Show the list", null, { keys: "[", cls: "unfold", "data-ui-fold": "" }), tool("left", "Documents", null, { cls: "back", "data-ui-fold": "" })]);
 
 // ---- A new one ----
 /** Names are permanent and one line of plain letters. Somebody else's document can have the same one without this reader knowing. */
@@ -434,35 +461,30 @@ async function create(type, title, folder) {
     if (made.ok || made.code !== "exists" || again) return made;
   }
 }
-function drawNew() {
-  open?.leavePanel();
-  panel = "new";
-  const title = h("input", { id: "newtitle", required: true, maxLength: 200, autocomplete: "off" });
-  const picks = TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "newtype", value: t.name, checked: i === 0 }), h("span", {}, h("b", { textContent: t.label }), h("span", { textContent: t.about }))));
-  const [folder, all] = folderField("newfolder", shelf.at);
-  const button = h("button", { className: "main", textContent: "Make an empty one" });
-  const form = h("form", { onsubmit: async (e) => {
-    e.preventDefault();
-    button.disabled = true;
-    const made = await create(form.querySelector("[name=newtype]:checked").value, title.value.trim(), folder.value.trim());
-    button.disabled = false;
-    if (made.ok) go(made.document.name); else toast(made.text, true);
-  } }, h("label", { htmlFor: "newtitle", textContent: "Title" }), title, h("label", { htmlFor: "newfolder", textContent: "Folder" }), offer(folder), all, h("fieldset", {}, h("legend", { textContent: "Type" }), picks), button);
-  if (chats.box) {
-    const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
-    fillPanel("New document", h("form", { onsubmit: (e) => { e.preventDefault(); closePanel(); chats.box.say(`Make a new document: ${words.value.trim()}`); } },
-      h("label", { htmlFor: "newwords", textContent: "Say what to make" }), words, h("button", { className: "main", textContent: "Make it" })), h("h4", { textContent: "Or start with an empty one" }), form);
-  } else if (!chat || chat.problem) fillPanel("New document", form);
-  else {
-    const words = h("textarea", { id: "newwords", rows: 3, required: true, placeholder: "A plan for the launch in May" });
-    const ask = h("form", { onsubmit: (e) => { e.preventDefault(); Talk.fresh = new Talk(); Talk.fresh.open(); Talk.fresh.send(words.value); } },
-      h("label", { htmlFor: "newwords", textContent: "Say what to make" }), words, h("button", { className: "main", textContent: "Make it" }));
-    // A conversation that hasn't come to a document yet has no other place to be found again.
-    const back = Talk.fresh && h("button", { type: "button", textContent: "Back to the chat", onclick: () => Talk.fresh.open() });
-    fillPanel("New document", back, ask, h("h4", { textContent: "Or start with an empty one" }), form);
-  }
-  $("panel").querySelector("textarea, input").focus();
-  drawList();
+async function makeNew(folder = shelf.at) {
+  let fill = false; // whether an agent is to write the first version
+  const about = h("p", { class: "about" }, TYPES[0]?.about ?? "");
+  const title = h("input", { class: "title", name: "title", maxlength: 200, placeholder: "Untitled", "aria-label": "Title", autocomplete: "off", autofocus: true });
+  const kinds = h("div", { class: "kinds", role: "radiogroup", "aria-label": "Kind" }, TYPES.map((t, i) => h("label", {}, h("input", { type: "radio", name: "type", value: t.name, checked: i === 0, onchange: () => { about.textContent = t.about; } }), icon(typeIcon(t.name)), t.label)));
+  const paths = [...new Set(["", folder, ...[...shelf.tree().keys()].filter(Boolean).sort((a, b) => a.localeCompare(b))])];
+  const where = h("select", { class: "ui-input", name: "folder", "aria-label": "Folder" }, paths.map((path) => h("option", { value: path, selected: path === folder }, path ? `In ${spaced(path)}` : "In no folder")));
+  const asks = canAsk(true) && h("button", { type: "button", class: "ui-button", onclick: (e) => { fill = true; e.target.closest("form").requestSubmit(); } }, "Ask for a first version");
+  const answer = dialog({ title: "New document", className: "make", body: h("div", {}, title, kinds, about), yes: "Create", no: null, async run(data) {
+    const title = data.get("title").trim() || "Untitled", done = await create(data.get("type"), title, data.get("folder"));
+    if (!done.ok) { fill = false; throw new Error(done.text); }
+    return { ...done.document, title };
+  } });
+  title.closest("form").querySelector("footer").prepend(...[where, asks].filter(Boolean));
+  const shown = title.closest("dialog");
+  title.before(tool("close", "Close", () => shown.close(), { keys: "Esc", cls: "shut" }));
+  shown.addEventListener("click", (e) => { if (e.target === shown && !title.value) shown.close(); }); // beside it, when there is nothing to lose
+  const made = await answer;
+  if (!made) return;
+  go(made.name);
+  if (!fill) return;
+  const mine = open;
+  await mine.there; // so that it goes along with what is asked
+  if (open === mine) tell(made.title === "Untitled" ? null : `Make a first version of “${made.title}”.`);
 }
 
 /** What the frame may do. The server says the same in the frame's own policy, see frame.ts. */
@@ -473,27 +495,31 @@ class OpenDocument {
     this.address = address;
     [this.name, this.draft = "main"] = address.split("@");
     this.info = null; this.present = []; this.at = null; this.old = null; this.comparing = false; this.both = null; this.effect = null; this.asked = new Map(); this.loads = 0;
-    this.bar = h("header", { className: "bar" });
+    /** Once it has come. */
+    this.there = new Promise((resolve) => { this.arrived = resolve; });
+    this.bar = h("header", { class: "ui-bar bar" });
     this.parts = {};
-    this.notice = h("div", { className: "notice", hidden: true });
-    this.holder = h("div", { className: "holder" });
+    this.notice = h("div", { class: "ui-notice notice", role: "status", hidden: true });
+    this.holder = h("div", { class: "holder waits", "aria-busy": "true" }, ["t", "", "", "", "h", "", ""].map((cls) => h("i", { class: cls })));
     $("stage").replaceChildren(this.bar, this.notice, this.holder);
+    this.scrolled({});
     this.drawBar();
     this.listen = (e) => this.fromFrame(e);
     addEventListener("message", this.listen);
     this.socket = net.open(address, (m) => this.receive(m), (up) => { this.up = up; this.drawBar(); }, (why) => this.end(why));
   }
-  /** The panel is about to show something that isn't about this document. */
-  leavePanel() { panel = null; this.drawBar(); }
   close() { removeEventListener("message", this.listen); this.socket.close(); this.holder.replaceChildren(); this.frame = null; this.asked.clear(); }
   /** Nothing more will come: it was deleted, or access has ended. What was shown goes too. */
   end(why) {
     if (open !== this) return;
+    // Whoever deletes it can hear this before the answer.
+    for (const { message, resolve } of this.asked.values()) if (message.t === "delete") resolve({ ok: true, text: "" });
     this.close();
     open = null;
     closePanel();
-    document.body.classList.remove("reading");
+    document.body.classList.remove("drafted");
     say(why || "This document can't be shown.");
+    drawDock();
     if (this.draft !== "main" && !alone) go(this.name);
     embedder.tell({ artifacts: "closed", reason: why });
   }
@@ -511,6 +537,7 @@ class OpenDocument {
       me = m.me ?? me;
       document.title = m.title || m.name;
       if (!before && !alone) { shelf.reveal(m.folder ?? ""); drawList(); }
+      document.body.classList.toggle("presents", !!typeOf(m.type)?.presents);
       this.tellEmbedder();
       // The server knows nothing of what this one had asked for. Until it answers, what is on show stays.
       if (this.at === null) this.compare(this.comparing && this.canCompare);
@@ -518,7 +545,8 @@ class OpenDocument {
       if (this.at === null) { if (before && this.frame && (this.scripted ? before.view === m.view : before.viewer === m.viewer)) this.refresh(); else this.load(); }
       // What was sent before the connection was lost, and never answered. The server recognises what it has already done.
       if (before) for (const [command, { message }] of this.asked) this.socket.send({ ...message, command });
-      this.drawBar(); this.drawPanel();
+      this.drawBar();
+      this.arrived();
     } else if (m.t === "change") {
       const { info } = this;
       if (!info) return;
@@ -530,8 +558,9 @@ class OpenDocument {
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
-      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who, colorOf(m.entry.who)); }
-      this.drawBar(); this.drawPanel();
+      if (this.at === null ? !this.both : this.comparing) { if (m.restart) this.load(); else this.refresh(m.entry.ids, m.entry.who === me ? undefined : m.entry.who, inFrame(hueOf(m.entry))); }
+      this.say(m.entry);
+      this.drawBar();
     } else if (m.t === "compared") {
       if (!this.info || !this.comparing || this.at !== null) return;
       const had = m.first ? { before: this.info.data, data: this.info.data } : this.both;
@@ -542,7 +571,7 @@ class OpenDocument {
         this.both = { before, data };
       }
       this.effect = m;
-      this.refresh(m.entry?.ids, m.entry?.who, m.entry && colorOf(m.entry.who));
+      this.refresh(m.entry?.ids, m.entry && m.entry.who !== me ? m.entry.who : undefined, m.entry && inFrame(hueOf(m.entry)));
       this.drawBar();
     } else if (m.t === "version") {
       if (this.at !== m.at) return;
@@ -552,12 +581,12 @@ class OpenDocument {
     } else if (m.t === "history") {
       this.info.history.unshift(...m.history);
       this.info.more = m.more;
-      this.drawPanel();
+     
     } else if (m.t === "role") {
       this.info.role = m.role;
       this.tellEmbedder();
       this.refresh();
-      this.drawBar(); this.drawPanel();
+      this.drawBar();
     } else if (m.t === "presence") {
       const skew = Date.now() - m.now;
       this.present = m.present.map((p) => ({ ...p, at: p.at + skew }));
@@ -572,7 +601,7 @@ class OpenDocument {
       this.info.drafts = m.drafts;
       const own = m.drafts.find((d) => d.name === this.draft);
       if (own && own.merged !== this.info.merged) { this.info.merged = own.merged; if (!this.canCompare && this.at === null) this.compare(false); this.refresh(); }
-      this.drawBar(); this.drawPanel();
+      this.drawBar();
     } else if (m.t === "done") {
       this.asked.get(m.command)?.resolve(m);
       this.asked.delete(m.command);
@@ -595,10 +624,12 @@ class OpenDocument {
     frame.setAttribute("sandbox", this.scripted ? SANDBOX.scripts : SANDBOX.plain);
     frame.setAttribute("referrerpolicy", "no-referrer");
     // A document has no business going anywhere. The policy blocks other sites, this catches the rest.
-    frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { className: "hint", textContent: "This document tried to open another page in its place, so it was closed." })); this.frame = null; } });
+    frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { class: "hint" }, "This document tried to open another page in its place, so it was closed.")); this.frame = null; } });
     this.frame = frame;
     if (net.fill) net.fill(frame, this.info.type); else frame.src = net.frame(this.info.type);
+    this.holder.classList.remove("waits"); this.holder.removeAttribute("aria-busy");
     this.holder.replaceChildren(frame);
+    this.scrolled({});
   }
   /** What is on show: now, or an earlier version. With before, two at once: that and what came of it. */
   get shown() {
@@ -610,15 +641,31 @@ class OpenDocument {
     if (!this.frame || !this.info) return;
     const { data, before, view, pictures } = this.shown;
     // Two versions at once are only to look at: what is on show then is neither the draft nor main.
-    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit && before === undefined, theme, changed, color, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me, by }) });
+    if (!this.scripted) this.post({ artifact: "show", view, editable: this.canEdit && before === undefined, theme: themeNow(), changed, color, by, ...this.around, ...(this.info.viewer && { data: JSON.parse(data), ...(before !== undefined && { before: JSON.parse(before) }), pictures, user: me }) });
     else this.post({ artifact: "data", data: JSON.parse(data), pictures });
+  }
+  /** What the frame draws around the document itself: the room that the bar at its foot needs, who changed what lately, and where to ask about what is selected. */
+  get around() {
+    const { info, at } = this, room = roomBelow();
+    if (this.scripted) return { room };
+    const titled = !bare;
+    const entry = at !== null && !this.comparing ? info.history.find((e) => e.seq === at) : null;
+    return { room, titled, asks: canAsk() && at === null, keys: CMD, marks: at === null && !this.comparing ? this.marks() : [], ...(entry && { lit: { ids: entry.ids, color: inFrame(hueOf(entry)) } }) };
+  }
+  /** Who changed each part last, if that was in the last three days. */
+  marks() {
+    const { history } = this.info, gone = new Set(history.map((e) => e.undone)), last = new Map(), all = new Map();
+    for (const e of history) if (e.tool !== "artifact_create" && e.undone === undefined && !gone.has(e.seq) && Date.now() - e.ts < 3 * 864e5) for (const id of e.ids ?? []) last.set(id, e);
+    for (const [id, e] of last) { if (!all.has(e)) all.set(e, []); all.get(e).push(id); }
+    return [...all].map(([e, ids]) => { const days = Math.max(0, Date.now() - e.ts) / 864e5; return { at: e.seq, ids, color: inFrame(hueOf(e)), fade: days < 0.15 ? 1 : Math.round((0.75 - days * 0.2) * 100) / 100, about: `${named(e)}, ${ago(e.ts, true)}`, what: sayWhat(e) }; });
   }
   post(message) { this.frame?.contentWindow?.postMessage(message, "*"); }
   async fromFrame({ source, data: m }) {
     if (!this.frame || source !== this.frame.contentWindow || !m || typeof m !== "object") return;
     if (m.artifact === "ready") {
       const { data, view, pictures } = this.shown;
-      if (!this.scripted) this.refresh(); else this.post({ artifact: "show", view, data: JSON.parse(data), pictures, user: me, theme });
+      this.post({ artifact: "fonts", fonts: FONTS });
+      if (!this.scripted) this.refresh(); else this.post({ artifact: "show", view, data: JSON.parse(data), pictures, user: me, theme: themeNow(), ...this.around });
       if (this.at === null && this.scripted) this.socket.send({ t: "problem", text: "", command: newId() });
     } else if (m.artifact === "problem" && typeof m.text === "string") {
       toast(`The document reported a problem: ${m.text.slice(0, 200)}`, true);
@@ -643,6 +690,17 @@ class OpenDocument {
       this.presentation(false);
     } else if (m.artifact === "size" && asked.get("fit") === "1" && Number.isFinite(m.height)) {
       embedder.tell({ artifacts: "size", height: Math.ceil(m.height) + this.bar.offsetHeight + this.notice.offsetHeight });
+    } else if (m.artifact === "scrolled") {
+      this.scrolled(m);
+    // What is around a document is ours only where no script of the document runs. One that has some could press all of these by itself.
+    } else if (this.scripted) {
+      // nothing more from those
+    } else if (m.artifact === "look" && Number.isInteger(m.at) && this.info.history.some((e) => e.seq === m.at)) {
+      this.show(m.at === this.info.history.at(-1).seq ? null : m.at); showPanel("history");
+    } else if (m.artifact === "ask") {
+      showPanel("chat");
+    } else if (m.artifact === "key" && typeof m.key === "string") {
+      pressed(m.key, m.cmd === true);
     }
   }
 
@@ -652,12 +710,17 @@ class OpenDocument {
     this.comparing = on;
     if (!on) this.both = this.effect = null;
   }
+  /** The document has been scrolled: the bar gets its line, and on a phone its title comes and the bar at the foot goes. */
+  scrolled({ moved, titled, down }) {
+    shell.toggleAttribute("data-scrolled", moved === true);
+    document.body.classList.toggle("titled", titled === true); document.body.classList.toggle("down", down === true);
+  }
   /** An earlier version, by the number of its last change, or null for now. */
   show(at) {
     if (at === null || this.at === null) this.compare(false);
     this.at = at; this.old = null;
     if (at === null) this.load(); else this.socket.send({ t: "version", at, command: newId() });
-    this.drawBar(); this.drawPanel();
+    this.drawBar();
   }
   /** Takes back the reader's own last change, or one of theirs by its number. The server knows which are theirs. */
   async undo(at) {
@@ -665,6 +728,10 @@ class OpenDocument {
     const said = done.text.split("\n").at(-1);
     toast(done.ok && !said.startsWith("Taken back, except") ? "Taken back." : said, !done.ok);
   }
+  /** What an agent did for the reader is said, unless they are looking at the chat, which says it. */
+  say(e) { if (panel !== "chat" && this.at === null && e.for === me && e.undone === undefined && e.tool !== "artifact_create") toast(`${e.who}: ${sayWhat(e)}`, false, this.isMine(e) && { label: "Undo", run: () => this.undo(e.seq) }); }
+  /** Whether the reader can take it back. By name, so the server has the last word. */
+  isMine(e) { return (e.chat ? e.for === me : e.who === me && !e.for) && e.tool !== "artifact_create" && e.undone === undefined && !this.info.history.some((x) => x.undone === e.seq); }
   /** Slides, one at a time, on the whole screen where the browser and the page around this one allow it. */
   presentation(on) {
     document.body.classList.toggle("presenting", on);
@@ -674,6 +741,7 @@ class OpenDocument {
       this.frame?.focus();
     } else { this.holder.onfullscreenchange = null; if (document.fullscreenElement) document.exitFullscreen(); }
     this.post({ artifact: "present", on });
+    drawDock();
   }
   async addPicture(file) {
     const stored = await net.upload(this.name, file).catch(() => ({ ok: false, text: "The picture could not be sent." }));
@@ -684,191 +752,198 @@ class OpenDocument {
 
   // ---- Around the frame ----
   drawBar() {
-    const i = this.info;
+    const i = this.info, { parts } = this, isDraft = this.draft !== "main", edits = atLeast(i?.role, "edit"), small = phone.matches;
     chats.look();
-    const isDraft = this.draft !== "main";
     const drafts = (i?.drafts ?? []).filter((d) => d.merged === null || d.name === this.draft);
-    const people = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || (!p.done && Date.now() - p.at < 60000))).map((p) => [p.name, p])).values()];
-    const edits = atLeast(i?.role, "edit"), { parts } = this;
-    // A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. All are made once.
-    const tool = (name, icon, onclick, { pressed, about = name, className = "" } = {}) => {
-      const el = parts[name] ??= h("button", { type: "button", className: `glyph ${className}`, label: name, data: { about }, onclick }, drawing(DRAWN[icon]));
-      if (pressed !== undefined) el.ariaPressed = String(pressed);
-      return el;
-    };
-    const item = (text, icon, onclick, className = "") => parts[`${text} in the menu`] ??= h("button", { type: "button", role: "menuitem", tabIndex: -1, className, onclick }, drawing(DRAWN[icon]), text);
+    const all = [...new Map(this.present.filter((p) => p.draft === this.draft && (p.kind === "person" || (!p.done && Date.now() - p.at < 60000))).map((p) => [p.name, p])).values()];
+    const doing = (p) => (p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working");
+    this.working = all.find((p) => doing(p) === "working") ?? null;
     if (!parts.title) {
-      parts.back = h("button", { className: "back", label: "Back to the list", textContent: "‹", onclick: () => go(null) });
-      for (const name of ["title", "people", "acts"]) parts[name] = h("div", { className: name });
+      parts.ways = ways();
+      parts.title = h("div", { class: "title" });
+      parts.version = h("button", { type: "button", class: "chip", id: "version" }); parts.versions = h("ui-menu", { for: "version" });
+      parts.more = tool("more", "More", null, { id: "more" }); parts.menu = h("ui-menu", { for: "more", align: "end" });
+      parts.people = h("div", { class: "people" });
+      parts.edited = h("button", { type: "button", class: "ui-button ui-plain edited", "data-ui-tip": "History", "data-ui-keys": "H", onclick: () => togglePanel("history") });
+      parts.state = h("span", { class: "state", role: "status" });
+      parts.undo = tool("undo", "Undo", () => this.undo(), { tip: "Undo your last change", keys: `${CMD}Z` });
+      parts.present = tool("present", "Present", () => this.presentation(true), { keys: "P" });
       parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (parts.file.files[0]) this.addPicture(parts.file.files[0]); parts.file.value = ""; } });
-      parts.more = tool("More", "more");
-      parts.menu = menuUnder(parts.more);
     }
 
-    // Where one is: the document, and which version of it.
-    arrange(parts.title, ...[!alone && i?.folder && h("small", { textContent: spaced(i.folder) }), h("h2", { textContent: i ? i.title || this.name : this.name, title: i?.title || this.name })]);
-    const versions = drafts.map((d) => d.name).join(" ");
-    if (parts.versions !== versions) { // not at every drawing, because somebody may have it open
-      parts.versions = versions;
-      parts.pick = drafts.length ? h("select", { className: "version", label: "Version", onchange: () => go(parts.pick.value === "main" ? this.name : `${this.name}@${parts.pick.value}`) },
-        h("option", { value: "main", textContent: "Main document" }), drafts.map((d) => h("option", { value: d.name, textContent: `Draft: ${d.name}` }))) : null;
-      if (parts.pick) parts.pick.value = this.draft;
-    }
-    // The one thing that finishes a draft keeps its word.
-    const merge = i && isDraft && !i.merged && edits && (parts.merge ??= h("button", { type: "button", className: "main merge", textContent: "Merge…", onclick: () => togglePanel("merge") }));
-    if (merge) merge.ariaPressed = String(panel === "merge");
+    // Where one is: the folders, the document, and which version of it.
+    const title = i ? i.title || this.name : this.name, folder = alone ? "" : i?.folder ?? "";
+    redraw(parts.title, [folder, title], () => [folder && folder.split("/").map((f) => [h("span", {}, f), icon("right")]), h("h1", { title }, title)]);
+    const version = drafts.length > 0 && (!small || isDraft), forks = i && !isDraft && edits;
+    parts.version.setAttribute("aria-label", `Version: ${isDraft ? this.draft : "Main"}`);
+    redraw(parts.version, this.draft, () => [icon("branch"), h("span", {}, isDraft ? this.draft : "Main"), caret()]);
+    const versions = () => [h("button", { type: "button", "aria-checked": !isDraft, onclick: () => go(this.name) }, icon(typeIcon(i?.type)), "Main"), drafts.map((d) => h("button", { type: "button", "aria-checked": d.name === this.draft, onclick: () => go(`${this.name}@${d.name}`) }, icon("branch"), d.name))];
+    redraw(parts.versions, [drafts.map((d) => d.name), this.draft, i?.type, forks], () => [h("div", { role: "group" }, versions()), forks && [h("hr"), h("button", { type: "button", onclick: () => this.newDraft() }, icon("plus"), "New draft…")]]);
+
+    // What one does now and then, with its name. On a phone more goes there.
+    const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)), pictures = this.canEdit && typeOf(i.type)?.pictures;
+    const item = (drawing, name, onclick, cls) => h("button", { type: "button", class: cls, onclick }, icon(drawing), name);
+    const has = { small, loaded: !!i, drafts: small && !isDraft && drafts.map((d) => d.name), forks, pictures, moves: forks && !alone, removes };
+    redraw(parts.menu, has, () => {
+      const first = [small && i && item("history", "History", () => showPanel("history")), small && !isDraft && drafts.map((d) => item("branch", `Draft: ${d.name}`, () => go(`${this.name}@${d.name}`))),
+        forks && item("plus", "New draft…", () => this.newDraft()), has.moves && item("folder", "Move to…", () => this.move()), pictures && item("picture", "Add picture", () => parts.file.click())].flat().filter(Boolean);
+      return [...first, removes && first.length > 0 && h("hr"), removes && item("trash", isDraft ? "Delete draft…" : "Delete…", () => this.remove(), "ui-danger")];
+    });
 
     // Who else is here.
-    const face = (p) => {
-      const doing = p.kind === "person" ? "looking" : p.tool === "artifact_wait" ? "waiting" : ["artifact_read", "artifact_grep"].includes(p.tool) ? "reading" : "working";
-      const about = `${p.name}${p.for ? ` for ${p.for}` : ""}, ${doing}`;
-      const el = h("span", { className: `face ${p.kind} ${doing}`, role: "img", tabIndex: 0, label: about, data: { about }, textContent: [...p.name.trim()][0]?.toUpperCase() ?? "?" });
-      el.style.setProperty("--who", colorOf(p.name));
-      return el;
-    };
-    const others = people.filter((p) => p.kind !== "person" || p.name !== me).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
-    const here = JSON.stringify(others.map((p) => [p.name, p.for, p.kind, p.tool]));
-    if (parts.here !== here) {
-      parts.here = here;
+    const others = all.filter((p) => p.kind !== "person" || p.name !== me).sort((a, b) => (a.kind === "person") - (b.kind === "person")), most = others.length > 4 ? 3 : 4;
+    redraw(parts.people, others.map((p) => [p.name, p.for, p.kind, doing(p)]), () => {
       const rest = others.slice(most).map((p) => p.name).join(", ");
-      parts.people.replaceChildren(...others.slice(0, most).map(face), ...(rest ? [h("span", { className: "face rest", role: "img", tabIndex: 0, label: `Also here: ${rest}`, data: { about: rest }, textContent: `+${others.length - most}` })] : []));
-    }
+      return [...others.slice(0, most).map((p) => { const about = `${p.name}${p.for ? ` for ${whom(p)}` : ""}, ${doing(p)}`; return face(p, { big: true, working: doing(p) === "working", role: "img", tabindex: 0, "aria-label": about, "data-ui-tip": about }); }),
+        rest && h("span", { class: "face big rest", role: "img", tabindex: 0, "aria-label": `Also here: ${rest}`, "data-ui-tip": rest }, `+${others.length - most}`)];
+    });
 
-    // What one does all the time is a drawing, and what one does now and then is in the menu, with its name. On a phone more goes there.
-    const compares = () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); };
-    const undoes = this.canEdit && tool("Undo", "undo", () => this.undo(), { about: "Undo your last change" });
-    const roomy = [typeOf(i?.type)?.presents && ["Present", "present", () => this.presentation(true)],
-      this.canCompare && ["What changed", "changed", compares, { pressed: this.comparing }],
-      i && ["History", "history", () => togglePanel("history"), { pressed: panel === "history" }]].filter(Boolean);
-    const rest = [this.canEdit && typeOf(i.type)?.pictures && item("Add picture", "picture", () => parts.file.click()),
-      i && !isDraft && edits && item("New draft", "draft", () => togglePanel("draft")),
-      i && !isDraft && !alone && edits && item("Move…", "move", () => togglePanel("place"))].filter(Boolean);
-    const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)) && item("Delete…", "remove", () => togglePanel("delete"), "bad");
-    arrange(parts.menu, roomy.map(([name, icon, onclick]) => item(name, icon, onclick, "narrow")), rest, removes && rest.length > 0 && (parts.line ??= h("hr")), removes);
-    parts.more.classList.toggle("narrow", !rest.length && !removes); // then there is only something in it on a phone
-    const wide = roomy.map(([name, icon, onclick, more]) => tool(name, icon, onclick, { ...more, className: "wide" }));
-    arrange(parts.acts, wide.slice(0, -1), undoes, wide.at(-1),
-      i && chat && tool("Chat", "chat", () => { if (this.talking) { closePanel(); this.drawBar(); } else this.chat(); }, { pressed: this.talking, className: "talk-to" }),
-      parts.menu.childElementCount > 0 && [parts.more, parts.menu]);
-    arrange(this.bar, !alone && parts.back, parts.title, parts.pick, merge, parts.people, parts.acts, parts.file);
-    const say = [];
-    let mine = false; // the change that made the version on show. By name, so the server has the last word
-    if (this.up === false) say.push("Not connected. Trying again. What you change now is sent when the connection is back.");
-    if (this.at !== null) { const e = i.history.find((x) => x.seq === this.at); say.push(this.comparing ? `What has changed since ${e.who}'s change on ${when(e.ts)}.` : `An earlier version: after ${e.who}'s change on ${when(e.ts)}.`);
-      mine = (e.chat ? e.for === me : e.who === me && !e.for) && e.tool !== "artifact_create" && e.undone === undefined && !i.history.some((x) => x.undone === e.seq); }
-    else if (this.effect) say.push(...this.sayEffect());
-    else if (isDraft && i) say.push(i.merged ? "This draft has been merged. It can't be changed any more." : "This is a draft. Nothing here is in the main document until you merge it.");
-    this.notice.hidden = !say.length;
-    const back = async () => {
-      const { at } = this;
-      this.show(null);
-      const done = await this.ask({ t: "restore", at });
-      toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok);
-    };
-    this.notice.replaceChildren(h("span", { textContent: say.join(" ") }), ...(this.at === null ? [] : [h("button", { textContent: "Back to now", onclick: () => this.show(null) }), ...(edits && !i.merged ? [mine && h("button", { textContent: "Undo this change", onclick: async () => { const { at } = this; this.show(null); await this.undo(at); } }), h("button", { textContent: "Restore this version", onclick: back })].filter(Boolean) : [])]));
+    // What is going on: nothing gets through, somebody is at work, or when it was changed last, which leads to the history.
+    const last = i?.history.at(-1), off = this.up === false;
+    redraw(parts.state, [off, this.working?.name], () => (off ? [icon("offline"), "Not connected"] : this.working ? `${this.working.name} is changing it` : null));
+    parts.state.classList.toggle("off", off);
+    if (off) parts.state.dataset.uiTip = "What you change now is sent when the connection is back"; else delete parts.state.dataset.uiTip;
+    const edited = last ? `Edited ${ago(last.ts, true)}` : "History";
+    if (parts.edited.textContent !== edited) parts.edited.textContent = edited;
+    parts.edited.setAttribute("aria-pressed", String(panel === "history"));
+    parts.undo.disabled = !!i && !i.more && !i.history.some((e) => this.isMine(e));
+    arrange(this.bar, parts.ways, parts.title, version && [parts.version, parts.versions], !small && parts.menu.childElementCount > 0 && parts.more, h1space(parts), parts.people,
+      (off || this.working) ? parts.state : null, i && !small && !off && !this.working && parts.edited, this.canEdit && parts.undo, typeOf(i?.type)?.presents && parts.present, small && parts.menu.childElementCount > 0 && parts.more, parts.menu, parts.file);
+    // A menu looks for its button only when it is put in, and that can come later.
+    for (const [menu, button] of [[parts.menu, parts.more], [parts.versions, parts.version]]) if (menu.isConnected && button.isConnected) menu.button = button;
+
+    const says = this.sayNotice();
+    this.notice.hidden = !says.length;
+    redraw(this.notice, says, () => h("span", { class: "ui-grow" }, says.join(" ")));
+    if (open === this) { drawDock(); drawTabs(); }
+  }
+  /** What the bars can't say: what two versions at once come to, and what stands in the way. */
+  sayNotice() {
+    const { info, at } = this;
+    if (!info) return [];
+    if (at !== null) { const e = this.comparing && info.history.find((x) => x.seq === at); return e ? [`What has changed since ${e.who === me ? "your" : `${e.who}'s`} change, ${when(e.ts)}.`] : []; }
+    if (this.effect) return this.sayEffect();
+    return info.merged && this.draft !== "main" ? ["This draft has been merged. It can't be changed any more."] : [];
   }
 
   /** What the comparison with main can't show by itself. */
   sayEffect() {
     const { why, conflicts, problem, changes } = this.effect;
-    if (why) return [`This draft can't be compared with the main document at the moment: ${why}`];
-    return [Object.values(changes).some(Boolean) || conflicts ? "What merging this draft would change in the main document as it is now." : "Merging this draft would change nothing in the main document.",
-      conflicts && `${conflicts === 1 ? "One thing was" : `${conflicts} things were`} changed on both sides and ${conflicts === 1 ? "is" : "are"} shown as in main, until somebody decides in Merge.`,
+    if (why) return [`This draft can't be compared with Main at the moment: ${why}`];
+    return [Object.values(changes).some(Boolean) || conflicts ? "What merging this draft would change in Main as it is now." : "Merging this draft would change nothing in Main.",
+      conflicts && `${conflicts === 1 ? "One thing was" : `${conflicts} things were`} changed on both sides and ${conflicts === 1 ? "is" : "are"} shown as in Main, until somebody decides in Merge.`,
       problem && `It can't be merged as it is: ${problem}`].filter(Boolean);
+  }
+  /** The bar at the foot, when this is a draft or an earlier version. In a draft it says what makes it one, and how it ends. */
+  foot() {
+    const { info, at, draft } = this, edits = atLeast(info.role, "edit") && !info.merged;
+    const compares = this.canCompare && { name: at === null ? "Changes" : "What changed", pressed: this.comparing, run: () => { this.compare(!this.comparing); this.refresh(); this.drawBar(); } };
+    if (at !== null) {
+      const e = info.history.find((x) => x.seq === at);
+      return { who: e, says: when(e.ts), short: day(e.ts), tip: `As it was after ${e.who === me ? "your" : `${e.who}'s`} change: ${sayWhat(e)}`, acts: [compares,
+        edits && this.isMine(e) && { name: "Undo this change", run: () => { this.show(null); this.undo(at); } },
+        { name: "Back to now", run: () => this.show(null) },
+        edits && { name: "Restore", main: true, run: async () => { this.show(null); const done = await this.ask({ t: "restore", at }); toast(done.ok ? "Restored. The version before it is still in the history." : done.text, !done.ok); } }] };
+    }
+    if (draft === "main") return null;
+    return { icon: "branch", says: info.merged ? "Merged" : "Draft", tip: info.merged ? "" : "Nothing here is in Main until you merge it", acts: [
+      !info.merged && canAsk() && panel !== "chat" && { name: "Ask", run: () => showPanel("chat") }, compares,
+      info.merged ? { name: "Open Main", main: true, run: () => go(this.name) } : edits && { name: "Merge…", main: true, run: () => this.merge() }] };
   }
 
   /** The conversation about this document. It goes on while the panel is closed, and starts anew when the page does. */
   get talk() { return Talk.about.get(this.address); }
-  get talking() { return !!this.talk?.showing; }
-  chat(focus = true) {
-    if (!this.talk) Talk.about.set(this.address, new Talk());
-    this.talk.open(focus);
-    this.drawBar();
-  }
 
-  drawPanel() {
-    if (!panel || !this.info) return;
-    if (panel === "history") this.drawHistory();
-    else if (panel === "draft") this.drawNewDraft();
-    else if (panel === "delete") this.drawDelete();
-    else if (panel === "place") this.drawPlace();
-    else if (panel === "merge" && this.info.merged) closePanel();
-  }
-
+  // ---- What one does now and then, each in a dialog ----
   drawHistory() {
-    const last = this.info.history.at(-1)?.seq;
-    const rows = [...this.info.history].reverse().map((e) => {
-      const dot = h("i"); dot.style.setProperty("--who", colorOf(e.who));
-      const what = e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft "${e.draft}"${e.what && `: ${e.what}`}` : e.undone !== undefined ? `Took back an earlier change: ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : e.what || "Changed it";
-      const current = this.at === null ? e.seq === last : e.seq === this.at;
-      return h("li", {}, h("button", { ariaCurrent: String(current), onclick: () => this.show(e.seq === last ? null : e.seq) }, dot,
-        h("span", {}, h("b", { textContent: e.for ? `${e.who} for ${e.for}` : e.who }), h("span", { textContent: what }), h("small", { textContent: when(e.ts) }))));
+    const last = this.info.history.at(-1)?.seq, now = this.at ?? last;
+    redraw($("times"), [this.info.history.map((e) => [e.seq, e.undone]), now, this.info.more, day(Date.now())], () => {
+      let before = null;
+      const rows = [...this.info.history].reverse().flatMap((e) => {
+        const title = day(e.ts), head = title !== before && h("h2", {}, before = title);
+        return [head, h("button", { type: "button", class: "time", "data-key": `t:${e.seq}`, "aria-current": e.seq === now, onclick: () => { if (phone.matches) closePanel(); this.show(e.seq === last ? null : e.seq); } },
+          face(e), h("b", {}, named(e), e.for && h("span", {}, ` for ${whom(e)}`)), h("small", { title: when(e.ts) }, clock(e.ts)), h("span", { class: "what" }, sayWhat(e)))];
+      });
+      return [rows, this.info.more && h("button", { type: "button", class: "ui-button", "data-key": "earlier", onclick: () => this.socket.send({ t: "history", at: this.info.history[0].seq, command: newId() }) }, "Show earlier changes")];
     });
-    fillPanel("History", h("p", { className: "hint", textContent: "Pick a change to see the document as it was right after it." }), h("ol", { className: "history" }, rows),
-      this.info.more && h("button", { textContent: "Show earlier changes", onclick: () => this.socket.send({ t: "history", at: this.info.history[0].seq, command: newId() }) }));
   }
-
-  drawDelete() {
-    const what = this.draft === "main" ? "this document" : "this draft";
-    fillPanel(`Delete ${what}`, h("p", { textContent: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.` }),
-      h("button", { className: "main", textContent: `Delete ${what}`, onclick: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) toast(done.text, true); } }));
+  async remove() {
+    const what = this.draft === "main" ? `“${this.info.title || this.name}”` : `the draft “${this.draft}”`;
+    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. For 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to bring it back.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } })) toast("Deleted.");
   }
-
-  drawPlace() {
-    if ($("place")) return; // somebody is typing in it
-    const [field, all] = folderField("place", this.info.folder ?? "");
-    const form = h("form", { onsubmit: async (e) => {
-      e.preventDefault();
-      const done = await net.place(this.name, field.value).catch(() => ({ ok: false, text: "Not connected. Try again in a moment." }));
-      if (!done.ok) return toast(done.text, true);
-      if (open === this && panel === "place") { closePanel(); this.drawBar(); }
-    } }, h("label", { htmlFor: "place", textContent: "Folder" }), offer(field), all, h("button", { className: "main", textContent: "Move" }));
-    fillPanel("Move to a folder", h("p", { textContent: "Write its path, with / between a folder and one inside it. A folder that isn't there yet is made. Leave it empty for the top level. Everybody finds the document there, and links to it go on working." }), form);
-    field.focus();
-  }
-
-  drawNewDraft() {
-    if ($("draftname")) return;
-    const name = h("input", { id: "draftname", placeholder: "shorter-intro", pattern: "[a-z0-9][a-z0-9-]*", required: true, maxLength: 40 });
-    const form = h("form", { onsubmit: async (e) => {
-      e.preventDefault();
-      const done = await this.ask({ t: "fork", draft: name.value });
-      if (done.ok) go(`${this.name}@${name.value}`); else toast(done.text, true);
-    } }, h("label", { htmlFor: "draftname", textContent: "Name, in lower case with hyphens" }), name, h("button", { className: "main", textContent: "Make the draft" }));
-    fillPanel("New draft", h("p", { textContent: "A draft is a copy to work on without touching this document. Agents reach it under its own name. Merge it when it is ready, or leave it." }), form);
-    name.focus();
-  }
-
-  async drawMerge(answers = {}) {
-    fillPanel("Merge into the main document", h("p", { className: "hint", textContent: "Comparing…" }));
-    const done = await this.ask({ t: "merge", commit: false });
-    if (panel !== "merge") return;
-    if (!done.merge) return fillPanel("Merge into the main document", h("p", { textContent: done.text }));
-    const { changes, blended, conflicts, problem, recheck } = done.merge;
-    const parts = [["edited", changes.set], ["added", changes.insert], ["moved", changes.move], ["deleted", changes.delete]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`);
-    const button = h("button", { className: "main", textContent: "Merge", onclick: async () => {
-      button.disabled = true;
-      const merged = await this.ask({ t: "merge", commit: true, answers });
-      if (merged.ok) { toast("Merged."); go(this.name); } else { toast("Something changed in the meantime. Look again.", true); this.drawMerge(); }
-    } });
-    const ready = () => { button.disabled = !!problem || conflicts.some((c) => !answers[c.key]); };
-    const plain = (text) => { const t = h("template"); t.innerHTML = text ?? ""; return t.content.textContent.trim().replace(/\s*\n\s*/g, " · ") || text; };
-    const choice = (c, side, label) => {
-      const id = `${side}-${c.key}`;
-      const input = h("input", { type: "radio", name: c.key, id, checked: answers[c.key] === side, onchange: () => { answers[c.key] = side; ready(); } });
-      return h("label", { htmlFor: id }, input, h("span", {}, h("b", { textContent: label }), h("span", { textContent: c[side] === null ? "Deleted" : plain(c[side]) })));
+  move() {
+    const to = async (folder) => {
+      const done = await net.place(this.name, folder).catch(() => NO_LINE);
+      toast(done.ok ? `Moved to ${folder ? spaced(folder) : "the top"}.` : done.text, !done.ok);
     };
-    ready();
-    fillPanel("Merge into the main document",
-      h("p", { textContent: parts.length ? `Fits without a problem: ${parts.join(", ")}.` : conflicts.length ? "Nothing merges by itself." : "The draft changes nothing." }),
-      blended.length > 0 && h("section", {}, h("h4", { textContent: "Both changed, in different words. Read these:" }), blended.map((b) => h("blockquote", { textContent: plain(b.text) }))),
-      conflicts.length > 0 && h("section", {}, h("h4", { textContent: conflicts.length === 1 ? "One thing to decide" : `${conflicts.length} things to decide` }),
-        conflicts.map((c) => h("fieldset", {}, h("legend", { textContent: c.property === "place" ? "Moved to two places" : c.property === "deleted" ? "Deleted on one side, changed on the other" : c.property === "#text" ? "Both rewrote this" : `Both changed "${c.property}"${/^[A-Z]+\d+$/.test(c.node) ? ` of ${c.node}` : ""}` }),
-          c.base !== null && h("p", { className: "hint", textContent: `Before: ${plain(c.base)}` }), choice(c, "main", "Keep main"), choice(c, "draft", "Take the draft")))),
-      recheck.map((r) => h("p", { textContent: r })),
-      problem && h("p", { className: "bad", textContent: `It can't be merged as it is: ${problem}` }),
-      button);
+    find({ hint: `Move “${this.info.title || this.name}” to`, icon: "folder", empty: "No folders yet. Write the name of a new one", list: (words) => folderRows(words, this.info.folder ?? "", to) });
   }
+  newDraft() {
+    const there = new Set(this.info.drafts.map((d) => d.name));
+    const make = async (draft) => { const done = await this.ask({ t: "fork", draft }); if (!done.ok) return toast(done.text, true); go(`${this.name}@${draft}`); toast("This is a copy to work on. Nothing is in Main until you merge it."); };
+    find({ hint: "Name the draft", icon: "branch", empty: "Letters, numbers and hyphens", list: (words) => {
+      const name = words.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+      return !name ? [] : there.has(name) ? [{ name: `Open the draft “${name}”`, icon: "branch", run: () => go(`${this.name}@${name}`) }] : [{ name: `Make the draft “${name}”`, icon: "branch", run: () => make(name) }];
+    } });
+  }
+  async merge() {
+    const done = await this.ask({ t: "merge", commit: false });
+    if (open !== this) return;
+    if (!done.merge) return toast(done.text, true);
+    const { changes, blended, conflicts, problem, recheck } = done.merge, answers = {};
+    const parts = counted([["edited", changes.set], ["added", changes.insert], ["moved", changes.move], ["removed", changes.delete]].filter(([, n]) => n).map(([w, n]) => `${n} ${w}`).join(", "));
+    const plain = (text) => { const t = document.createElement("template"); t.innerHTML = text ?? ""; return t.content.textContent.trim().replace(/\s*\n\s*/g, " · ") || text; };
+    let button = null;
+    const ready = () => { button.disabled = !!problem || conflicts.some((c) => !answers[c.key]); };
+    const side = (c, side, name) => h("label", {}, h("input", { type: "radio", name: c.key, id: `${side}-${c.key}`, onchange: () => { answers[c.key] = side; ready(); } }), h("span", {}, h("b", {}, name), h("span", {}, c[side] === null ? "Deleted" : plain(c[side]))));
+    const body = h("div", { class: "merges" },
+      blended.length > 0 && h("section", {}, h("h3", {}, "Both changed, in different words. Read these:"), blended.map((b) => h("blockquote", {}, plain(b.text)))),
+      conflicts.map((c) => h("fieldset", { class: "sides" }, h("legend", {}, `${c.property === "place" ? "Moved to two places" : c.property === "deleted" ? "Deleted on one side, changed on the other" : c.property === "#text" ? "Both rewrote this" : `Both changed “${c.property}”${/^[A-Z]+\d+$/.test(c.node) ? ` of ${c.node}` : ""}`}. Which one stays?`),
+        c.base !== null && h("p", { class: "was" }, `Before: ${plain(c.base)}`), side(c, "main", "Main"), side(c, "draft", this.draft))),
+      recheck.map((r) => h("p", {}, r)), problem && h("p", { class: "ui-bad" }, `It can't be merged as it is: ${problem}`));
+    const merged = dialog({ title: `Merge ${this.draft} into Main`, text: parts ? `${parts} without a problem.` : conflicts.length ? "Nothing merges by itself." : "The draft changes nothing.", className: "wide", body, yes: "Merge", run: async () => {
+      const merged = await this.ask({ t: "merge", commit: true, answers });
+      if (!merged.ok) return "again";
+    } });
+    button = body.closest("dialog").querySelector("footer .ui-main");
+    ready();
+    const end = await merged;
+    if (end === "again") { toast("Something changed in the meantime. Look again.", true); return this.merge(); }
+    if (end === true) { toast("Merged."); go(this.name); }
+  }
+}
+const h1space = (parts) => parts.space ??= h("span", { class: "space" });
+/** What somebody did, in a few words. */
+const sayWhat = (e) => (e.tool === "artifact_create" ? "Created it" : e.tool === "artifact_merge" ? `Merged the draft “${e.draft}”${e.what && `: ${e.what}`}` : e.undone !== undefined ? `Took back an earlier change: ${e.what}` : e.tool === "artifact_upgrade" ? `Brought it up to version ${e.version} of its type` : e.tool === "artifact_restore" ? `Went back to an earlier version: ${e.what}` : e.tool === "picture" ? "Added a picture" : e.tool === "typed" ? "Typed in the text" : e.kind === "app" ? `Used the app: ${e.what}` : counted(e.what) || "Changed it");
+/** "2 edited, 1 added" as somebody would say it. Anything else stays as it is. */
+function counted(what = "") {
+  const parts = what.split(", ").map((part) => /^(\d+) (edited|added|moved|deleted|removed)$/.exec(part));
+  if (!what || parts.some((m) => !m)) return what;
+  const said = parts.map(([, n, did], i) => `${did} ${n}${i ? "" : n === "1" ? " part" : " parts"}`).join(", ");
+  return said[0].toUpperCase() + said.slice(1);
+}
+
+// ---- The bar at the foot: where one asks, and how a draft or an earlier version ends ----
+const dock = () => {
+  if (bare || document.body.classList.contains("presenting")) return null;
+  const doc = open?.info ? open : null, foot = doc?.foot();
+  if (foot) return foot;
+  if (panel === "chat" || (open && !doc) || !canAsk()) return null;
+  const { working, unread } = chats, busy = doc?.working;
+  return { ask: busy ? `${busy.name} is changing it` : unread ? "There is an answer for you" : working ? "Working on it" : !doc ? "Ask for something new" : doc.canEdit ? "Ask for a change" : "Ask about this", working: !!(busy || working) };
+};
+/** How much of a document lies under it. The document leaves that free at its end. */
+const roomBelow = () => (bare || asked.get("fit") === "1" ? 0 : canAsk() || (open && (open.at !== null || open.draft !== "main")) ? 88 : 0);
+function drawDock() {
+  const el = $("dock"), now = dock();
+  el.hidden = !now;
+  document.body.classList.toggle("docked", !!now);
+  if (!now) { el.drawn = null; el.replaceChildren(); return; }
+  const { ask, working, who, icon: drawing, says, short, tip } = now, acts = now.acts?.filter(Boolean);
+  redraw(el, { ask, working, says, short: short && phone.matches, acts: acts?.map((a) => [a.name, a.pressed]), at: open?.at, address: open?.address }, () => (ask
+    ? h("button", { type: "button", class: "ui-ask", "data-key": "ask", onclick: () => showPanel("chat") }, agent({ working }), h("span", {}, ask), h("kbd", { class: "ui-key" }, `${CMD}J`))
+    : h("div", { class: "foot" }, who ? face(who) : icon(drawing), h("span", { class: "ui-grow", title: tip || null }, short && phone.matches ? short : says),
+      acts.map((a) => h("button", { type: "button", class: `ui-button ${a.main ? "ui-main" : "ui-plain"}`, "data-key": a.name, "aria-pressed": a.pressed, onclick: a.run }, a.name)))));
 }
 
 // ---- The chat ----
@@ -899,13 +974,14 @@ if (around) chat = {
     stop(run) { runs.get(run)?.abort(); },
   };
   open?.drawBar();
+  drawDock(); open?.refresh();
 }, () => { /* then there is none */ });
 
 class Talk {
-  /** By the address of the document. One that is to make a document gets its place here when the document is there. */
+  /** By the address of the document. "" is the one about a document that isn't there yet. */
   static about = new Map();
-  /** The last one that asks for a new document, until that is there. */
-  static fresh = null;
+  /** The one about what is on show. */
+  static get now() { return Talk.about.get(open?.address ?? ""); }
   static runs = new Map();
   static hear({ run, event, end, error }) {
     const talk = Talk.runs.get(run);
@@ -919,31 +995,30 @@ class Talk {
     /** What was said, for a server that keeps nothing. */
     this.before = [];
     this.answer = "";
-    this.log = h("div", { className: "talk" });
-    this.log.setAttribute("role", "log");
-    this.about = h("div", { className: "about", hidden: true });
-    this.words = h("textarea", { rows: 3, required: true, label: `Message to ${chat.name}`, placeholder: "What should change?",
-      onkeydown: (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.send(this.words.value); } } });
-    this.go = h("button", { className: "main", textContent: "Send" });
-    this.halt = h("button", { type: "button", textContent: "Stop", hidden: true, onclick: () => this.stop() });
-    this.form = h("form", { className: "write", onsubmit: (e) => { e.preventDefault(); this.send(this.words.value); } }, this.about, this.words, h("div", {}, this.go, this.halt));
+    this.log = h("ui-log", { class: "talk", label: "Messages" });
+    this.about = h("div", { class: "about", slot: "about", hidden: true });
+    this.words = h("textarea", { "aria-label": `Message to ${chat.name}`, placeholder: open ? "What should change?" : "What should it be?" });
+    // Enter, Shift and Enter, Send and Stop are the composer's.
+    this.write = h("ui-composer", { "onui-send": (e) => this.send(e.detail.text), "onui-stop": () => this.stop() }, this.about, this.words);
   }
   /** The document this is about, when it is the one on show. */
   get here() { return open?.talk === this && open.info ? open : null; }
-  open(focus = true) {
-    panel = "agent";
+  /** Puts it into the panel. */
+  draw(focus) {
     const { name, problem, own } = chat;
-    if (!this.log.childElementCount) this.log.append(this.hint = problem ? h("p", { className: "failed", textContent: problem })
-      : h("p", { className: "note", textContent: own ? `${name} answers here. What you ask for is changed in the document right away, and Undo takes it back.` : `${name} answers here.` }));
-    fillPanel("Chat", this.log, !problem && this.form);
-    drawList();
+    if (!this.log.childElementCount) this.log.append(this.hint = problem ? h("p", { class: "failed" }, problem)
+      : h("div", { class: "hello" }, agent(), h("p", { class: "note" }, own ? `${name} answers here. What you ask for is changed in the document right away, and Undo takes it back.` : `${name} answers here.`)));
+    arrange($("chat"), this.log, !problem && this.write);
     this.drawAbout();
-    this.down();
     if (focus) this.words.focus();
   }
-  get showing() { return panel === "agent" && this.log.isConnected; }
-  down() { if (this.showing) $("panel").scrollTop = $("panel").scrollHeight; }
-  line(kind, text) { const el = h("p", { className: kind, textContent: text }); this.log.append(el); this.down(); return el; }
+  get showing() { return panel === "chat" && this.log.isConnected; }
+  /** Adds something that was said or done, and returns the paragraph with its words. */
+  line(kind, text) {
+    const words = h("p", { class: kind }, text);
+    this.log.append(kind === "mine" || kind === "theirs" ? h("article", { class: `ui-message${kind === "mine" ? " ui-mine" : ""}` }, words) : words);
+    return words;
+  }
 
   /** People see what goes along with their words, and can leave it out. */
   drawAbout() {
@@ -951,8 +1026,8 @@ class Talk {
     this.about.hidden = !selection;
     if (!selection) return this.about.replaceChildren();
     const { ids, text } = selection;
-    this.about.replaceChildren(h("span", { textContent: text ? `About “${text.length > 80 ? `${text.slice(0, 80)}…` : text}”` : `About ${ids.length === 1 ? `the part you are in (${ids[0]})` : `${ids.length} parts`}` }),
-      h("button", { type: "button", textContent: "Leave out", onclick: () => { this.here.selection = null; this.drawAbout(); } }));
+    const about = text ? `“${text.length > 80 ? `${text.slice(0, 80)}…` : text}”` : ids.length === 1 ? `The part you are in (${ids[0]})` : `${ids.length} parts`;
+    this.about.replaceChildren(h("span", { class: "ui-chip ui-bare" }, h("span", { class: "ui-item-text" }, about), h("button", { type: "button", "aria-label": "Leave out", onclick: () => { this.here.selection = null; this.drawAbout(); } }, icon("close"))));
   }
 
   send(words) {
@@ -962,7 +1037,7 @@ class Talk {
     this.options?.remove();
     this.hint?.remove(); this.hint = null;
     this.line("mine", text);
-    this.words.value = "";
+    this.log.toEnd();
     this.run = newId();
     this.said = null; this.quiet = true;
     Talk.runs.set(this.run, this);
@@ -974,7 +1049,8 @@ class Talk {
       document: info ? { address: here.address, type: info.type, title: info.title, version: here.at ?? info.seq } : null,
       selection: here?.selection ?? null }, before);
   }
-  busy(on) { this.go.hidden = on; this.halt.hidden = !on; this.log.setAttribute("aria-busy", String(on)); }
+  /** While an answer comes in word by word, a screen reader waits for all of it. */
+  busy(on) { this.write.busy = on; if (!on) this.log.querySelectorAll("[aria-busy]").forEach((el) => el.removeAttribute("aria-busy")); }
   stop() {
     const { run } = this;
     if (!run) return;
@@ -1000,10 +1076,10 @@ class Talk {
         text = text.trimStart(); // a paragraph of its own already keeps its distance
         if (!text) return;
         this.said = this.line("theirs", "");
+        this.said.parentNode.setAttribute("aria-busy", "true");
       }
       this.said.append(text);
       if (this.doing) this.log.append(this.doing);
-      this.down();
     } else if (type === "activity" && typeof text === "string") {
       this.doing?.remove();
       this.doing = this.line("doing", text.slice(0, 200));
@@ -1014,41 +1090,49 @@ class Talk {
       this.answer += `\n\n${text}`;
       this.line("theirs", text);
       const picks = (Array.isArray(options) ? options : []).filter((o) => typeof o === "string" && o).slice(0, 6);
-      if (picks.length) this.log.append(this.options = h("div", { className: "options" }, picks.map((o) => h("button", { type: "button", textContent: o, onclick: () => this.send(o) }))));
-      if (this.showing) this.down(); else toast(`${chat.name} asks: ${text.slice(0, 200)}`);
+      if (picks.length) this.log.append(this.options = h("div", { class: "ui-row" }, picks.map((o) => h("button", { type: "button", class: "ui-button", onclick: () => this.send(o) }, o))));
+      if (!this.showing) toast(`${chat.name} asks: ${text.slice(0, 200)}`);
     } else if (type === "open" && typeof address === "string" && /^[a-z0-9-]+(@[a-z0-9-]+)?$/.test(address)) {
       const { showing } = this;
-      if (Talk.fresh === this) Talk.fresh = null;
       if (!Talk.about.has(address)) Talk.about.set(address, this);
+      if (Talk.about.get("") === this) Talk.about.delete(""); // it goes along with what came of it
       // Whoever has gone on to something else isn't pulled away from it.
-      if (showing) { go(address); open.chat(); } else toast(`${chat.name} has made something: ${address}`);
+      if (showing) { go(address); drawPanel(true); } else toast(`${chat.name} has made something: ${address}`);
     }
   }
 }
 
 // ---- The chat component, on a server that has it ----
-// It is an element of its own, which floats over the viewer or stands beside it as a sidebar. This is all that the two know
-// of each other: the viewer says who is there and what is open, and hears when a new document is there to show. What an
-// agent changes arrives like any other change.
+// It is an element of its own, which stands beside the document, in the panel. This is all that the two know of each other:
+// the viewer says who is there and what is open, and hears when a new document is there to show. What an agent changes
+// arrives like any other change. It is made of Palette too, and takes its colors and letters from this page.
 const chats = {
   box: null, label: undefined,
   /** Not for somebody who may only look, nor where the page around the viewer brings an agent of its own or says no. */
   async start() {
     if (!chatsAt || !net.mayChat || around || asked.get("chat") === "0" || !(await net.mayChat(chatsAt))) return;
-    const script = h("script", { type: "module", src: `${chatsAt}/chat.js` });
-    document.head.append(script);
+    document.head.append(h("script", { type: "module", src: `${chatsAt}/chat.js` }));
     await customElements.whenDefined("chat-box");
     const box = document.createElement("chat-box");
     box.setAttribute("src", chatsAt);
+    box.setAttribute("form", "page"); // it fills the place it is in, and has no window or sidebar of its own
+    box.setAttribute("placeholder", "What should change?");
+    // In that form it takes itself to be open at all times, and then an answer counts as read when nobody sees it. So it is told when it is.
+    Object.defineProperty(box, "open", { get: () => box.hasAttribute("open"), set: (on) => { if (on) showPanel("chat"); else closePanel(); } });
     box.pass = async () => { const pass = await passes.get(); if (!pass) this.end(); return pass ?? ""; };
     box.context = () => this.open();
     box.addEventListener("chat-host", ({ detail: { chat, name, detail } }) => { if (name === "open") this.show(chat, detail?.document); });
     this.box = box;
     this.paint();
-    document.body.append(box);
+    $("chat").replaceChildren(box);
+    box.client?.watch(() => drawDock());
+    open?.drawBar(); open?.refresh();
+    drawDock();
   },
-  end() { this.box?.remove(); this.box = null; },
-  paint() { if (theme === "light" || theme === "dark") this.box?.setAttribute("theme", theme); else this.box?.removeAttribute("theme"); },
+  end() { this.box?.remove(); this.box = null; if (panel === "chat") closePanel(); drawDock(); },
+  paint() { const theme = themeNow(); if (theme) this.box?.setAttribute("theme", theme); else this.box?.removeAttribute("theme"); },
+  get working() { return !!this.box?.client?.chats.some((c) => c.state === "working"); },
+  get unread() { return this.box?.client?.unread ?? 0; },
   /** What goes along with a message: which document is open, and what is selected in it. People see the label, and can leave it out. */
   open() {
     if (!open?.info) return null;
@@ -1064,46 +1148,126 @@ const chats = {
     if (this.box.open && this.box.chat === chat && document.visibilityState === "visible") go(address); else toast(`A new document is there: ${address}`);
   },
 };
-chats.start().catch(() => { /* then there is none */ });
-
-// ---- The side panel and messages ----
+// ---- Beside the document: the chat and the history ----
+/** What is beside it: "chat", "history" or nothing. */
 let panel = null;
-function togglePanel(name) {
-  if (panel === name) { closePanel(); open?.drawBar(); return; }
-  panel = name;
-  $("panel").replaceChildren();
-  if (name === "merge") open.drawMerge(); else open.drawPanel();
-  open.drawBar();
+/** Whether there is somebody to ask. soon: and whether that will work. */
+const canAsk = (soon = false) => !!chats.box || (!!chat && !(soon && chat.problem));
+const tabs = h("ui-tabs", { selected: "chat", "onui-select": (e) => showPanel(e.detail.value, false) }, h("div", { role: "tablist", "aria-label": "Beside the document" }),
+  h("div", { "data-tab": "chat", id: "chat" }), h("div", { "data-tab": "history", id: "times" }));
+const tab = { chat: h("button", { value: "chat" }, "Chat"), history: h("button", { value: "history" }, "History") };
+$("panel").append(h("div", { class: "edge", role: "separator", "aria-orientation": "vertical", "aria-label": "Width of the panel", "aria-valuemin": 320, "aria-valuenow": 368, tabindex: 0 }), tabs, tool("close", "Close", () => closePanel(), { keys: "Esc", cls: "shut" }));
+$("panel").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); closePanel(); } });
+function drawTabs() {
+  arrange(tabs.firstElementChild, canAsk() && tab.chat, open?.info && tab.history);
+  if (panel === "history") open?.drawHistory();
 }
-function fillPanel(title, ...content) {
-  const scroll = $("panel").scrollTop;
+function showPanel(name, focus = name === "chat") {
+  if ((name === "chat" && !canAsk()) || (name === "history" && !open?.info)) return;
+  const before = panel;
+  panel = name;
+  tabs.selected = name;
   $("panel").hidden = false;
   document.body.classList.add("paneled");
-  $("panel").replaceChildren(h("header", {}, h("h3", { textContent: title }), h("button", { textContent: "Close", onclick: () => { closePanel(); open?.drawBar(); } })), ...content.flat().filter(Boolean));
-  $("panel").scrollTop = scroll;
+  document.body.classList.toggle("chatting", name === "chat");
+  if (before !== name) chats.box?.toggleAttribute("open", name === "chat"); // and then the component puts the cursor where one writes
+  drawPanel(focus);
+  fit();
 }
-function closePanel() { const was = panel; panel = null; $("panel").hidden = true; $("panel").replaceChildren(); document.body.classList.remove("paneled"); if (was === "new" || was === "folder") drawList(); }
-
-let toastTimer = 0;
-function toast(text, bad = false) {
-  $("toast").textContent = text;
-  $("toast").className = bad ? "show bad" : "show";
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").className = ""; }, 6000);
+function drawPanel(focus = false) {
+  if (panel === "chat" && !chats.box && chat) {
+    if (!Talk.now) Talk.about.set(open?.address ?? "", new Talk());
+    Talk.now.draw(focus);
+  }
+  drawTabs();
+  open?.drawBar();
+  drawDock();
+}
+function closePanel() {
+  if (!panel) return;
+  const was = panel, inside = $("panel").matches(":focus-within");
+  panel = null;
+  $("panel").hidden = true;
+  document.body.classList.remove("paneled", "chatting");
+  chats.box?.toggleAttribute("open", false);
+  open?.drawBar();
+  drawDock();
+  fit();
+  if (inside) ((was === "chat" ? $("dock").querySelector("button") : null) ?? open?.bar.querySelector(".edited") ?? open?.bar.querySelector("button"))?.focus({ preventScroll: true });
+}
+const togglePanel = (name) => { if (panel === name) closePanel(); else showPanel(name); };
+/** Opens the chat, and says something in it as the reader, if there is something to say. */
+function tell(text) {
+  showPanel("chat");
+  if (!text) return;
+  if (chats.box) chats.box.say(text); else Talk.now?.send(text);
+}
+/** With a panel open there isn't always room for the list as well. It comes back with it gone. */
+let away = false;
+function fit() {
+  const tight = !!panel && !shell.narrow && innerWidth < 1180;
+  if (tight && !shell.folded) { away = true; shell.folded = true; } else if (!tight && away) { away = false; shell.folded = false; }
+}
+addEventListener("resize", fit);
+phone.addEventListener?.("change", () => { open?.drawBar(); drawDock(); });
+shell.addEventListener("ui-fold", () => { away = false; });
+// The panel's width, by its edge. This browser keeps it. From 600 on the chat has room for the list of all chats beside the one on show.
+{
+  const edge = $("panel").firstElementChild, LEAST = 320;
+  const to = (width, keep = true) => { const w = Math.round(Math.max(LEAST, Math.min(width, innerWidth * 0.6))); shell.style.setProperty("--ui-panel", `${w}px`); edge.setAttribute("aria-valuenow", String(w)); if (keep) try { localStorage.setItem("panel", String(w)); } catch { /* then only for now */ } };
+  try { const kept = Number(localStorage.getItem("panel")); if (kept) to(kept, false); } catch { /* as it comes */ }
+  edge.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); edge.setPointerCapture(e.pointerId);
+    document.body.classList.add("dragging"); // the frame would take the mouse
+    const { right } = $("panel").getBoundingClientRect(), move = (e) => to(right - e.clientX);
+    edge.addEventListener("pointermove", move);
+    edge.addEventListener("lostpointercapture", () => { edge.removeEventListener("pointermove", move); document.body.classList.remove("dragging"); }, { once: true });
+  });
+  edge.addEventListener("dblclick", () => to(368));
+  edge.addEventListener("keydown", (e) => { const by = { ArrowLeft: 24, ArrowRight: -24 }[e.key]; if (by) { e.preventDefault(); to($("panel").offsetWidth + by); } });
 }
 
-setInterval(() => { drawList(); open?.drawBar(); }, 20_000);
-if (alone) go(asked.get("doc"));
-else {
-  document.body.classList.add("listed");
-  try { fold(!!asked.get("doc") && !!localStorage.getItem("folded")); } catch { fold(false); } // with no document there is only the list to look at
+const toast = (text, bad = false, action) => toasted(text, { ...(bad && { tone: "bad" }), ...(action && { action }) });
+
+// ---- Keys. Those that are pressed in a document come from its frame, and are as few. ----
+function pressed(key, cmd) {
+  if (document.querySelector("dialog[open]")) return false;
+  const k = key.toLowerCase();
+  if (cmd) {
+    if (k === "k") search(); else if (k === "j" && canAsk()) { if (panel === "chat" && $("panel").matches(":focus-within")) closePanel(); else showPanel("chat"); } else if (k === "z" && open?.canEdit) open.undo(); else return false;
+  } else if (k === "[" && !alone) { if (!shell.narrow) shell.toggle(); } else if (k === "h" && open?.info) togglePanel("history"); else if (k === "p" && typeOf(open?.info?.type)?.presents) open.presentation(true); else if (key === "Escape" && panel) closePanel(); else return false;
+  return true;
+}
+addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.altKey || e.isComposing) return;
+  const cmd = MAC ? e.metaKey : e.ctrlKey, types = e.composedPath()[0]?.matches?.("input, textarea, select, [contenteditable=true]");
+  if ((types && (!cmd || e.key.toLowerCase() === "z")) || (!cmd && (e.metaKey || e.ctrlKey)) || (cmd && e.shiftKey) || document.querySelector(":popover-open:is(ui-menu)")) return;
+  if (pressed(e.key, cmd)) e.preventDefault();
+});
+// A press in the document's frame is somewhere else too, and no click of it arrives here.
+addEventListener("blur", () => { for (const menu of document.querySelectorAll("ui-menu")) menu.close?.(); });
+// The list that is put away comes back over the sheet for as long as the mouse is at the edge.
+if (!alone) {
+  document.body.append(h("div", { class: "peek", onpointerenter: (e) => { if (e.pointerType === "mouse") document.body.classList.add("peeking"); } }));
+  $("list").addEventListener("pointerleave", () => { if (!document.querySelector("ui-menu:popover-open")) document.body.classList.remove("peeking"); });
+  shell.addEventListener("ui-fold", () => document.body.classList.remove("peeking"));
+}
+
+setInterval(() => { drawList(); open?.drawBar(); }, 30_000);
+if (alone) { $("list").remove(); go(asked.get("doc")); } else {
+  shell.remember = "artifacts"; // from here on. What was kept counts only where there is a document: with none, the list is all there is to look at
+  try { shell.folded = !!asked.get("doc") && localStorage.getItem("ui-shell:artifacts") === "1"; } catch { /* then it is there */ }
   if (asked.get("doc")) go(asked.get("doc")); else drawHome();
   shelf.line = net.list((m) => {
-    if (m.t === "list") { me = m.me ?? me; if (mayCreate !== (m.create === true)) { mayCreate = m.create === true; if (home && !open) drawHome(); } }
+    if (m.t === "list") { me = m.me ?? me; mayCreate = m.create === true; }
     shelf.hear(m);
+    if (m.t === "list" && home && !open) drawHome();
     if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();
-  }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map(), words: "", found: null }); drawList(); if (!open) say(why); });
+  }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map() }); drawList(); if (!open) say(why); });
   drawList();
+  // On a phone the list is a page of its own, and the first one when nothing else was asked for.
+  requestAnimationFrame(() => { if (shell.narrow && !open && shell.dataset.side !== "open") { shell.toggle(); document.activeElement?.blur(); } });
 }
+drawDock();
+chats.start().catch(() => { /* then there is none */ });
 window.artifactViewer = { go, get open() { return open; } };
-}

@@ -9,6 +9,7 @@ import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
 import { turn } from "../model.mjs";
 import { start } from "./server.mjs";
+import { buttonsOf, nameOf } from "../page.mjs";
 
 const PAGE = "http://localhost:8791", STRANGER = "http://localhost:8792";
 let server, pages, artifacts;
@@ -118,7 +119,7 @@ describe("the client", () => {
     const frame = await until(() => browser.pages[1]?.window.document.querySelector("p") && browser.pages[1], "the document");
     assert.match(frame.window.document.body.textContent, /For guests/);
     assert.equal(frame.window.document.querySelector("[contenteditable]"), null);
-    assert.equal(view.window.document.getElementById("list").hidden, true); // there is nothing else for them
+    assert.equal(view.window.document.getElementById("list"), null); // there is nothing else for them
     assert.deepEqual([browser.blocked, browser.errors], [[], []]);
     browser.close();
   });
@@ -208,9 +209,9 @@ describe("the chat component in the viewer", () => {
     const browser = new Browser();
     const page = await browser.open(`${server.base}/#pass=${await artifacts.passFor(mia, { share: "manage", ...limits })}`);
     const viewer = () => page.window.document, box = () => viewer().querySelector("chat-box"), inside = (q) => [...box()?.shadowRoot.querySelectorAll(q) ?? []];
-    const button = (name) => [...viewer().querySelectorAll("button")].find((b) => b.textContent === name || b.getAttribute("aria-label") === name);
+    const button = (name) => buttonsOf(viewer()).find((b) => nameOf(b) === name);
     await until(() => viewer()?.querySelector("#list h1"), "the list");
-    return { browser, page, viewer, box, inside, button, press: (label) => inside("button").find((b) => b.getAttribute("aria-label") === label).click(),
+    return { browser, page, viewer, box, inside, button, ask: () => viewer().querySelector("#dock [data-key=ask]").click(), press: (label) => inside("button").find((b) => b.getAttribute("aria-label") === label).click(),
       say(text) { const field = inside(".write textarea")[0]; field.value = text; field.dispatchEvent(new page.window.Event("input")); inside(".write")[0].dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true })); },
       log: () => inside(".log")[0]?.textContent ?? "", chips: () => inside(".chips")[0].textContent,
       text: () => browser.pages.findLast((p) => p.url.pathname.startsWith("/frame/") && Browser.shown(p))?.window.document.body.textContent ?? "" };
@@ -220,11 +221,9 @@ describe("the chat component in the viewer", () => {
     assert.equal(v.page.window.location.hash, ""); // the pass is out of the address
     await until(async () => (await v.page.window.fetch("/chat/me")).status === 401, "the refusal"); // without one there is no chat
     await until(() => v.box(), "the chat");
-    v.button("New").click();
     answers.push(turn([{ tool: "artifact_create", input: { artifact: "chat-list", type: "html", title: "Packing", content: "<article><h1>Packing</h1><p>Socks</p></article>" } }]), turn([{ text: "Here is your list." }]));
-    const words = v.viewer().querySelector("#newwords");
-    words.value = "A packing list";
-    words.closest("form").dispatchEvent(new v.page.window.Event("submit", { bubbles: true, cancelable: true }));
+    v.ask();
+    v.say("A packing list");
     await until(() => /Socks/.test(v.text()) && /Here is your list\./.test(v.log()), "the new document and the answer");
     assert.equal(v.page.window.document.title, "Packing");
     await until(() => /Packing/.test(v.chips()), "the document's name beside the words");
@@ -240,7 +239,7 @@ describe("the chat component in the viewer", () => {
   it("Stop reaches the model, and what was said is there on the next visit", async () => {
     const v = await visit();
     await until(() => v.box(), "the chat");
-    v.inside(".launcher")[0].click();
+    v.ask();
     await until(() => /Added a torch\./.test(v.log()), "what was said before");
     const before = questions.length;
     v.say("Think for a long time");
@@ -253,7 +252,7 @@ describe("the chat component in the viewer", () => {
   it("isn't there for somebody who may only look, and one with a pass for one document finds nothing said about others", async () => {
     const guest = await visit({ max: "view" }), one = await visit({ document: "chat-list" });
     await until(() => one.box(), "the chat");
-    one.inside(".launcher")[0].click();
+    one.ask();
     await until(() => /What should happen/.test(one.log()), "an empty chat");
     assert.equal(guest.box(), null);
     assert.deepEqual([one.browser.errors, guest.browser.errors], [[], []]);
