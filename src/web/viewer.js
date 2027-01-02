@@ -707,11 +707,11 @@ class OpenDocument {
       this.post({ artifact: "places", n });
     });
   }
-  /** What can be pointed at, as the chat wants it. all: also the document as a whole. */
+  /** What can be pointed at, as the chat wants it. all: also the document as a whole, which the mouse is over nearly everywhere. */
   async things(all) {
     const about = (more) => JSON.stringify({ artifact: this.address, type: this.info.type, ...more });
     const whole = () => ({ id: this.address, label: unmarked(this.info.title || this.name), text: about({ whole: true, seq: this.info.seq }), at: this.holder });
-    if (this.points !== "parts") return this.points ? [whole()] : [];
+    if (this.points !== "parts") return this.points && all ? [whole()] : [];
     const places = await this.places(), { frame } = this;
     if (this.points !== "parts") return [];
     if (this.parts.view !== this.info.view) this.parts = new Parts(this.info.view);
@@ -1352,24 +1352,28 @@ const chats = {
 
   // What somebody points at, to say there what should change. The component draws it and sends it as a message like any other, so
   // here it is only said what there is. See parts/in-place.js.
-  handing: false, mouseAt: 0, askedAt: 0, leaving: 0,
+  handing: false, starting: false, mouseAt: 0, askedAt: 0, leaving: 0,
   /** What was asked for at a part, by the part: { chat, ask, thing, over }. over: since when it is done. */
   asked: new Map(), watched: new WeakSet(),
   get pointing() { return this.box?.classList.contains("pointing") === true; },
   async things() {
     this.askedAt = Date.now();
-    const here = open ? await open.things(this.pointing) : [], ids = new Set(here.map((t) => t.id));
+    const here = open ? await open.things(this.pointing || this.starting || this.waits(this.asked.get(open.address))) : [], ids = new Set(here.map((t) => t.id));
     for (const { id, label, text } of here) { const one = this.asked.get(id); if (one) one.thing = { label, text }; }
     this.follow();
     // What was asked for in another document, or further down than one sees, is still there, only nowhere on show. If it weren't
     // in the list, what comes of it would stay where it was last, which is right only for a part that was taken out.
     const out = (id) => open?.points === "parts" && id.startsWith(`${open.address}#`) && !open.parts.all.has(id.slice(open.address.length + 1));
-    return [...here, ...[...this.asked].filter(([id]) => !ids.has(id) && !out(id)).map(([id, { thing }]) => ({ ...thing, id, at: { x: -1e5, y: 0, width: 1, height: 1 } }))];
+    const away = { x: -1e5, y: 0, width: 1, height: 1 };
+    // On a phone the panel lies over the document, and nothing that stands at a part should lie over the panel.
+    const covered = phone.matches && panel && !this.pointing && !this.starting;
+    return [...(covered ? here.map((t) => ({ ...t, at: away })) : here), ...[...this.asked].filter(([id]) => !ids.has(id) && !out(id)).map(([id, { thing }]) => ({ ...thing, id, at: away }))];
   },
   /** Starts to point: at a part of the document on show, if its ID is known, and otherwise at nothing yet. */
-  point(id) {
+  async point(id) {
     if (!this.box || !open?.points) return;
-    void this.box.point(open.points === "whole" ? open.address : id === undefined ? undefined : `${open.address}#${id}`);
+    this.starting = true;
+    try { await this.box.point(open.points === "whole" ? open.address : id === undefined ? undefined : `${open.address}#${id}`); } finally { this.starting = false; }
   },
   /** Keeps what was asked for at a part from this page, and how far it is. */
   follow() {
@@ -1383,8 +1387,9 @@ const chats = {
     }
     this.hold();
   },
+  waits: (one) => !!one && (one.over === null || Date.now() - one.over < STAYS),
   /** The parts of a document where somebody here waits for a change, or has just seen it. Whose it is, is said there. */
-  held(address) { return [...this.asked].filter(([id, { over }]) => id.startsWith(`${address}#`) && (over === null || Date.now() - over < STAYS)).map(([id]) => id.slice(address.length + 1)); },
+  held(address) { return [...this.asked].filter(([id, one]) => id.startsWith(`${address}#`) && this.waits(one)).map(([id]) => id.slice(address.length + 1)); },
   hold() { const ids = open ? this.held(open.address) : [], key = JSON.stringify([open?.address, ids]); if (key !== this.holds) { this.holds = key; open?.post({ artifact: "held", ids }); } },
   /** The frame has scrolled. Only of interest while something is drawn at one of its parts, and then they are asked for all the time. */
   moved() { if (Date.now() - this.askedAt < 1000) this.box.moved(); },

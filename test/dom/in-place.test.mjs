@@ -272,8 +272,11 @@ describe("the viewer tells the chat what can be pointed at", () => {
 
   it("an app, a type that draws by itself, and a document without anything can be meant as a whole", async () => {
     for (const first of [{ type: "app", data: "{}" }, { type: "board", data: "{}", viewer: "v1" }, { type: "app", data: "{}", blank: true }]) {
-      const v = await view({ first, at: spots("p") }), things = await v.things();
-      assert.deepEqual(things.map((t) => [t.id, t.label, t.about.whole]), [["plan", "Plan", true]]);
+      const v = await view({ first, at: spots("p") });
+      assert.deepEqual(await v.things(), []); // the mouse is over it at all times, so that alone offers nothing
+      await v.pointing(true);
+      assert.deepEqual((await v.things()).map((t) => [t.id, t.label, t.about.whole]), [["plan", "Plan", true]]);
+      await v.pointing(false);
       assert.equal(v.button("Point at what should change"), undefined); // the field beside it does the same
       assert.ok(!v.posted.some((m) => m.artifact === "places"));
       v.window.dispatchEvent(new v.window.KeyboardEvent("keydown", { key: "e", ctrlKey: true, bubbles: true, cancelable: true }));
@@ -294,8 +297,10 @@ describe("the viewer tells the chat what can be pointed at", () => {
       const v = await view({ width, at: spots("p") }), panel = v.document.getElementById("panel");
       v.document.querySelector("#dock [data-key=ask]").click();
       assert.equal(panel.hidden, false);
+      assert.equal((await v.things())[0].at.x < 0, !stays); // where the chat lies over the document, nothing at a part lies over the chat
       await v.pointing(true);
       assert.equal(!panel.hidden, stays, String(width));
+      assert.ok((await v.things()).at(-1).at.x >= 0);
     }
   });
 

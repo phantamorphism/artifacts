@@ -668,7 +668,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 **Not tested:**
 
-- **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux. Pointing at a part, typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
+- **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux, and pointing at a part in Cell's own window there, with a mouse and keys, not with a finger. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only. Cloudflare Access was a stand-in too, made after its documentation.
 - **A real model behind the chat.** The programs Claude Code 2.1.358 and Codex 0.180.0 have run behind it on Linux, but with stand-ins for the models they call. Anthropic's API, OpenAI's, OpenRouter's and Workers AI were stand-ins too, which send what is documented. Nothing of it has run on a Mac or on Windows, where only the `.exe` files of the two programs are found.
 - **Codex over MCP from outside, and long sessions with many agents.**
