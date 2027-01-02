@@ -16,6 +16,8 @@ export interface EmbedOptions {
   theme?: "light" | "dark";
   /** An agent of this page, which answers in the chat beside the document. Left out, the server's answers, if it has one. false: no chat. */
   agent?: AgentAdapter | false;
+  /** Whether those who manage a document can share it in the viewer. false if your page does that itself. */
+  sharing?: boolean;
   /** For people who use a screen reader: what the frame holds. */
   title?: string;
   /** The document is on show, was renamed, or the user may do something else with it now. */

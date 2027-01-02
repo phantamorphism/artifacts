@@ -150,6 +150,8 @@ import { embedArtifact } from "artifacts/embed"; // without a bundler: "/artifac
 embedArtifact(element, { url: "/artifacts", document: "launch-plan", pass: () => fetch("/artifact-pass").then((r) => r.text()) });
 ```
 
+Whoever manages a document can also share it there, see [Sharing](#sharing-in-the-viewer). `sharing: false` leaves that out, if your page does it itself.
+
 With `document` it shows that one and no list. Leave it out and it shows everything that person has access to, in its folders, with a search, in a list that they can put away. The element needs a height, or set `fit: true`.
 
 ### 4. Let agents in
@@ -447,6 +449,7 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 | `place(name, folder)`, `folders()`, `moveFolder(from, to)` | See Folders |
 | `types()` | The document types, with their commands |
 | `share(name, { everyone, members })` | Members are `user:<id>`, `agent:<id>` or `group:<id>`. `null` takes somebody off |
+| `sharing(name, before?)` | Who it is shared with, and the log of that, 50 changes at a time. Only for those who manage it |
 | `delete(name)`, `restore(name, version?)` | A deleted document can be brought back for 30 days |
 | `addImage(name, bytes)`, `changes(name, after)` | |
 | `verify(name, head?)` | Checks the chain of changes, see below |
@@ -466,6 +469,18 @@ If you would rather decide yourself, put it in the pass: `passFor(user, { grant:
 
 **Groups** are in the pass too. Say all that somebody is in, and `[]` when there are none. An agent's pass is older than its person's, so it may name a group that they have left since. From their next pass that says so, the agent has left it too. A group they have joined since, it gets with a new pass. A person's pass that leaves `groups` out says nothing about them.
 
+### Sharing in the viewer
+
+Whoever manages a document has the button **Share**. It opens a tab beside the chat and the history: who can open the document, and what was changed about that.
+
+- **Everyone** is on top, and means whoever gets in here. Documents made with `share: "manage"`, as with `npm start` and in Cell, begin like that, and the tab says what it comes to. Whoever ends it manages the document from then on, so there is always somebody who does.
+- **Somebody new** is found by their whole name or by their ID, such as `user:42` or `group:team`, and may view at first. Names come from the [sign-in](#or-let-people-sign-in-without-an-app-around-it), or from what people have done in this document. Several with one name are shown with their IDs. Nobody gets a list of who there is, and a part of a name finds nobody. Offered without being asked for are only those whom the reader can see already: who has changed this document, and who is on the list of another one that they manage.
+- **The log** has who gave or took what, and when, from version 0.9 on. What was so before, it says once as "Already so". It lasts as long as the document. Changes through the client are in it too, as made by the server.
+- **Only those who manage the document see any of this**, and only as long as they do. Who may edit or view isn't told that there is more to know. The viewer's chat isn't either, because it never manages anything.
+- **The log isn't in the history.** Everybody who can open a document can read its history, with the IDs in it, and nothing ever leaves it. So nothing proves that the log is whole, as the chain of changes does for the document.
+
+With a pass that has a `grant`, nobody's list is looked at, so there is no button.
+
 ### The agents that are connected
 
 Once an agent has used a pass that lasts longer than an hour, as `mcp` makes them, the server keeps a record of it: which agent, for whom, what it may do, when the pass was made, until when it is good, and when it was last used, give or take a minute.
@@ -477,7 +492,7 @@ Once an agent has used a pass that lasts longer than an hour, as `mcp` makes the
 - **Not in it** are agents that your app works as with `artifacts.as(agent)`, and the one in the chat. Their passes last five minutes, and your app or the chat makes the next one.
 - **Passes from before there were records** get one when they are next used. An agent that hasn't come back since isn't in the list.
 
-The pass that `npm start` prints for Claude Code can read and change, and what Claude makes with it is yours alone until you share it. The one that it printed before version 0.9 could also share and delete, and goes on doing so until it runs out or you disconnect it.
+The pass that `npm start` prints for Claude Code can read and change, and what Claude makes with it is yours alone until you share it. The one that it printed before version 0.10 could also share and delete, and goes on doing so until it runs out or you disconnect it.
 
 ### Cutting somebody off
 
@@ -535,7 +550,7 @@ const { ok, problem } = await artifacts.verify("launch-plan", head); // later
 
 `verify` fetches the history and works out every hash again where you call it. **What that proves:** without a kept `head`, only that nothing was damaged or changed clumsily. Whoever controls the storage can make the whole chain anew, or cut off its end. A `head` that they can't reach shows both. It proves nothing about who somebody was: that is what the server took from their pass.
 
-A hash is the SHA-256 of the change as JSON with sorted keys and no spaces: `v` (1), `seq`, `draft`, `id`, `who`, `name`, `for`, `kind`, `ts`, `tool`, `summary`, `ops`, `parents` and `call`. All of that is in `/log`. `call` is itself a hash, of the call as it was made and what its author had read, which not every reader may see. Outside the chain are who has access, who made a draft and when, and the pictures themselves, though a change names a picture by a part of its own SHA-256. Changes from before there was a chain got their hashes when the document was next opened, so for them it starts there.
+A hash is the SHA-256 of the change as JSON with sorted keys and no spaces: `v` (1), `seq`, `draft`, `id`, `who`, `name`, `for`, `kind`, `ts`, `tool`, `summary`, `ops`, `parents` and `call`. All of that is in `/log`. `call` is itself a hash, of the call as it was made and what its author had read, which not every reader may see. Outside the chain are who has access and the log of that, who made a draft and when, and the pictures themselves, though a change names a picture by a part of its own SHA-256. Changes from before there was a chain got their hashes when the document was next opened, so for them it starts there.
 
 ### Without the client
 
@@ -543,7 +558,8 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 
 | | |
 |---|---|
-| `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
+| `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/sharing`, `/restore`, `/images` | What the client uses |
+| `/v1/documents/<name>/people?called=<name>` | Who has signed in under exactly this name, or has this ID. Only for a person who manages that document |
 | `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
 | `/v1/cut-off` | `POST` `{ "sub": "user:<id>" }` or `"agent:<id>"`, with a pass of the kind `system`. With `"space": "*"` in the pass it counts for every space, and such a pass is good for nothing else. Otherwise it counts only for the pass's own |
 | `/v1/connections`, `/v1/connections/<id>` | The agents that are connected. `DELETE` ends one. For people, and for everybody's with a pass of the kind `system` |
@@ -609,7 +625,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 **Missing:**
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
-- **Sharing in the viewer.** It can't know your users, so sharing is only in the client.
+- **Your users in the viewer's sharing,** where no sign-in of this server knows them. There people are found by ID, or once they have done something in the document.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
 - **Ending one pass of a person.** [`cutOff`](#cutting-somebody-off) ends all of theirs. An agent's can be ended by itself, but it is good for 90 days, so treat it like a key.
@@ -631,6 +647,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/deleted.ts` | What somebody may bring back |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/connections.ts` | What is kept of the agents that are connected, and of their people's groups |
+| `src/sharing.ts` | The log of who a document was shared with |
 | `src/sign-in.ts`, `people.ts` | Swapping a sign-in from outside for a pass, and which logins are one person |
 | `identity/`, `types/identity.d.ts` | The sign-in plugins, public as `artifacts/identity`, and what one is |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
@@ -641,7 +658,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
-| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, the connected agents, and `agent.js`, the mark of an agent |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, who it is shared with, the connected agents, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
 

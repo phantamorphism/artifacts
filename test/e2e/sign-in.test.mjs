@@ -11,6 +11,7 @@ import { Artifacts } from "../../dist/client.js";
 import { standIn } from "../../scripts/access-stand-in.mjs";
 import { secret } from "../../scripts/dev.mjs";
 import { Browser, until } from "./browser.mjs";
+import { buttonsOf, nameOf, pickIn } from "../page.mjs";
 import { start } from "./server.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), PORT = 8796;
@@ -108,5 +109,28 @@ describe("documents from before", () => {
     access.turn();
     await new Promise((r) => setTimeout(r, 100));
     assert.equal((await swap(await signedIn(1))).sub, `access:${LEO.sub}`);
+  });
+});
+
+describe("sharing in the viewer", () => {
+  it("one person finds another by name, who then has the document in their list, and the log says so", async () => {
+    const [hers, his] = [await signedIn(0), await signedIn(1)], [mia, leo] = [await hers.open(`${access.app}/#doc=plan`), await his.open(`${access.app}/`)];
+    const press = async (page, name) => { const b = await until(() => buttonsOf(page.window.document).find((b) => nameOf(b) === name), name); b.click(); }, log = () => [...mia.window.document.querySelectorAll("#sharing .what")].map((e) => e.textContent);
+    const who = () => [...mia.window.document.querySelectorAll(".shared > li")].map((li) => [li.querySelector("b").textContent, li.querySelector(".role").textContent]);
+    await until(() => rows(leo).length === 1);
+    await press(mia, "Share");
+    await until(() => who().length === 2);
+    assert.deepEqual(who(), [["Everyone", "No access"], ["You", "Can manage"]]);
+    await press(mia, "Add somebody…");
+    await until(() => mia.window.document.querySelector("dialog.ui-find"));
+    await pickIn(mia.window.document, "Leo", "leo");
+    await until(() => who().length === 3);
+    await until(() => rows(leo).includes("Plan"));
+    assert.deepEqual(who()[2], ["leo", "Can view"]);
+    assert.equal(log()[0], "leo can view now");
+    assert.match(log().at(-1), /^(Made it|You can manage)/); // the second when the document is from before there was a log
+    assert.equal((await artifacts.as({ id: `access:${LEO.sub}` }).get("plan")).role, "view");
+    await assert.rejects(artifacts.as({ id: `access:${LEO.sub}` }).sharing("plan"), (e) => e.status === 403);
+    for (const browser of [hers, his]) { assert.deepEqual([browser.errors, browser.blocked], [[], []]); browser.close(); }
   });
 });
