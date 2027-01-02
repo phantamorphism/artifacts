@@ -24,7 +24,7 @@ export function limitsIn(env: Env): Limit[] {
 interface Price { input: number; output: number; cached: number; stored: number }
 const AMOUNT = "\\d{1,6}(?:\\.\\d{1,6})?", ONE = new RegExp(`^(?:(\\S+)=)?(${AMOUNT})/(${AMOUNT})(?:/(${AMOUNT}))?(?:/(${AMOUNT}))?$`);
 /**
- * ARTIFACTS_CHAT_PRICES: "claude-opus-5=5/25/0.5/6.25 gpt-6=3/15", with spaces between models. The third is for what comes out of the
+ * ARTIFACTS_CHAT_PRICES: "one-model=5/25/0.5/6.25 another=3/15", with spaces between models. The third is for what comes out of the
  * cache and the fourth for what goes into it. Without them that counts as if it were read anew. One without a name is for every other model.
  */
 function pricesIn(env: Env): Map<string, Price> {
