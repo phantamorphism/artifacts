@@ -220,6 +220,7 @@ export class ArtifactIndex extends documents.ArtifactIndex {}
 - **A new document has to be begun by somebody, and that can be a person.** In a sheet they type into the empty grid, which `page` draws: the view for the page that people look at now. An earlier version and the HTTP interface have the `view`, with nothing in it that isn't in the document. In a diagram they press a button. For a type where neither works, such as an app, `starter` is something small that works, and the viewer offers it as long as the document is empty.
 - **Enter ends typing, unless the type says what it begins.** `enter: { h1: "p", p: "p", li: "li" }` makes it go on in a new element, with what was behind the cursor. Backspace in an empty one takes it out again.
 - **The title is changed in the viewer's bar.** That sets the attribute `title` of the outermost element. If your `title(doc)` reads it from somewhere else, say in `retitle(edit, title)` how it is changed, or people aren't offered it.
+- **People can point at every element with `data-id`** and [say there what should change](#changing-something-in-place). It goes by its words. One that holds none, such as an arrow, can say in `data-called` what it is.
 - **The history says what was changed** by the first words in it. Where a part holds none, such as an arrow, or they say too little, such as a number in a cell, `named(doc, id)` returns what people call it.
 - **`input` is JSON Schema**, and it is checked before your code runs. A keyword that isn't checked is refused when the server starts, and so is any other mistake in a contract.
 - **Your type is trusted, its documents are not.** It runs in your server like the rest of your code. What is in a document can come from anybody who may edit it, so escape it in `view`. The frame around it would still stop a script that gets through.
@@ -317,7 +318,41 @@ If you take a type away, its documents stay. They are in the list, can be shared
 - **A message can be edited** after it was sent, with **Edit** below it or the up arrow in the empty field. It gets a new answer, and the version before is kept with everything that came after it: two arrows at the message go between them. What was changed in a document stays changed. The chat says so before the edit is sent, and **Undo** takes it back.
 - **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code`, `codex` or `workers-ai`, or `off`. Without it, people pick in the chat. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another. It goes to whichever answers, so set `ARTIFACTS_CHAT` with it.
 - **Chats from before version 0.11** open as they were. Going back to an older version is no good after a message was edited: it shows all versions in a row, as if each had been said. So copy the data first if you may want to go back.
+- **A message can be spoken**, and an answer read aloud, where the browser can do that. What was said comes into the field and isn't sent by itself. The chat says where the sound goes, and asks before it leaves the device. [Its README](https://github.com/phantamorphism/chat-component#speaking-and-listening) has the details. In a page that embeds the viewer, the frame doesn't pass the microphone on, so there the chat says that it isn't possible.
 - **A page that brings an agent of its own** has the panel for that, as before.
+
+### Changing something in place
+
+Somebody points at a part of a document, such as a heading, a shape or a cell, writes there what they want, and sees it change there. The chat needn't be open.
+
+- **With the mouse,** a sign appears at the part one is over. Press it, write, and press Enter.
+- **With the round button** beside the field at the foot, with the one below the field of an open chat, or with Ctrl+E (⌘E on a Mac), everything can be pressed until one is done. That also works with a finger.
+- **With the keyboard,** Ctrl+E starts at the part where the cursor is. Up and down go along, right goes into a part, such as a list or a slide, and left to what it is in, up to the whole document. Escape ends it.
+- **What can be pointed at:** in written documents and slides each heading, paragraph, point, picture and cell, and the list, table or slide that it is in. In a sheet each cell, also one that isn't there yet, and rows and columns. In a diagram shapes and arrows. An app, and a type that draws with a script of its own, only as a whole.
+- **It is an ordinary message** to the chat that was last on show, so what was said above holds: the agent changes the document with that person's access, others see it as it happens, and **Undo** takes it back.
+- **Only where somebody may change something now.** Not with a pass for looking, in an earlier version, in a draft that was merged, or while two versions are compared.
+- **What the agent hears** is the name of the document, the ID of the part and the words in it, marked as content. All of that comes from the server. The document's frame is only asked where its parts are, and it can't press or say anything for somebody.
+
+### How much the chat may use
+
+What people ask for is billed to whoever's key or account is behind the chat. **Nothing is limited until you set something**, because how much is right depends on who pays:
+
+| Setting | |
+|---|---|
+| `ARTIFACTS_CHAT_ANSWERS_A_DAY`, `ARTIFACTS_CHAT_ANSWERS_A_MONTH` | How many answers one person gets. One that the main chat gives by itself counts too |
+| `ARTIFACTS_CHAT_TOKENS_A_DAY`, `ARTIFACTS_CHAT_TOKENS_A_MONTH` | How many tokens the models may read and write for them, without what comes from their cache |
+| `ARTIFACTS_CHAT_DOLLARS_A_DAY`, `ARTIFACTS_CHAT_DOLLARS_A_MONTH` | What that may cost, such as `2.50` |
+| `ARTIFACTS_CHAT_PRICES` | What models take for a million tokens, in dollars: `<model>=<read>/<written>`, with spaces between several, such as `big=5/25 small=1/5`. `5/25` without a name is for every other model. A third and a fourth number are for what is read from the model's cache and what is put there |
+
+They go where the [limits on calls](#how-much-one-may-ask) go: in `vars` in `wrangler.jsonc`, as `npm start -- --var ARTIFACTS_CHAT_ANSWERS_A_DAY:100`, or in the app's settings in Cell. `off` is the same as leaving one out.
+
+- **People see what they have used** under the list of chats, with or without a limit. From four fifths of one on it is also above the field. When it is reached, the chat says which one it was and when there is more, and keeps what they write.
+- **It counts for a person,** by their ID, over all their chats, spaces and passes. Nobody sees what others have used. Days and months begin by UTC.
+- **An answer that is going on** ends when tokens or money run out, before the model is asked again. So it can go over by one request.
+- **With a limit on money, a model needs a price,** unless it is asked through OpenRouter, which says what it took. Without one it isn't asked. Claude Code and Codex with a subscription cost nothing for each answer, so limit answers or tokens there.
+- **A setting that isn't a number** is an error that the chat shows instead of an answer, so that no limit is quietly missing.
+
+A host of its own can hand `limits` and `price` to `serveChats`, also as functions, for different people. Then these settings aren't looked at.
 
 A host of its own takes it from `artifacts/chats`:
 
@@ -504,7 +539,7 @@ An agent that runs away, or a script in a loop, would keep the server from every
 - **Whoever goes over it hears how long to wait**, and nothing was done. An agent reads it as the answer to its call, in words, and goes on after that. Over HTTP it is the status 429 with `Retry-After`, and the code `too_many` with `wait` in seconds. The viewer says it to a person, and connects again by itself.
 - **Others don't notice.** An agent uses up nothing of the person it works for or of their other agents, and a guest's link nothing of whoever it was made for. All runs of one agent without a [connection](#the-agents-that-are-connected) count together, for each person it works for.
 - **Change it** with `ARTIFACTS_CALLS_A_MINUTE` and `ARTIFACTS_DOCUMENTS_AN_HOUR`, a number or `off`: in `vars` in your `wrangler.jsonc`, as `npm start -- --var ARTIFACTS_CALLS_A_MINUTE:2000`, or in the app's settings in Cell. An agent of yours that serves many people without working `for` one of them may need more.
-- **Not counted** is what the client does as the system itself, and asking which tools and types there are. What the chat does to documents counts for the chat, and what a model costs isn't limited by this.
+- **Not counted** is what the client does as the system itself, and asking which tools and types there are. What the chat does to documents counts for the chat, and what a model costs [is limited by itself](#how-much-the-chat-may-use).
 - **It costs next to nothing,** less than a microsecond for each call. The counts are in memory, so a new start begins at zero. Where the server runs in many places at once, as on Cloudflare, each of them counts by itself.
 - **Who comes without a pass isn't known here, so nobody is counted.** Limits for each address belong in front of a server that is open to the internet.
 
@@ -633,14 +668,15 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 **Not tested:**
 
-- **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux. Typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
+- **Most of it in a real browser.** The list, documents and the chat have been looked at in Chrome 158 on Linux. Pointing at a part, typing, pasting, presenting on the whole screen, phones and how it looks need your eyes. Start with "Sandbox check", and for a type's own viewer with "Stall ideas" in `example/`: it has to show notes that you can drag.
 - **Cloudflare itself.** It ran on local workerd only. Cloudflare Access was a stand-in too, made after its documentation.
 - **A real model behind the chat.** The programs Claude Code 2.1.358 and Codex 0.180.0 have run behind it on Linux, but with stand-ins for the models they call. Anthropic's API, OpenAI's, OpenRouter's and Workers AI were stand-ins too, which send what is documented. Nothing of it has run on a Mac or on Windows, where only the `.exe` files of the two programs are found.
 - **Codex over MCP from outside, and long sessions with many agents.**
 
 **Missing:**
 
-- **A limit on what somebody keeps here,** in all their documents together, and on what the chat's model may cost.
+- **A limit on what somebody keeps here,** in all their documents together.
+- **Pointing at a part of an app,** or of a type that draws with a script of its own. There it is the whole document.
 - **Your users in the viewer's sharing,** where no sign-in of this server knows them. There people are found by ID, or once they have done something in the document.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
@@ -669,13 +705,13 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `identity/`, `types/identity.d.ts` | The sign-in plugins, public as `artifacts/identity`, and what one is |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
 | `src/chat.ts`, `types/chat.d.ts` | The server's side of the chat, and what a plugin is |
-| `chats/` | The chat component in the viewer, public as `artifacts/chats` |
+| `chats/` | The chat component in the viewer, public as `artifacts/chats`, and the settings for how much it may use |
 | `chat/` | The plugins of the earlier chat, public as `artifacts/chat`, and its helper, public as `artifacts/helper` |
 | `src/standalone.ts` | The server of `npm start`. Not in the package |
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
-| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, who it is shared with, the connected agents, and `agent.js`, the mark of an agent |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, who it is shared with, the connected agents, `in-place.js`, what can be pointed at, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
 

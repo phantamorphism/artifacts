@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { signPass } from "../src/pass";
 import { serveArtifacts } from "../src/worker";
 import { inside } from "./helpers";
+import { limitsIn, payable, priceOf } from "../chats/limits";
 import { turn } from "./model.mjs";
 import saved from "./saved-chats.json";
 
@@ -309,5 +310,82 @@ describe("chats that an earlier version has kept", () => {
     page.say({ t: "turn", id: first.id });
     await vi.waitFor(() => expect(page.messages.map((m) => m.id)).toEqual(before.map((m) => m.id)));
     expect((await connect(pass)).messages.slice(1, was(main).length)).toEqual(was(main).slice(1));
+  });
+});
+
+describe("how much the chat may use", () => {
+  const set = (values: Record<string, string>) => Object.fromEntries(Object.entries(values).map(([k, v]) => [`ARTIFACTS_CHAT_${k}`, v]));
+  it("nothing is limited until something is set, and then just that", () => {
+    for (const none of [{}, set({ ANSWERS_A_DAY: "" }), set({ ANSWERS_A_DAY: " off ", DOLLARS_A_MONTH: "OFF" })]) expect(limitsIn(none)).toEqual([]);
+    expect(limitsIn(set({ ANSWERS_A_DAY: "100", TOKENS_A_MONTH: "20000000", DOLLARS_A_DAY: " 2.50 ", DOLLARS_A_MONTH: "20" }))).toEqual([{ per: "day", answers: 100, cost: 2.5 }, { per: "month", tokens: 20_000_000, cost: 20 }]);
+  });
+  it("a slip of the hand is never a limit that quietly isn't there", () => {
+    for (const wrong of ["ten", "0", "-1", "1e3", "1.5", "1,000", "0x10", "Infinity"]) expect(() => limitsIn(set({ ANSWERS_A_DAY: wrong })), wrong).toThrow("ARTIFACTS_CHAT_ANSWERS_A_DAY has to be a whole number");
+    for (const wrong of ["$5", "0", "0.00", "2.505", ".5"]) expect(() => limitsIn(set({ DOLLARS_A_MONTH: wrong })), wrong).toThrow("ARTIFACTS_CHAT_DOLLARS_A_MONTH has to be an amount in dollars");
+  });
+  it("what a model takes goes by its name, and by the one without a name for every other", () => {
+    const env = set({ PRICES: "big=5/25/0.5/6.25, small=1/5" }), used = { input: 1e6, output: 2e6, cached: 4e6, stored: 8e6 };
+    expect(priceOf({ ...used, model: "big" }, env)).toBeCloseTo(5 + 50 + 2 + 50);
+    expect(priceOf({ ...used, model: "small" }, env)).toBeCloseTo(1 + 10 + 4 + 8); // the cache counts in full when nobody has said otherwise
+    expect([priceOf({ ...used, model: "other" }, env), priceOf(used, env), priceOf(used, {})]).toEqual([undefined, undefined, undefined]);
+    expect(priceOf({ input: 1e6, output: 0, model: "other" }, set({ PRICES: "big=5/25 3/15" }))).toBe(3);
+    for (const wrong of ["big", "big=5", "big=a/b", "big=5/25/1/1/1", "=5/25", "big=-5/25"]) expect(() => priceOf(used, set({ PRICES: wrong })), wrong).toThrow("ARTIFACTS_CHAT_PRICES has to be like");
+  });
+  it("with a limit on money, a model of an unknown price isn't asked at all", () => {
+    expect(() => payable(set({ DOLLARS_A_DAY: "5" }), "Claude")).toThrow("nobody has said what Claude costs");
+    for (const fine of [() => payable({}, "Claude"), () => payable(set({ ANSWERS_A_DAY: "5" }), "Claude"), () => payable(set({ DOLLARS_A_DAY: "5" }), "OpenRouter", true), () => payable(set({ DOLLARS_A_DAY: "5", PRICES: "5/25" }), "Claude")]) expect(fine).not.toThrow();
+  });
+
+  let people = 0;
+  /** A chat of somebody new on a server with these settings, and what the model was asked. An ID is one person in every space, so they count there together. */
+  const limited = async (settings: Record<string, string>, answers: string[]) => {
+    const sub = `payer-${people++}`, { space } = place(), page = await connect(await passOf({ space, sub })), sent = await scripted(`${space}||${sub}`, answers);
+    const give = (values: Record<string, string>) => inside(chats().getByName(`${space}||${sub}/main`), (object) => { object.env = { ...object.env, ...set(values) }; });
+    await give(settings);
+    const ask = async (text: string) => { const before = page.messages.length; page.ask(text); return vi.waitFor(() => { const m = page.messages.slice(before).find((m) => m.from.kind === "agent" && m.state !== "working"); expect(m).toBeTruthy(); return [m.state, m.error ?? m.parts.map((p: any) => p.text ?? p.title).join("")]; }, 4000); };
+    return { space, sub, sent, ask, give, page };
+  };
+  const ok = (text = "ok") => turn([{ text }]);
+  it("a person has so many answers, and a change of the setting counts at once", async () => {
+    const { ask, sent, give } = await limited({ ANSWERS_A_DAY: "2" }, [ok(), ok(), ok()]);
+    expect([await ask("1"), await ask("2")]).toEqual([["done", "ok"], ["done", "ok"]]);
+    expect(await ask("3")).toEqual(["failed", "The limit of 2 answers a day is reached."]);
+    expect(sent.length).toBe(2);
+    await give({ ANSWERS_A_DAY: "3" }); expect(await ask("4")).toEqual(["done", "ok"]);
+    await give({ ANSWERS_A_DAY: "many" }); expect(await ask("5")).toEqual(["failed", expect.stringContaining("ARTIFACTS_CHAT_ANSWERS_A_DAY has to be a whole number")]);
+    expect(sent.length).toBe(3);
+  });
+  it("nothing that somebody does in the chat gives any of it back: another chat, an edit, deleting one, or another of their passes", async () => {
+    const { ask, sent, page, space, sub } = await limited({ ANSWERS_A_DAY: "1" }, [ok(), ok(), ok()]);
+    await ask("1");
+    page.edit(page.messages[0].id, "once more");
+    await vi.waitFor(() => expect(page.messages.find((m) => m.from.kind === "agent")?.error).toContain("The limit of 1 answer a day is reached."), 4000);
+    const second = await connect(await passOf({ space, sub, doc: "plan" }));
+    await inside(chats().getByName(`${space}|doc:plan|${sub}/main`), (object) => { object.env = { ...object.env, ANTHROPIC_API_KEY: "a-key", ...set({ ANSWERS_A_DAY: "1" }) }; object.known = null; });
+    second.ask("with a pass for one document");
+    expect((await second.answer("failed")).error).toContain("The limit of 1 answer a day is reached.");
+    expect(sent.length).toBe(1);
+  });
+  it("money ends an answer before the model is asked again, and without a price it isn't asked at all", async () => {
+    const look = turn([{ tool: "artifact_list", input: {} }]); // 1 token read and 5 written
+    const costs = await limited({ DOLLARS_A_DAY: "1", PRICES: "0/200000" }, [look, ok()]);
+    expect(await costs.ask("1")).toEqual(["failed", "The limit of $1.00 a day was reached in the middle of this."]);
+    expect(costs.sent.length).toBe(1);
+    const unknown = await limited({ DOLLARS_A_DAY: "1" }, [ok()]);
+    expect(await unknown.ask("1")).toEqual(["failed", expect.stringContaining("nobody has said what")]);
+    expect(unknown.sent.length).toBe(0);
+  });
+  it("what somebody has used is told to them alone", async () => {
+    const { ask, space, sub } = await limited({}, [ok()]);
+    await ask("1");
+    const used = async (claims: object) => (await connect(await passOf({ space, ...claims }), "")).heard[0].use.spans.map((s: any) => [s.per, s.answers, s.most]);
+    const mine = await used({ sub }), theirs = await used({ sub: "nobody-yet" });
+    expect(mine).toEqual([["day", 1, undefined], ["month", 1, undefined]]);
+    expect(theirs).toEqual([["day", 0, undefined], ["month", 0, undefined]]);
+  });
+  it("a host can say it itself, and then the settings aren't looked at", async () => {
+    const { serveChats } = await import("../chats");
+    expect(() => serveChats({ documents: async () => new Response(), limits: { per: "day", answers: NaN } })).toThrow("answers per day has to be a number");
+    expect(() => serveChats({ documents: async () => new Response(), limits: [{ per: "month", cost: 20 }], price: () => 0.01 })).not.toThrow();
   });
 });

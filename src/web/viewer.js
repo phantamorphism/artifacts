@@ -10,6 +10,7 @@ import { arrange } from "./parts/arrange.js";
 import { showConnections } from "./parts/connections.js";
 import { deletedNews, showDeleted } from "./parts/deleted.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
+import { Parts, placesIn, unmarked } from "./parts/in-place.js";
 import { kindCards } from "./parts/kinds.js";
 import { Sharing } from "./parts/sharing.js";
 import "./parts/icons.js";
@@ -412,7 +413,8 @@ function search() {
   if (document.querySelector("dialog[open]")) return;
   const doc = open?.info ? open : null, edits = doc && atLeast(doc.info.role, "edit"), isMain = doc?.draft === "main";
   const dark = themeNow() === "dark" || (!themeNow() && matchMedia("(prefers-color-scheme: dark)").matches);
-  const acts = [canAsk() && { name: doc ? "Ask for a change" : "Ask for something new", icon: "edit", keys: `${CMD}J`, run: () => showPanel("chat") },
+  const acts = [doc?.points === "parts" && { name: "Point at what should change", icon: "point", keys: `${CMD}E`, run: () => chats.point() },
+    canAsk() && { name: doc ? "Ask for a change" : "Ask for something new", icon: "edit", keys: `${CMD}J`, run: () => showPanel("chat") },
     !alone && mayCreate && { name: "New document", icon: "create", run: () => makeNew() },
     doc && { name: "History", icon: "history", keys: "H", run: () => showPanel("history") },
     doc?.shares && { name: "Share", icon: "share", run: () => showPanel("sharing") },
@@ -595,6 +597,8 @@ class OpenDocument {
   /** Whether the reader decides who may open this. Not with a pass that says so itself: then nobody's list is looked at. Nor where the page around this one shares in its own way. */
   get shares() { return atLeast(this.info?.role, "manage") && !!net.sharing && asked.get("sharing") !== "0" && !passes.read(passes.now).grant; }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
+  /** What one can point at, to say there what should change: its "parts", or only the "whole" of it, where a script draws it or nothing is there yet. null: nothing can be changed here. */
+  get points() { return !chats.box || !this.canEdit || this.comparing || document.body.classList.contains("presenting") ? null : this.fills || !this.frame ? "whole" : "parts"; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
   receive(m) {
@@ -624,6 +628,7 @@ class OpenDocument {
       const renamed = info.title !== m.title, began = this.begins;
       Object.assign(info, { view, data, title: m.title, blank: m.blank, seq: m.seq, pictures: { ...info.pictures, key: m.key } });
       info.history.push(m.entry);
+      for (const id of m.entry.ids ?? []) this.touched.set(id, m.seq);
       document.title = m.title;
       if (renamed) this.tellEmbedder();
       // While it is compared with main, what the change comes to is in the next message.
@@ -692,6 +697,36 @@ class OpenDocument {
   }
 
   // ---- The frame. The only way in or out is the methods below. ----
+  /** How often the frame was asked where its parts are, and who waits for that. */
+  n = 0;
+  waiting = new Map();
+  places() {
+    return new Promise((resolve) => {
+      const n = ++this.n, late = setTimeout(() => this.waiting.get(n)?.([]), 1000);
+      this.waiting.set(n, (list) => { clearTimeout(late); this.waiting.delete(n); resolve(placesIn(list)); });
+      this.post({ artifact: "places", n });
+    });
+  }
+  /** What can be pointed at, as the chat wants it. all: also the document as a whole. */
+  async things(all) {
+    const about = (more) => JSON.stringify({ artifact: this.address, type: this.info.type, ...more });
+    const whole = () => ({ id: this.address, label: unmarked(this.info.title || this.name), text: about({ whole: true, seq: this.info.seq }), at: this.holder });
+    if (this.points !== "parts") return this.points ? [whole()] : [];
+    const places = await this.places(), { frame } = this;
+    if (this.points !== "parts") return [];
+    if (this.parts.view !== this.info.view) this.parts = new Parts(this.info.view);
+    // A change to something in a part is one to the part.
+    const changed = new Map();
+    for (const [id, seq] of this.touched) for (let up = id; up !== undefined; up = this.parts.around(up)) changed.set(up, Math.max(seq, changed.get(up) ?? 0));
+    const parts = places.flatMap(([id, x, y, width, height]) => {
+      const part = this.parts.get(id);
+      return part ? [{ id: `${this.address}#${id}`, of: part.of === undefined ? this.address : `${this.address}#${part.of}`, label: part.label, text: about({ ...part.about, ...(changed.has(id) && { changed: changed.get(id) }) }), at: { x, y, width, height }, inside: frame, show: () => this.post({ artifact: "bring", id }) }] : [];
+    });
+    return all ? [whole(), ...parts] : parts;
+  }
+  parts = new Parts("");
+  /** Which change was the last one to a part, as far as it was seen here: not every change is one of the words. */
+  touched = new Map();
   /** Starts with an empty frame. It says when it is ready, and then gets the document. */
   load() {
     this.loads = 0;
@@ -702,6 +737,8 @@ class OpenDocument {
     frame.setAttribute("referrerpolicy", "no-referrer");
     // A document has no business going anywhere. The policy blocks other sites, this catches the rest.
     frame.addEventListener("load", () => { if (++this.loads > 1 && frame === this.frame) { this.holder.replaceChildren(h("p", { class: "hint" }, "This document tried to open another page in its place, so it was closed.")); this.frame = null; } });
+    // While somebody points, the chat lies over the frame, and hands on the turns of the wheel.
+    frame.addEventListener("wheel", ({ clientX, clientY, deltaX: dx, deltaY: dy }) => { const { left, top } = frame.getBoundingClientRect(); this.post({ artifact: "wheel", x: clientX - left, y: clientY - top, dx, dy }); });
     this.frame = frame;
     if (net.fill) net.fill(frame, this.info.type); else frame.src = net.frame(this.info.type);
     this.holder.classList.remove("waits"); this.holder.removeAttribute("aria-busy");
@@ -739,7 +776,7 @@ class OpenDocument {
     const { info, at } = this, room = this.fills ? 0 : roomBelow();
     if (this.scripted) return { room };
     const titled = !bare;
-    return { room, titled, asks: canAsk() && at === null && !(this.comparing && !info.viewer), keys: CMD, marks: at === null && !this.comparing ? this.marks() : [], lit: this.lit() };
+    return { room, titled, asks: canAsk() && at === null && !(this.comparing && !info.viewer), keys: CMD, marks: at === null && !this.comparing ? this.marks() : [], lit: this.lit(), points: this.points, held: chats.held(this.address) };
   }
   /** What stays marked: what an earlier version's own change was, or what a draft would change, each part in the color of whoever changed it last. */
   lit() {
@@ -804,12 +841,18 @@ class OpenDocument {
     // What is around a document is ours only where no script of the document runs. One that has some could press all of these by itself.
     } else if (this.scripted) {
       // nothing more from those
+    } else if (m.artifact === "places" && Number.isInteger(m.n)) {
+      this.waiting.get(m.n)?.(m.places);
+    } else if (m.artifact === "mouse") {
+      if (this.points === "parts") chats.mouse(this.frame, m);
+    } else if (m.artifact === "moved") {
+      if (this.points === "parts") chats.moved();
     } else if (m.artifact === "look" && Number.isInteger(m.at) && this.info.history.some((e) => e.seq === m.at)) {
       this.show(m.at === this.info.history.at(-1).seq ? null : m.at); showPanel("history");
     } else if (m.artifact === "ask") {
       showPanel("chat");
     } else if (m.artifact === "key" && typeof m.key === "string") {
-      pressed(m.key, m.cmd === true);
+      pressed(m.key, m.cmd === true, typeof m.id === "string" ? m.id : undefined);
     }
   }
 
@@ -850,6 +893,7 @@ class OpenDocument {
       this.frame?.focus();
     } else { this.holder.onfullscreenchange = null; if (document.fullscreenElement) document.exitFullscreen(); }
     this.post({ artifact: "present", on });
+    if (!on) this.refresh(); // what came meanwhile said that there is nothing to point at
     drawDock();
   }
   async addPicture(file) {
@@ -961,7 +1005,7 @@ class OpenDocument {
     }
     if (draft === "main") return null;
     return { icon: "branch", says: info.merged ? "Merged" : "Draft", tip: info.merged ? "" : "Nothing here is in Main until you merge it", acts: [
-      !info.merged && canAsk() && panel !== "chat" && { name: "Ask", run: () => showPanel("chat") }, compares,
+      !info.merged && canAsk() && panel !== "chat" && { name: "Ask", run: () => showPanel("chat") }, this.points === "parts" && panel !== "chat" && { name: "Point at what should change", icon: "point", keys: `${CMD}E`, run: () => chats.point() }, compares,
       info.merged ? { name: "Open Main", main: true, run: () => go(this.name) } : edits && { name: "Merge…", main: true, run: () => this.merge() }] };
   }
 
@@ -1085,7 +1129,7 @@ const dock = () => {
   if (foot) return foot;
   if (panel === "chat" || (open && !doc) || !canAsk()) return null;
   const { working, unread } = chats, busy = doc?.working;
-  return { ask: busy ? `${busy.name} is changing it` : unread ? "There is an answer for you" : working ? "Working on it" : !doc ? "Ask for something new" : doc.canEdit ? "Ask for a change" : "Ask about this", working: !!(busy || working) };
+  return { ask: busy ? `${busy.name} is changing it` : unread ? "There is an answer for you" : working ? "Working on it" : !doc ? "Ask for something new" : doc.canEdit ? "Ask for a change" : "Ask about this", working: !!(busy || working), points: doc?.points === "parts" };
 };
 /** How much of a document lies under it. The document leaves that free at its end, unless it ends above it, see fills. */
 const roomBelow = () => (bare || asked.get("fit") === "1" ? 0 : canAsk() || (open && (open.at !== null || open.draft !== "main")) ? 88 : 0);
@@ -1095,11 +1139,11 @@ function drawDock() {
   document.body.classList.toggle("docked", !!now);
   document.body.classList.toggle("above", !!now && !!open?.fills); // then the document ends above the bar
   if (!now) { el.drawn = null; el.replaceChildren(); return; }
-  const { ask, working, who, icon: drawing, says, short, tip } = now, acts = now.acts?.filter(Boolean);
-  redraw(el, { ask, working, says, short: short && phone.matches, acts: acts?.map((a) => [a.name, a.pressed]), at: open?.at, address: open?.address }, () => (ask
-    ? h("button", { type: "button", class: "ui-ask", "data-key": "ask", onclick: () => showPanel("chat") }, agent({ working }), h("span", {}, ask), h("kbd", { class: "ui-key" }, `${CMD}J`))
+  const { ask, working, points, who, icon: drawing, says, short, tip } = now, acts = now.acts?.filter(Boolean);
+  redraw(el, { ask, working, points, says, short: short && phone.matches, acts: acts?.map((a) => [a.name, a.pressed]), at: open?.at, address: open?.address }, () => (ask
+    ? [h("button", { type: "button", class: "ui-ask", "data-key": "ask", onclick: () => showPanel("chat") }, agent({ working }), h("span", {}, ask), h("kbd", { class: "ui-key" }, `${CMD}J`)), points && tool("point", "Point at what should change", () => chats.point(), { keys: `${CMD}E`, cls: "point", "data-key": "point" })]
     : h("div", { class: "foot" }, who ? face(who) : icon(drawing), h("span", { class: "ui-grow", title: tip || null }, short && phone.matches ? short : says),
-      acts.map((a) => h("button", { type: "button", class: `ui-button ${a.main ? "ui-main" : "ui-plain"}`, "data-key": a.name, "aria-pressed": a.pressed, onclick: a.run }, a.name)))));
+      acts.map((a) => a.icon ? tool(a.icon, a.name, a.run, { keys: a.keys, "data-key": a.name }) : h("button", { type: "button", class: `ui-button ${a.main ? "ui-main" : "ui-plain"}`, "data-key": a.name, "aria-pressed": a.pressed, onclick: a.run }, a.name)))));
 }
 
 // ---- The chat ----
@@ -1262,6 +1306,8 @@ class Talk {
 // It is an element of its own, which stands beside the document, in the panel. This is all that the two know of each other:
 // the viewer says who is there and what is open, and hears when a new document is there to show. What an agent changes
 // arrives like any other change. It is made of Palette too, and takes its colors and letters from this page.
+/** How long the component shows that something has changed at a part, and a little more. */
+const STAYS = 6000;
 const chats = {
   box: null, label: undefined,
   /** Not for somebody who may only look, nor where the page around the viewer brings an agent of its own or says no. */
@@ -1277,6 +1323,11 @@ const chats = {
     Object.defineProperty(box, "open", { get: () => box.hasAttribute("open"), set: (on) => { if (on) showPanel("chat"); else closePanel(); } });
     box.pass = async () => { const pass = await passes.get(); if (!pass) this.end(); return pass ?? ""; };
     box.context = () => this.open();
+    box.things = () => this.things();
+    // On a phone the chat lies over what one wants to point at. The bar at the foot is in the way everywhere.
+    new MutationObserver(() => { const on = this.pointing; if (document.body.classList.toggle("pointing", on) && phone.matches) closePanel(); }).observe(box, { attributes: true, attributeFilter: ["class"] });
+    // Where the mouse really is in this page. What a frame says of it is handed on as the same event, and isn't counted.
+    for (const what of ["pointermove", "pointerover"]) addEventListener(what, () => { if (!this.handing) this.mouseAt = Date.now(); }, { capture: true, passive: true });
     box.addEventListener("chat-host", ({ detail: { chat, name, detail } }) => { if (name === "open") this.show(chat, detail?.document); });
     this.box = box;
     this.paint();
@@ -1294,10 +1345,63 @@ const chats = {
     if (!open?.info) return null;
     const { address, name, info, at, selection } = open, title = info.title || name;
     const about = !selection ? "" : selection.text ? `: “${selection.text.length > 60 ? `${selection.text.slice(0, 60)}…` : selection.text}”` : ", the part you are in";
-    return { label: title + about, text: JSON.stringify({ artifact: address, type: info.type, title, version: at ?? info.seq, ...(selection && { selected: selection }) }) };
+    return { label: unmarked(title + about), text: JSON.stringify({ artifact: address, type: info.type, title, version: at ?? info.seq, ...(selection && { selected: selection }) }) };
   },
   /** Something else may be open or selected. */
   look() { const label = this.open()?.label; if (label !== this.label) { this.label = label; this.box?.refresh(); } },
+
+  // What somebody points at, to say there what should change. The component draws it and sends it as a message like any other, so
+  // here it is only said what there is. See parts/in-place.js.
+  handing: false, mouseAt: 0, askedAt: 0, leaving: 0,
+  /** What was asked for at a part, by the part: { chat, ask, thing, over }. over: since when it is done. */
+  asked: new Map(), watched: new WeakSet(),
+  get pointing() { return this.box?.classList.contains("pointing") === true; },
+  async things() {
+    this.askedAt = Date.now();
+    const here = open ? await open.things(this.pointing) : [], ids = new Set(here.map((t) => t.id));
+    for (const { id, label, text } of here) { const one = this.asked.get(id); if (one) one.thing = { label, text }; }
+    this.follow();
+    // What was asked for in another document, or further down than one sees, is still there, only nowhere on show. If it weren't
+    // in the list, what comes of it would stay where it was last, which is right only for a part that was taken out.
+    const out = (id) => open?.points === "parts" && id.startsWith(`${open.address}#`) && !open.parts.all.has(id.slice(open.address.length + 1));
+    return [...here, ...[...this.asked].filter(([id]) => !ids.has(id) && !out(id)).map(([id, { thing }]) => ({ ...thing, id, at: { x: -1e5, y: 0, width: 1, height: 1 } }))];
+  },
+  /** Starts to point: at a part of the document on show, if its ID is known, and otherwise at nothing yet. */
+  point(id) {
+    if (!this.box || !open?.points) return;
+    void this.box.point(open.points === "whole" ? open.address : id === undefined ? undefined : `${open.address}#${id}`);
+  },
+  /** Keeps what was asked for at a part from this page, and how far it is. */
+  follow() {
+    const chat = this.box.client?.chat(this.box.chat), { asked } = this;
+    if (chat && !this.watched.has(chat)) { this.watched.add(chat); chat.watch(() => this.follow()); } // it says so at the moment when something is sent
+    for (const { id, thing } of chat?.unsent ?? []) if (thing && asked.get(thing.id)?.ask !== id) asked.set(thing.id, { chat, ask: id, thing: { label: thing.label, text: thing.text }, over: null });
+    for (const one of asked.values()) {
+      if (one.over !== null || one.chat.unsent.some((u) => u.id === one.ask)) continue;
+      const at = one.chat.messages.findIndex((m) => m.id === one.ask), answer = at < 0 ? undefined : one.chat.messages.slice(at + 1).find((m) => m.from.kind === "agent");
+      if ((answer && answer.state !== "working") || (at < 0 && one.chat.ready) || one.chat.gone) { one.over = Date.now(); setTimeout(() => this.hold(), STAYS + 100); }
+    }
+    this.hold();
+  },
+  /** The parts of a document where somebody here waits for a change, or has just seen it. Whose it is, is said there. */
+  held(address) { return [...this.asked].filter(([id, { over }]) => id.startsWith(`${address}#`) && (over === null || Date.now() - over < STAYS)).map(([id]) => id.slice(address.length + 1)); },
+  hold() { const ids = open ? this.held(open.address) : [], key = JSON.stringify([open?.address, ids]); if (key !== this.holds) { this.holds = key; open?.post({ artifact: "held", ids }); } },
+  /** The frame has scrolled. Only of interest while something is drawn at one of its parts, and then they are asked for all the time. */
+  moved() { if (Date.now() - this.askedAt < 1000) this.box.moved(); },
+  /** Where the mouse is in a frame, or that it has left it. Only ever a place in that frame, and never a press. */
+  mouse(frame, { x, y, buttons }) {
+    clearTimeout(this.leaving);
+    const hand = (el, clientX, clientY) => { this.handing = true; try { el.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, composed: true, pointerType: "mouse", clientX, clientY, buttons: buttons ? 1 : 0 })); } finally { this.handing = false; } };
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      // It can be on its way to the sign, which is in this page and would go if this said that the mouse is nowhere.
+      const left = Date.now();
+      this.leaving = setTimeout(() => { if (this.mouseAt < left) hand(document.documentElement, -1, -1); }, 250);
+      return;
+    }
+    const { left, top, width, height } = frame.getBoundingClientRect();
+    if (x >= 0 && y >= 0 && x <= width && y <= height) hand(frame, left + x, top + y);
+  },
+
   /** A document that an agent has just made. Whoever has gone on to something else isn't pulled away from it. */
   show(chat, address) {
     if (typeof address !== "string" || !/^[a-z0-9-]+$/.test(address)) return;
@@ -1388,11 +1492,12 @@ shell.addEventListener("ui-fold", () => { away = false; });
 const toast = (text, bad = false, action) => toasted(text, { ...(bad && { tone: "bad" }), ...(action && { action }) });
 
 // ---- Keys. Those that are pressed in a document come from its frame, and are as few. ----
-function pressed(key, cmd) {
+/** id: the part that has the keyboard, if it was pressed in a document. */
+function pressed(key, cmd, id) {
   if (document.querySelector("dialog[open]")) return false;
   const k = key.toLowerCase();
   if (cmd) {
-    if (k === "k") search(); else if (k === "j" && canAsk()) { if (panel === "chat" && $("panel").matches(":focus-within")) closePanel(); else showPanel("chat"); } else if (k === "z" && open?.canEdit) open.undo(); else return false;
+    if (k === "k") search(); else if (k === "j" && canAsk()) { if (panel === "chat" && $("panel").matches(":focus-within")) closePanel(); else showPanel("chat"); } else if (k === "e" && open?.points) chats.point(id); else if (k === "z" && open?.canEdit) open.undo(); else return false;
   } else if (k === "[" && !alone) { if (!shell.narrow) shell.toggle(); } else if (k === "h" && open?.info) togglePanel("history"); else if (k === "p" && typeOf(open?.info?.type)?.presents) open.presentation(true); else if (key === "Escape" && panel) closePanel(); else return false;
   return true;
 }

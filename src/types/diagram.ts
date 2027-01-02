@@ -1,7 +1,7 @@
 // A diagram: shapes with a position, and arrows between them. Agents can't see it, so the type does the parts
 // that need eyes: it sizes shapes to their text, places new ones, arranges the whole, and reports overlaps.
 import { command, defineType, EditError, escape, escapeAttr, only, required } from "../contract";
-import type { Doc, Edit, Input, Node, OnShow } from "../contract";
+import type { Doc, Edit, Input, Node, OnShow, Props } from "../contract";
 import { GUIDES } from "../web.gen";
 
 const SHAPES = ["box", "round", "ellipse", "diamond", "cylinder", "note"] as const;
@@ -121,8 +121,8 @@ Removing a shape removes its arrows. To point an arrow somewhere else, use set w
 
   /** An arrow by what it joins. A shape has words of its own. */
   named(doc, id) {
-    const { kind, props } = doc.nodes.get(id)!, name = (end?: string) => doc.nodes.get(end ?? "")?.props["#text"] || "a shape";
-    return kind === "arrow" ? `the arrow from ${name(props.from)} to ${name(props.to)}` : undefined;
+    const { kind, props } = doc.nodes.get(id)!;
+    return kind === "arrow" ? joins(doc, props) : undefined;
   },
 
   view: (doc) => draw(doc),
@@ -139,7 +139,7 @@ h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled]
 .blue{--fill:light-dark(#f7f9ff,#20242f)}.green{--fill:light-dark(#f4fbf8,#1c2a25)}.yellow{--fill:light-dark(#fffcf0,#2b271b)}.red{--fill:light-dark(#fff8f8,#2e2020)}.purple{--fill:light-dark(#fcf8fe,#29212e)}
 .box{border-radius:8px}.round{border-radius:999px}.ellipse{border-radius:50%}.note{border-radius:8px;border-style:dashed;text-align:start;justify-content:start;font-weight:400}
 .cylinder{border-radius:50%/14px}.diamond{border:0;background:none}.diamond svg{position:absolute;left:0;top:0;width:100%;height:100%;color:var(--edge)}.diamond polygon{fill:var(--fill)}.diamond span{position:relative;max-width:64%}
-.label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{display:none}
+.label{position:absolute;transform:translate(-50%,-50%);font-size:12px;line-height:1.3;color:var(--faint);background:var(--bg);padding:1px 5px;border-radius:3px;max-width:108px;text-align:center}.label:empty{visibility:hidden;width:24px;height:24px;padding:0}
 .tool{height:32px;padding:0 12px;border:1px solid light-dark(#dad9d6,#494844);border-radius:8px;background:var(--bg);color:var(--ink);font:500 14px/20px var(--sans);cursor:pointer}.tool:hover{background:var(--panel)}:is(.tool,.next):focus-visible{outline:2px solid var(--you);outline-offset:1px}.tool[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:var(--bg)}
 .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-12px 0 12px}.tools [role=status]{color:var(--soft);font-size:14px}.tools [role=status]>span{display:none}:root[data-picking="0"] .from,:root[data-picking="1"] .to{display:inline!important}:root:not([data-editable]) :is(.tools,.next,.begin .tool){display:none}
 @media(pointer:coarse){.tool{height:40px}.next{width:34px;height:34px;inset-inline-end:-17px}.next::before,.next::after{inset:16px 10px}}
@@ -148,6 +148,12 @@ h1{font-size:14px;line-height:20px;font-weight:500;margin:0 0 12px}[data-titled]
 .next{position:absolute;z-index:1;inset:50% -13px auto auto;width:26px;height:26px;translate:0 -50%;padding:0;border:0;border-radius:50%;background:var(--you);color:#fff;opacity:0;cursor:pointer}.next::before,.next::after{content:"";position:absolute;inset:12px 7px;background:currentColor}.next::after{rotate:90deg}.shape:is(:hover,:focus-within)>.next{opacity:1}[data-picking] .next{display:none}
 [data-picking] .shape{cursor:crosshair}[data-picking] .shape:hover,.shape[data-picked]{box-shadow:0 0 0 3px color-mix(in srgb,var(--you) 50%,transparent)}[data-picking] .shape>span{pointer-events:none}`,
 });
+
+/** What people call an arrow. */
+function joins(doc: Doc, { from, to }: Props): string {
+  const name = (end?: string) => doc.nodes.get(end ?? "")?.props["#text"] || "a shape";
+  return `the arrow from ${name(from)} to ${name(to)}`;
+}
 
 /** live: for the page that people look at now, with what they can begin or go on with. */
 function draw(doc: Doc, live?: OnShow): string {
@@ -161,7 +167,7 @@ function draw(doc: Doc, live?: OnShow): string {
     const [a, b] = [boxes.get(props.from!), boxes.get(props.to!)];
     if (!a || !b) return "";
     const { path, x, y } = route(a, b, all.filter((box) => box !== a && box !== b));
-    labels.push(`<div class="label" data-id="${id}" data-edit="${id}" data-plain style="left:${x - left}px;top:${y - top}px">${escape(props["#text"] ?? "")}</div>`);
+    labels.push(`<div class="label" data-id="${id}" data-edit="${id}" data-plain data-called="${escapeAttr(joins(doc, props))}" style="left:${x - left}px;top:${y - top}px">${escape(props["#text"] ?? "")}</div>`);
     return `<path d="${path}" fill="none" stroke="currentColor" stroke-width="1.6" marker-end="url(#tip)"${props.line === "dashed" ? ' stroke-dasharray="6 5"' : ""}/>`;
   });
   const figures = shapes.map(({ id, props }) => {
