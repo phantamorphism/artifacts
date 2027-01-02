@@ -5,10 +5,10 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { files } from "../../scripts/web.mjs";
-import { buttonsOf, complete, nameOf } from "../page.mjs";
+import { buttonsOf, complete, nameOf, soon, tick } from "../page.mjs";
 
 const page = readFileSync(new URL("../../src/web/view.html", import.meta.url), "utf8").replace(/<script[^>]*><\/script>/, "").replace("%TYPES%", "[]").replaceAll("%BASE%", "");
-const open = [], tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
+const open = [];
 afterEach(() => open.splice(0).forEach((dom) => dom.window.close()));
 const passOf = (claims) => `h.${btoa(JSON.stringify({ exp: 4e9, ...claims }))}.s`;
 
@@ -46,13 +46,13 @@ async function viewer({ access = { everyone: null, members: { "user:mia": "manag
   await tick(20);
   const $$ = (selector) => [...document.querySelectorAll(selector)], button = (name) => buttonsOf(document).find((b) => nameOf(b) === name);
   return { window, document, net, calls, server, button, hello,
-    press: async (name) => { const b = button(name); assert.ok(b, `no button ${name}: ${buttonsOf(document).map(nameOf).join(" | ")}`); b.click(); await tick(); },
+    press: async (name) => { const b = button(name); assert.ok(b, `no button ${name}: ${buttonsOf(document).map(nameOf).join(" | ")}`); b.click(); await tick(5); },
     rows: () => $$(".shared > li").map((li) => [li.querySelector("b").textContent, li.querySelector("small")?.textContent ?? "", li.querySelector(".role").textContent]),
     log: () => $$("#sharing .time").map((el) => [el.querySelector("b").textContent, ...[...el.querySelectorAll(".what p")].map((p) => p.textContent)]),
     /** Takes something from the menu of somebody's role. */
-    pick: async (name, choice) => { const row = $$(".shared > li").find((li) => li.querySelector("b").textContent === name); row.querySelector(".role").focus(); [...row.querySelectorAll("ui-menu button")].find((b) => b.textContent === choice).click(); await tick(); },
+    pick: async (name, choice) => { const row = $$(".shared > li").find((li) => li.querySelector("b").textContent === name); row.querySelector(".role").focus(); [...row.querySelectorAll("ui-menu button")].find((b) => b.textContent === choice).click(); await tick(5); },
     find: async (words) => { const field = document.querySelector("dialog.ui-find input"); field.value = words; field.dispatchEvent(new window.Event("input", { bubbles: true })); await tick(260); return $$("dialog.ui-find [role=option]").map((o) => o.textContent); },
-    take: async (i) => { $$("dialog.ui-find [role=option]")[i].click(); await tick(); },
+    take: async (i) => { $$("dialog.ui-find [role=option]")[i].click(); await tick(5); },
     dialog: () => document.querySelector("dialog[open]"), toast: () => $$(".ui-toast > span").at(-1)?.textContent, shared: () => calls.filter(([what]) => what === "share").map(([, , change]) => change) };
 }
 
@@ -88,9 +88,9 @@ describe("sharing in the viewer", () => {
     await v.pick("Leo", "Can edit");
     await v.pick("Leo", "Can edit"); // it is so already
     await v.pick("Leo", "Take off");
-    assert.equal(v.toast(), "Took Leo off.");
+    await soon(() => assert.equal(v.toast(), "Took Leo off."));
     assert.equal(v.document.activeElement.dataset.key, "add", "the keyboard isn't lost with the row");
-    v.document.querySelector(".ui-toast button").click(); await tick(); // Undo
+    v.document.querySelector(".ui-toast button").click(); await tick(5); // Undo
     assert.deepEqual(v.shared(), [{ members: { "user:leo": "edit" } }, { members: { "user:leo": null } }, { members: { "user:leo": "edit" } }]);
     assert.deepEqual(v.log(), [["You", "Leo can edit now"], ["You", "Took Leo off, who could edit"], ["You", "Leo can edit now, and could view before"]]);
   });
@@ -106,7 +106,7 @@ describe("sharing in the viewer", () => {
     await v.take(1);
     assert.deepEqual(v.shared(), [{ members: { "user:test:a2": "view" } }]);
     assert.equal(v.document.activeElement.dataset.key, "r:user:test:a2");
-    assert.equal(v.toast(), "Anna Smith can view it now.");
+    await soon(() => assert.equal(v.toast(), "Anna Smith can view it now."));
   });
   it("takes an ID as it is written, and nothing that isn't one", async () => {
     const v = await viewer();
@@ -121,15 +121,15 @@ describe("sharing in the viewer", () => {
     const v = await viewer({ access: { everyone: null, members: { "user:mia": "manage", "user:leo": "view" } } });
     await v.press("Share");
     await v.pick("You", "Can edit");
-    assert.match(v.toast(), /Somebody has to manage it/);
+    await soon(() => assert.match(v.toast(), /Somebody has to manage it/));
     await v.pick("Leo", "Can manage");
     await v.pick("You", "Can view");
     assert.match(v.dialog().textContent, /Stop managing it yourself\?.*You can view it after that/);
-    v.dialog().querySelector("footer .ui-button").click(); await tick();
+    v.dialog().querySelector("footer .ui-button").click(); await tick(5);
     await v.pick("You", "Take yourself off…");
     assert.match(v.dialog().textContent, /Take yourself off\?/);
     v.server.answer = { ok: false, code: "no_such_artifact", text: "There is no such document, or you have no access to it." };
-    v.dialog().querySelector("footer .ui-main").click(); await tick();
+    v.dialog().querySelector("footer .ui-main").click(); await tick(5);
     assert.deepEqual(v.shared(), [{ members: { "user:leo": "manage" } }, { members: { "user:mia": null } }]);
     assert.equal(v.dialog(), null);
     assert.doesNotMatch(v.toast() ?? "", /no such document/);
@@ -139,22 +139,22 @@ describe("sharing in the viewer", () => {
     await v.press("Share");
     v.server.answer = { ok: false, code: "not_allowed", text: "only somebody who manages this document may do that" };
     await v.pick("Leo", "Can edit");
-    assert.match(v.toast(), /only somebody who manages/);
+    await soon(() => assert.match(v.toast(), /only somebody who manages/));
     assert.deepEqual(v.rows().at(-1), ["Leo", "leo", "Can view"]);
     v.server.refuses = "Not connected. Try again in a moment.";
-    v.net.receive({ t: "sharing" }); await tick();
+    v.net.receive({ t: "sharing" }); await tick(5);
     assert.match(v.document.getElementById("sharing").textContent, /Not connected/);
   });
   it("follows what others change while it is on show, and asks for nothing while it isn't", async () => {
     const v = await viewer();
     await v.press("Share");
     v.server.access.members["user:leo"] = "edit";
-    v.net.receive({ t: "sharing" }); await tick();
+    v.net.receive({ t: "sharing" }); await tick(5);
     assert.deepEqual(v.rows().at(-1), ["Leo", "leo", "Can edit"]);
     await v.press("Close");
     const asked = v.calls.length;
     v.server.access.members["user:leo"] = "view";
-    v.net.receive({ t: "sharing" }); await tick();
+    v.net.receive({ t: "sharing" }); await tick(5);
     assert.equal(v.calls.length, asked);
     await v.press("Share");
     assert.deepEqual(v.rows().at(-1), ["Leo", "leo", "Can view"]);

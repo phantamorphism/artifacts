@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, it } from "node:test";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { files } from "../../scripts/web.mjs";
-import { buttonsOf, complete, keyboard, nameOf } from "../page.mjs";
+import { buttonsOf, complete, keyboard, nameOf, soon, tick } from "../page.mjs";
 
 const file = (name) => readFileSync(new URL(`../../src/web/${name}`, import.meta.url), "utf8");
 const open = [];
@@ -14,11 +14,6 @@ afterEach(() => open.splice(0).forEach((dom) => dom.window.close()));
 /** The server's own patches, so that both ends are tested against each other. */
 const patches = async () => { const { stripTypeScriptTypes } = await import("node:module"); return import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(readFileSync(new URL("../../src/core/patch.ts", import.meta.url), "utf8")))}`); };
 const same = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
-const turn = (ms = 0) => new Promise((r) => setTimeout(r, ms));
-/** Lets so much time pass, and then what was due meanwhile: on a busy machine that comes late, and some of it only leads to the next. */
-const tick = async (ms = 0) => { await turn(ms); if (ms) for (let i = 0; i < 5; i++) await turn(1); };
-/** Waits until this holds, for what has no moment of its own, such as a message that comes up. */
-const soon = async (holds) => { for (const end = Date.now() + 5000; ;) { try { return holds(); } catch (e) { if (Date.now() > end) throw e; await turn(5); } } };
 
 describe("the bridge inside the frame", () => {
   /** viewer: the script of the type's own viewer, run as the page would run it. */
