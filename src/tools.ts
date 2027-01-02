@@ -251,6 +251,8 @@ export class Toolbox {
 
   /** The tools as most model APIs take them. */
   list = () => this.tools.map(({ name, description, schema }) => ({ name, description, input_schema: schema }));
+  /** The names of those that change nothing. Not in the list, because model APIs refuse what they don't know. */
+  get reads(): string[] { return this.tools.filter((t) => t.readOnly).map((t) => t.name); }
 
   /** The same over MCP. */
   server(context: Context): Server {

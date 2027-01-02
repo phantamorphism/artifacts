@@ -1,12 +1,13 @@
 // The chat component in the viewer: who gets in, what an agent may do there for somebody, and what stays apart. What the
 // component does by itself is tested in its own repository.
-import { env, SELF } from "cloudflare:test";
+import { env, evictDurableObject, SELF } from "cloudflare:test";
 import { Artifacts } from "artifacts/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { signPass } from "../src/pass";
 import { serveArtifacts } from "../src/worker";
 import { inside } from "./helpers";
 import { turn } from "./model.mjs";
+import saved from "./saved-chats.json";
 
 const base = "http://localhost:8799";
 let spaces = 0;
@@ -14,7 +15,7 @@ const place = () => { const space = `chats-${spaces++}`; return { space, artifac
 /** mia, unless it says otherwise. Whoever is cut off in a test is somebody else, because that ends their older passes in every space. */
 const passOf = (claims: object, seconds = 600, now = Date.now() - 2000) => signPass(env.ARTIFACTS_SECRET, { sub: "mia", name: "Mia", kind: "person", ...claims } as any, seconds, now);
 const me = async (claims: object, seconds?: number) => (await SELF.fetch(`${base}/chat/me`, { headers: { authorization: `Bearer ${await passOf(claims, seconds)}` } })).status;
-const chats = () => (env as any).CHATS as DurableObjectNamespace;
+const chats = () => (env as any).CHATS as DurableObjectNamespace, desks = () => (env as any).CHAT_DESKS as DurableObjectNamespace;
 
 /** A page's connection to a chat, with everything it has heard. */
 async function connect(pass: string, chat = "/main") {
@@ -22,13 +23,15 @@ async function connect(pass: string, chat = "/main") {
   if (!response.webSocket) return { status: response.status } as never;
   const socket = response.webSocket, heard: any[] = [], page = { status: 101, heard, closed: 0, before: 0, messages: [] as any[], say: (m: object) => socket.send(JSON.stringify(m)),
     ask(text: string) { page.before = page.messages.length; page.say({ t: "send", id: crypto.randomUUID(), text, files: [], context: null }); },
+    /** Another version of something that was said already. */
+    edit(id: string, text: string) { page.before = page.messages.findIndex((m) => m.id === id); page.say({ t: "send", id: crypto.randomUUID(), text, files: [], context: null, edits: id }); return vi.waitFor(() => expect(page.messages.some((m) => m.id === id)).toBe(false)); },
     /** The answer to what was asked last, when it's there. */
     answer: (state = "done") => vi.waitFor(() => { const m = page.messages.slice(page.before).find((m) => m.from.kind === "agent"); expect([m?.state, m?.error]).toEqual([state, m?.error]); return m; }, 4000) };
   socket.accept();
   socket.addEventListener("message", ({ data }) => {
     const m = JSON.parse(data as string);
     heard.push(m);
-    if (m.t === "open") page.messages = m.messages;
+    if (m.t === "open" || m.t === "turned") page.messages = m.messages;
     if (m.t === "message") { const at = page.messages.findIndex((x) => x.id === m.message.id); if (at < 0) page.messages.push(m.message); else page.messages[at] = m.message; }
   });
   socket.addEventListener("close", ({ code }) => { page.closed = code; });
@@ -225,5 +228,86 @@ describe("what stays apart", () => {
     page.ask("Too late");
     await vi.waitFor(() => expect(page.closed).toBe(4401));
     expect((await connect(await passOf({ space }))).messages).toEqual([]);
+  });
+});
+
+describe("editing what was said", () => {
+  const plan = "<article><h1>Plan</h1><p>We start in May.</p></article>";
+  it("gets a new answer, with the same limits, that knows what was done already, and the version before can be shown again", async () => {
+    const { space, artifacts } = place();
+    for (const name of ["plan", "other"]) await artifacts.create({ name, type: "html", title: name, content: plan, access: { members: { "user:mia": "edit" } } });
+    const page = await connect(await passOf({ space, doc: "plan" })), edit = (artifact: string, from: string, to: string) => ({ tool: "artifact_edit", input: { artifact, old_string: from, new_string: to } });
+    const sent = await scripted(`${space}|doc:plan|mia`, [turn([{ tool: "artifact_read", input: { artifact: "plan" } }]), turn([edit("plan", "in May", "in June")]), turn([{ text: "June it is." }]),
+      turn(["plan", "other"].map((artifact) => ({ tool: "artifact_read", input: { artifact } }))), turn([edit("plan", "in June", "in July"), edit("other", "in May", "in July")]), turn([{ text: "July it is." }])]);
+    page.ask("Make it June");
+    await page.answer();
+    const first = page.messages[0];
+    await page.edit(first.id, "Make it July");
+    await page.answer();
+    expect(page.messages.map((m) => m.parts.at(-1).text)).toEqual(["Make it July", "July it is."]);
+    expect(page.messages[0].versions).toEqual([first.id, page.messages[0].id]);
+    // The document is as the first answer left it, and only what changed something is worth saying.
+    expect(page.messages[0].parts[0]).toEqual({ type: "stands", done: ["Changing plan"], chats: [] });
+    expect(JSON.stringify(sent[3].messages)).toContain('nobody has undone it: \\"Changing plan\\"');
+    expect(JSON.stringify(sent[3].messages)).not.toContain("Make it June");
+    expect(sent[5].messages.at(-1).content.map((r: any) => !r.is_error)).toEqual([true, false]);
+    expect([(await artifacts.content("plan"))!.markup, (await artifacts.content("other"))!.markup].map((m) => /in (\w+)/.exec(m)![1])).toEqual(["July", "May"]);
+    page.say({ t: "turn", id: first.id });
+    await vi.waitFor(() => expect(page.messages.map((m) => m.parts.at(-1).text)).toEqual(["Make it June", "June it is."]));
+  });
+  it("is nothing for somebody who was cut off", async () => {
+    const { space, artifacts } = place(), page = await connect(await passOf({ space, sub: "una" }));
+    const sent = await scripted(`${space}||una`, [turn([{ text: "Hello." }])]);
+    page.ask("Hello");
+    await page.answer();
+    await artifacts.cutOff({ user: "una" });
+    page.say({ t: "send", id: crypto.randomUUID(), text: "Hello again", files: [], context: null, edits: page.messages[0].id });
+    await vi.waitFor(() => expect(page.closed).toBe(4401));
+    expect([sent.length, page.messages.length]).toEqual([1, 2]);
+  });
+});
+
+/** What is in saved-chats.json goes into the databases as it was, tables and all, before anything of today's version sees it. */
+describe("chats that an earlier version has kept", () => {
+  const desk = saved.desk.kv.desk, people = { space: "saved", sub: "me", name: "Mia" }, [main, checker, claude, cut] = saved.desk.chats.map((c) => c.id) as [string, string, string, string];
+  const put = async (stub: DurableObjectStub, tables: string[], sql: string[], kv: object, rows: [string, Record<string, unknown>[]][]) => {
+    await inside(stub, async (_object, { storage }) => {
+      await storage.deleteAlarm();
+      for (const table of tables) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+      for (const [key] of [...storage.kv.list()]) storage.kv.delete(key);
+      for (const make of sql) storage.sql.exec(make);
+      for (const [key, value] of Object.entries(kv)) storage.kv.put(key, value);
+      for (const [table, all] of rows) for (const row of all) storage.sql.exec(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row) as SqlStorageValue[]);
+    });
+    await evictDurableObject(stub);
+  };
+  const was = (id: string) => saved.chats[id as keyof typeof saved.chats].messages.map((m) => ({ ...JSON.parse(m.body), seq: m.seq, state: m.state }));
+
+  it("open unchanged, with their files, and what was new or read is still that", async () => {
+    await put(desks().getByName(desk), ["chats", "deleted", "reads"], saved.desk.sql, saved.desk.kv, [["chats", saved.desk.chats]]);
+    for (const [id, { sql, kv, messages, files, pieces }] of Object.entries(saved.chats)) await put(chats().getByName(`${desk}/${id}`), ["messages", "files", "pieces"], sql, kv, [["messages", messages], ["files", files], ["pieces", pieces.map((p) => ({ ...p, bytes: new TextEncoder().encode(p.bytes) }))]]);
+    const pass = await passOf(people), list = await connect(pass, "");
+    const news = (c: any) => c.seq > c.read;
+    expect(Object.fromEntries(list.heard[0].chats.map((c: any) => [c.name, news(c)]))).toEqual({ Main: true, Checker: false, "With Claude Code": false, "Cut off": true });
+    for (const id of [main, checker, claude]) expect((await connect(pass, `/${id}`)).messages, id).toEqual(was(id));
+    // The server went away in the middle of this one.
+    expect((await connect(pass, `/${cut}`)).messages).toEqual(was(cut).map((m) => (m.state === "working" ? { ...m, state: "cut" } : m)));
+    const [file] = saved.chats.main.files, got = await SELF.fetch(`${base}/chat/files/main/${file!.id}`, { headers: { authorization: `Bearer ${pass}` } });
+    expect([got.status, await got.text()]).toEqual([200, "The unicorn walks at dawn"]);
+    list.say({ t: "find", id: "f", text: "heron" });
+    await vi.waitFor(() => expect(list.heard.find((m) => m.t === "found")?.hits.map((h: any) => h.chat)).toEqual([claude, claude]));
+  });
+  it("go on, and what was said in them then can be edited", async () => {
+    const pass = await passOf(people), page = await connect(pass), sent = await scripted(desk, [turn([{ text: "It is June." }]), turn([{ text: "As you like." }])]);
+    page.ask("What did I ask first?");
+    await page.answer();
+    expect(JSON.stringify(sent[0].messages)).toContain("Make it June");
+    const before = page.messages, [first] = before;
+    await page.edit(first.id, "Leave it in May");
+    await page.answer();
+    expect(page.messages[0].parts[0]).toMatchObject({ type: "stands", chats: [{ name: "Checker" }] });
+    page.say({ t: "turn", id: first.id });
+    await vi.waitFor(() => expect(page.messages.map((m) => m.id)).toEqual(before.map((m) => m.id)));
+    expect((await connect(pass)).messages.slice(1, was(main).length)).toEqual(was(main).slice(1));
   });
 });
