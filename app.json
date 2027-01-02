@@ -20,6 +20,8 @@
         "ACCOUNT_NAME": { "job": "account-name" },
         "ARTIFACTS_CHAT": { "secret": "ARTIFACTS_CHAT" },
         "ARTIFACTS_CHAT_MODEL": { "secret": "ARTIFACTS_CHAT_MODEL" },
+        "ARTIFACTS_CALLS_A_MINUTE": { "secret": "ARTIFACTS_CALLS_A_MINUTE" },
+        "ARTIFACTS_DOCUMENTS_AN_HOUR": { "secret": "ARTIFACTS_DOCUMENTS_AN_HOUR" },
         "ANTHROPIC_API_KEY": { "secret": "ANTHROPIC_API_KEY" },
         "OPENAI_API_KEY": { "secret": "OPENAI_API_KEY" },
         "OPENAI_BASE_URL": { "secret": "OPENAI_BASE_URL" },

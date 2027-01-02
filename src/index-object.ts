@@ -252,7 +252,7 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
   webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): void {
     const caller = this.who(socket);
     if (caller.until <= Date.now()) return hangUp(socket, CLOSE.expired, "The pass has run out.");
-    if (String(raw).length > 5000 || !this.budget.allow(socket)) return;
+    if (String(raw).length > 5000 || !this.budget.allow(socket, caller)) return;
     let m: { t?: unknown; folder?: unknown; search?: unknown; after?: unknown } | null;
     try { m = JSON.parse(String(raw)); } catch { return; }
     const after = Array.isArray(m?.after) && typeof m.after[0] === "number" && typeof m.after[1] === "string" ? m.after as After : undefined;

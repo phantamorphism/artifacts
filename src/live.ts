@@ -1,5 +1,6 @@
 // Who is here and what they hear about: WebSockets for the viewer and for harnesses, and waiting agents.
 import { isCutOff } from "./access";
+import { countedAs, Counter } from "./limits";
 import type { Caller, Role } from "./access";
 import type { Actor } from "./core/types";
 import type { Answers } from "./core/merge";
@@ -31,7 +32,7 @@ const ACTIVE_MS = 60_000;
 /** Tools that change nothing. By their whole name, because a type's own tools have names that anybody may choose. */
 const LOOKING = /^artifact_(read|grep|wait|list|guide|history)$/;
 /** Codes a viewer understands when its connection is closed. */
-export const CLOSE = { expired: 4401, noAccess: 4403, gone: 4404 } as const;
+export const CLOSE = { expired: 4401, noAccess: 4403, gone: 4404, tooMany: 4429 } as const;
 
 export class Live {
   /** Agents have no connection, only calls. The last one says when they were here. In memory: after a restart nobody is active. */
@@ -155,22 +156,32 @@ export class Live {
   setProblem(draft: string, seq: number, text: string): void { this.problems.set(draft, { seq, text: text.slice(0, 300) }); }
 
   private readonly budget = new Budget();
-  allow = (socket: WebSocket): boolean => this.budget.allow(socket);
+  private readonly drafted = new Counter();
+  /** Whether somebody may make one more draft over a connection. Through a tool it counts with the documents, see limits.ts. */
+  mayDraft(caller: Caller): boolean { const who = countedAs(caller); return who === null || this.drafted.take(who, { most: 60, ms: 3600_000 }) === 0; }
+  allow = (socket: WebSocket): boolean => this.budget.allow(socket, this.who(socket).caller);
 }
 
-/** At most 20 messages a second from one browser, with room for a short burst. */
+/**
+ * At most 20 messages a second over one connection, with room for a short burst, and as much as five connections from one
+ * person in one place, however many they open. Several can go by one ID, such as all who have a guest's link.
+ */
 export class Budget {
   private known = new WeakMap<WebSocket, { left: number; at: number }>();
-  allow(socket: WebSocket): boolean {
+  private each = new Counter();
+  allow(socket: WebSocket, caller: Caller): boolean {
     const now = Date.now();
     const { left, at } = this.known.get(socket) ?? { left: 40, at: now };
     const room = Math.min(40, left + ((now - at) / 1000) * 20);
     this.known.set(socket, { left: Math.max(0, room - 1), at: now });
-    return room >= 1;
+    if (room < 1) return false;
+    const who = countedAs(caller);
+    return who === null || this.each.take(who, { most: 200, ms: 2000 }) === 0;
   }
 }
 
 /** Says why, then closes. Both, because the event for a closed connection can reach a browser seconds later. */
-export function hangUp(socket: WebSocket, code: number, reason: string): void {
-  try { socket.send(JSON.stringify({ t: "bye", code, reason })); socket.close(code, reason); } catch { /* it is closing already */ }
+export function hangUp(socket: WebSocket, code: number, reason: string, wait?: number): void {
+  // A close holds 123 bytes at most. The message before it holds all.
+  try { socket.send(JSON.stringify({ t: "bye", code, reason, wait })); socket.close(code, reason.length > 120 ? "" : reason); } catch { /* it is closing already */ }
 }
