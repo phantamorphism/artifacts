@@ -142,11 +142,11 @@ export interface KnownLogin {
   /** Milliseconds: the first and the last time. null when it was linked before it was ever used. */
   first: number | null; last: number | null;
 }
-export interface Result { ok: boolean; code: string; text: string; note: string | null }
+export interface Result { ok: boolean; code: string; text: string; note: string | null; /** With the code "too_many": in how many seconds to come back. */ wait?: number }
 
 /** Refused, or gone wrong. `code` is stable, `message` is for people and agents. */
 export class ArtifactsError extends Error {
-  constructor(readonly status: number, readonly code: string, message: string) { super(message); this.name = "ArtifactsError"; }
+  constructor(readonly status: number, readonly code: string, message: string, /** With the code "too_many": in how many seconds to come back. */ readonly wait?: number) { super(message); this.name = "ArtifactsError"; }
 }
 
 const HOUR = 3600;
@@ -223,7 +223,7 @@ export class Session {
    */
   call = async (tool: string, input: unknown, callId?: string): Promise<Result> => {
     const result = await this.request("POST", `tools/${encodeURIComponent(tool)}`, input, callId, true);
-    return { ok: result.ok, code: result.code, text: result.text, note: result.note ?? null };
+    return { ok: result.ok, code: result.code, text: result.text, note: result.note ?? null, ...(result.wait && { wait: result.wait }) };
   };
 
   protected async request(method: string, to: string, body?: unknown, callId?: string, answers = false): Promise<any> {
@@ -237,7 +237,7 @@ export class Session {
     let answer: any;
     try { answer = JSON.parse(text); } catch { throw new ArtifactsError(response.status, "not_artifacts", `${this.options.url} did not answer like an artifacts server (${response.status}): ${text.slice(0, 200)}`); }
     // A pass that doesn't count is a mistake in the set-up, not something a model can do anything about.
-    if (!response.ok && (!answers || response.status === 401)) throw new ArtifactsError(response.status, answer.code ?? "error", answer.text ?? text.slice(0, 200));
+    if (!response.ok && (!answers || response.status === 401)) throw new ArtifactsError(response.status, answer.code ?? "error", answer.text ?? text.slice(0, 200), answer.wait);
     return answer;
   }
 }

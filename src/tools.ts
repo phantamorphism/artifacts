@@ -13,6 +13,7 @@ import type { ToolResult } from "./core/types";
 import { EditError } from "./core/types";
 import type { ArtifactsEnv } from "./env";
 import { folderPath, isUnder } from "./folders";
+import type { Allowance } from "./limits";
 import type { Types } from "./registry";
 import { GUIDES, VERSION } from "./web.gen";
 
@@ -32,7 +33,7 @@ export function address(artifact: string): { name: string; draft: string } | nul
 /** The one place where a document is looked up, always in the caller's own space. */
 export const documentOf = (env: ArtifactsEnv, caller: Caller, name: string): DurableObjectStub<Artifact> => env.ARTIFACTS.getByName(objectName(caller.space, name));
 
-interface Context { env: ArtifactsEnv; caller: Caller; /** The address of this server, for uploads. */ base: string }
+interface Context { env: ArtifactsEnv; caller: Caller; /** The address of this server, for uploads. */ base: string; /** What the caller may still ask for. */ may: Allowance }
 /** commandId: the same for a call that is sent twice. */
 type Run = (context: Context, input: any, commandId?: string) => Promise<ToolResult>;
 /** One of the tools that every type shares. */
@@ -45,12 +46,12 @@ const wrong = (text: string): ToolResult => ({ ok: false, code: "bad_input", tex
 
 const artifact = z.string().describe('Name of the artifact, or "name@draft" for a draft of it');
 
-type On = (stub: DurableObjectStub<Artifact>, draft: string, caller: Caller, input: any, commandId?: string) => Promise<ToolResult>;
+type On = (stub: DurableObjectStub<Artifact>, draft: string, caller: Caller, input: any, commandId: string | undefined, may: Allowance) => Promise<ToolResult>;
 /** A tool that works on the one artifact it is given. */
-const on = (run: On): Run => async ({ env, caller }, { artifact, ...input }, commandId) => {
+const on = (run: On): Run => async ({ env, caller, may }, { artifact, ...input }, commandId) => {
   const to = address(artifact);
   if (!to) return wrong("Artifact names are lower case letters, digits and hyphens, such as launch-plan or launch-plan@shorter.");
-  return run(documentOf(env, caller, to.name), to.draft, caller, input, commandId);
+  return run(documentOf(env, caller, to.name), to.draft, caller, input, commandId, may);
 };
 
 const names = (types: { name: string }[]) => types.map((t) => t.name).join(", ").replace(/, ([^,]*)$/, " and $1");
@@ -88,11 +89,11 @@ function sharedTools(types: Types): Shared[] {
         content: z.string().optional().describe(`The markup to start with. ${markup.map((t) => `For ${t.name} a <${t.schema.root}>.`).join(" ")} Leave ids out. Without content it starts empty`),
         folder: z.string().max(1000).optional().describe('Where to put it, such as "Clients/Acme". A folder is there as soon as something is in it. Left out: the top level'),
       },
-      async run({ env, caller }, { artifact, type, title, content, folder }, commandId) {
+      async run({ env, caller, may }, { artifact, type, title, content, folder }, commandId) {
         const to = address(artifact);
         if (!to) return wrong("Artifact names are lower case letters, digits and hyphens, such as launch-plan.");
         if (to.draft !== MAIN) return wrong("Make a draft with artifact_fork.");
-        return documentOf(env, caller, to.name).create(caller, to.name, type, title, content, commandId, undefined, folder);
+        return may.making(async () => documentOf(env, caller, to.name).create(caller, to.name, type, title, content, commandId, undefined, folder));
       },
     },
     {
@@ -198,7 +199,7 @@ An edit is refused if someone else changed the elements it touches since you rea
       name: "artifact_fork",
       description: "Make a draft: a private copy of an artifact to change without touching the original. It is then called name@draft in every tool.",
       input: { artifact: z.string().describe("The artifact to copy"), draft: z.string().describe("A new name for the draft: lower case letters, digits and hyphens") },
-      run: on(async (stub, from, caller, { draft }, id) => (from === MAIN ? stub.fork(caller, draft, id) : wrong("A draft can only be made from the main document."))),
+      run: on(async (stub, from, caller, { draft }, id, may) => (from === MAIN ? may.making(async () => stub.fork(caller, draft, id)) : wrong("A draft can only be made from the main document."))),
     },
     {
       name: "artifact_merge",
@@ -260,7 +261,8 @@ export class Toolbox {
       // An ID that stays the same when a client sends the same call again. The model never sees it. Any client can
       // set "artifact/command-id". Claude Code's own ID for the call does as well.
       const id = _meta?.["artifact/command-id"] ?? _meta?.["claudecode/toolUseId"];
-      const { ok, code, text, note } = await this.run(context, name, args, typeof id === "string" && id && id.length <= 200 ? id : undefined) ?? wrong(`There is no tool called ${name}.`);
+      // Each call by itself, because one message can hold many.
+      const { ok, code, text, note } = context.may.call() ?? await this.run(context, name, args, typeof id === "string" && id && id.length <= 200 ? id : undefined) ?? wrong(`There is no tool called ${name}.`);
       return { isError: !ok && code !== "no_change", content: [text, note].filter((t) => t !== null).map((t) => ({ type: "text" as const, text: t })) };
     });
     return server;

@@ -50,6 +50,7 @@ Everything carries an id from the server.
 ## Others are here too
 
 - **A refused edit is normal.** It means somebody changed that part after you read it. Nothing was applied. Read that part, decide whether your change still makes sense next to theirs, and do it again.
+- **"Too many calls" is not an error in your call.** Nothing was done. Wait as long as the reply says, then go on. Several replacements in one document fit into one `artifact_edit` with `edits`.
 - **Notes on replies** list what others changed since your last call. They give ids only. Read those parts before you rely on them.
 - **Don't undo other people's work** to make yours fit. Keep what they added, unless your task says otherwise.
 - **When your part depends on theirs**, such as a rule that must hold for every row, call `artifact_wait` once you are done. It returns when somebody changes something, and says when each of the others last did. Give it `done: true` once your own part is finished, so that the others know. When everybody has said so it returns at once: check once more and stop. If someone never says so, stop after two waits of 40 seconds without a change.
