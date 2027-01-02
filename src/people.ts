@@ -30,6 +30,26 @@ export class People {
   logins(): KnownLogin[] {
     return [...this.storage.kv.list<Kept>({ prefix: KEY })].map(([key, { person, name, first, last }]) => ({ login: key.slice(KEY.length), person: person ?? key.slice(KEY.length), name, first, last }));
   }
+  /** What these IDs are called, and whose each is now, of those that somebody has signed in with. */
+  known(ids: string[]): Map<string, { name: string | null; person: string }> {
+    const wanted = new Set(ids), known = new Map<string, { name: string | null; person: string }>();
+    // A person's own login comes before another one of theirs.
+    for (const { login, person, name } of this.logins()) {
+      if (wanted.has(login)) known.set(login, { name: name ?? known.get(login)?.name ?? null, person });
+      if (wanted.has(person) && !known.get(person)?.name) known.set(person, { name, person });
+    }
+    return known;
+  }
+  /**
+   * Who has signed in with exactly this name, or has this ID. Several can have one name. Never by a part of it: that would
+   * be a list of everybody who comes here, for anybody who types a letter.
+   */
+  called(text: string): { id: string; name: string | null }[] {
+    const logins = this.logins(), plain = (name: string) => name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase(), wanted = plain(text);
+    if (!wanted) return [];
+    const found = [...new Set(logins.filter(({ login, person, name }) => login === text || person === text || (name && plain(name) === wanted)).map((known) => known.person))].slice(0, 10), known = this.known(found);
+    return found.map((id) => ({ id, name: known.get(id)?.name ?? null }));
+  }
   /** From now on this login is that person. What led to the login leads there too, so there is never more than one step. */
   link(login: string, to: string): { person: string } | { problem: string } {
     const person = this.get(to)?.person ?? to;

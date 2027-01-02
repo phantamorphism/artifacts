@@ -241,6 +241,8 @@ export class Store {
   by(who: string, draft: string): { seq: number; tool: string; undone: number | null }[] {
     return this.sql.exec(`SELECT seq, tool, json_extract(detail, '$.undone') undone FROM commands WHERE draft = ? AND ${OWN} ORDER BY seq DESC`, draft, ...ownArguments(who)).toArray() as never;
   }
+  /** Everybody who has changed anything here, by ID, the one who did so last at the end. With the name they had then. */
+  authors(): { who: string; name: string; for: string | null }[] { return this.sql.exec(`SELECT who, name, acting_for "for", max(seq) last FROM commands GROUP BY who ORDER BY last`).toArray() as never; }
   /** Whether anybody else has changed a draft. Bringing it up to a new version of its type doesn't count. */
   others(draft: string, who: string): boolean { return this.sql.exec(`SELECT 1 FROM commands WHERE draft = ? AND NOT ${OWN} AND tool != 'artifact_upgrade' LIMIT 1`, draft, ...ownArguments(who)).toArray().length > 0; }
   change(draft: string, seq: number): Brief | null { return this.recent(draft, 1, seq + 1).find((c) => c.seq === seq) ?? null; }

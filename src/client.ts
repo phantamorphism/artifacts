@@ -93,6 +93,27 @@ export interface DocumentInfo extends Document {
   /** Who it is shared with. Only for those who manage it. */
   access: { everyone: Role | null; members: Record<string, Role> } | null;
 }
+export interface Sharing {
+  everyone: Role | null;
+  /** who: "user:<id>", "agent:<id>" or "group:<id>". name: what they are called, if anybody here knows. */
+  members: { who: string; role: Role; name: string | null }[];
+  /** What the list has to hold for whoever asks to be on it. */
+  you: string[];
+  /** Others that it could be shared with: who has been in this document, or has another one that this caller manages. */
+  known: { who: string; name: string | null }[];
+  log: SharingChange[];
+  /** Whether there are earlier ones. */
+  more: boolean;
+}
+export interface SharingChange {
+  n: number; ts: number;
+  /** "found": it was like that when this log began, or something that writes no log changed it. */
+  how: "create" | "share" | "found";
+  /** The ID as in the history. "" for what was found. */
+  by: string; name: string; for: string | null;
+  /** who: as in the members, or "everyone". null: no access. */
+  changes: { who: string; name: string | null; from: Role | null; to: Role | null }[];
+}
 export interface Content {
   type: Type; title: string; seq: number;
   /** What agents read and write. */
@@ -145,6 +166,8 @@ export class Session {
   /** "name@draft" reads a draft, `at` an earlier version. */
   content = (name: string, at?: number): Promise<Content | null> => orNull(this.request("GET", `${path(name)}/content${at === undefined ? "" : `?at=${at}`}`));
   share = async (name: string, access: AccessChange): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { access })).document;
+  /** Who a document is shared with, and who changed that, the newest first. Only for those who manage it. before: the number of a change, for the ones before it. */
+  sharing = async (name: string, before?: number): Promise<Sharing> => this.request("GET", `${path(name)}/sharing${before === undefined ? "" : `?before=${before}`}`);
   /** Puts a document into a folder, "" for the top level. The folder need not exist. The name stays, so nothing that points to the document breaks. */
   place = async (name: string, folder: string): Promise<DocumentInfo> => (await this.request("PATCH", path(name), { folder })).document;
   /** The folders that hold a document this caller may see, and how many each. One that holds only folders isn't listed by itself. */

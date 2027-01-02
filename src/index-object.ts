@@ -173,12 +173,24 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     return subs.map((sub) => (this.ready ? this.sql.exec<{ before: number }>("SELECT before FROM cut_off WHERE sub = ?", sub).toArray()[0]?.before ?? null : null));
   }
 
-  // Who has signed in, see people.ts. Only the object that keeps a space's people is asked these four, and it has no documents.
+  // Who has signed in, see people.ts. Only the object that keeps a space's people is asked these six, and it has no documents.
   private readonly people = new People(this.ctx.storage);
   signedIn(login: string, name: string | null): string { return this.people.signedIn(login, name); }
   logins(): KnownLogin[] { return this.people.logins(); }
+  known(ids: string[]): Map<string, { name: string | null; person: string }> { return this.people.known(ids); }
+  called(text: string): { id: string; name: string | null }[] { return this.people.called(text); }
   link(login: string, person: string): { person: string } | { problem: string } { return this.people.link(login, person); }
   unlink(login: string): { person: string } | { problem: string } { return this.people.unlink(login); }
+  /** People and groups that this caller shares other documents with, as far as they manage those: then they can see that already. The latest first. */
+  alsoShared(caller: Caller, limit: number): string[] {
+    const found = new Set<string>();
+    if (this.ready) for (const { name, access: kept } of this.sql.exec<Pick<Row, "name" | "access">>("SELECT name, access FROM docs WHERE deleted IS NULL ORDER BY updated DESC")) {
+      const access = JSON.parse(kept) as Access;
+      if (!atLeast(roleIn(caller, name, access), "manage")) continue;
+      for (const who of Object.keys(access.members)) { if (found.size >= limit) return [...found]; found.add(who); }
+    }
+    return [...found];
+  }
   /** The documents that are shared with this name itself, deleted ones too, some at a time. */
   sharedWith(subject: string, after: string, limit: number): { documents: { name: string; access: Access }[]; next: string | null } {
     const documents: { name: string; access: Access }[] = [];

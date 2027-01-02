@@ -31,6 +31,8 @@ import { readInput } from "./core/input";
 import { builtIn, upgraded } from "./registry";
 import type { Types } from "./registry";
 import { said, saidGone } from "./said";
+import { NOBODY, SharingLog } from "./sharing";
+import type { Shared, Shift } from "./sharing";
 
 /**
  * What one agent has read, kept here so that no harness has to track or send versions.
@@ -52,6 +54,17 @@ export const answersInput = z.record(z.string(), z.union([z.enum(["main", "draft
 export interface Replacement { old_string: string; new_string: string; replace_all?: boolean }
 /** head: the hash of main's last change. */
 export interface Info extends Listed { role: Role; seq: number; head: string; access: Access | null }
+/** Who a document is shared with and how that came about, for whoever manages it. name: what people call them, if this document knows. */
+export interface Sharing {
+  everyone: Role | null; members: { who: string; role: Role; name: string | null }[];
+  /** What the list has to hold for whoever asks to be on it: themselves first, then their groups. */
+  you: string[];
+  /** Others who have been here. */
+  known: { who: string; name: string }[];
+  /** The newest first. mark: whose it is, as the viewer is told in the history. */
+  log: (Omit<Shared, "changes"> & { mark: string; changes: (Shift & { name: string | null })[] })[];
+  more: boolean;
+}
 /** What a viewer shows. The data of an app comes as text with a line per record, so that both can travel as line patches. */
 interface Shown { view: string; data: string | null }
 /** What a type's own viewer gets of main as it is, and as it would be with a draft merged into it. */
@@ -65,6 +78,8 @@ const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TIT
 const CURSOR = "\uE000";
 const KEPT = "Someone changed the same words while you were typing. Yours were kept, theirs are in the history.";
 const HISTORY = 200;
+/** How much of the log of sharing comes at once, and how many people are offered who have been here. */
+const SHARED_AT_ONCE = 50, KNOWN_MAX = 200;
 /** How much of the log goes into one answer when all of it is asked for. */
 const LOG_PART = 5_000_000;
 /** How many changes of theirs that are no longer there somebody can step over with one undo. */
@@ -204,6 +219,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       for (const [key, value] of Object.entries({ type: typeName, name, space: caller.space, access: JSON.stringify(firstAccess(caller)) })) this.store.set(key, value);
       if (versionOf(type) > 1) this.store.set(`versions:${MAIN}`, JSON.stringify([[0, versionOf(type)]]));
       if (share) this.setAccess(caller, share);
+      this.sharingLog.note("create", who, NOBODY, this.access);
       if (folder) this.store.set("folder", folderPath(folder) || null);
       const line = this.store.line(MAIN);
       const command = this.store.commit(line, { id: commandId, ...signature(who), tool: "artifact_create", request, read: {}, ops: edit.ops, summary: "Created.", ...detail("artifact_create", edit.ops) });
@@ -598,9 +614,10 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
 
   /** Who may open this document. Only for people who manage it, and for agents whose pass says "manage". */
   async share(caller: Caller, change: AccessChange): Promise<ToolResult & { access?: Access }> {
-    let access: Access | undefined, less = false;
+    let access: Access | undefined, less = false, changed = false;
     const result = this.guarded(() => {
       const had = this.access, now = access = this.setAccess(caller, change);
+      changed = this.sharingLog.note("share", caller.actor, had, now);
       // Who is in a group, only the passes say. So whenever somebody is taken off, the addresses of pictures end for all. One for sending a picture asks for itself.
       less = !!had.everyone && !now.everyone || Object.keys(had.members).some((name) => !Object.hasOwn(now.members, name));
       if (less) this.dropKeys();
@@ -609,6 +626,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     });
     if (!result.ok) return result;
     this.live.recheck((each) => this.role(each));
+    if (changed) this.live.tellManagers({ t: "sharing" });
     if (less) this.showAgain();
     this.live.wake();
     await this.report();
@@ -622,6 +640,42 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     if (!caller.system && access.everyone !== "manage" && !Object.values(access.members).includes("manage")) throw new EditError("bad_input", "somebody has to manage this document. Nothing was changed.");
     this.store.set("access", JSON.stringify(access));
     return access;
+  }
+
+  private readonly sharingLog = new SharingLog(this.ctx.storage.kv);
+  /**
+   * Who it is shared with, and the log of that, some at a time. It holds names and IDs of people who may not know of each
+   * other, so it is only for those who manage the document: they decide who is on the list. Everybody else doesn't even
+   * hear that there is more to know.
+   */
+  sharing(caller: Caller, before?: number): Sharing | { refused: ToolResult } {
+    let found: Sharing | undefined;
+    const refused = this.guarded(() => {
+      this.enter(caller, "manage");
+      const { everyone, members } = this.access, names = this.namesHere(), nameOf = (who: string) => names.get(who) ?? null;
+      const log = this.sharingLog.last(SHARED_AT_ONCE + 1, before);
+      found = {
+        everyone, members: Object.entries(members).map(([who, role]) => ({ who, role, name: nameOf(who) })),
+        you: caller.system ? [] : caller.subjects,
+        known: [...names].filter(([who]) => !Object.hasOwn(members, who) && !caller.subjects.includes(who)).slice(0, KNOWN_MAX).map(([who, name]) => ({ who, name })),
+        log: log.slice(0, SHARED_AT_ONCE).map((entry) => ({ ...entry, mark: entry.by && this.mark(entry.by), changes: entry.changes.map((shift) => ({ ...shift, name: nameOf(shift.who) })) })),
+        more: log.length > SHARED_AT_ONCE,
+      };
+      return "";
+    });
+    return found ?? { refused };
+  }
+  /** What people who have changed this document, shared it or have it open are called, by their name on a list of access. The latest name counts. */
+  private namesHere(): Map<string, string> {
+    const names = new Map<string, string>();
+    const add = (id: string, name: string, person: string | null | undefined) => {
+      const [kind, who] = id.split("/");
+      if (kind === "user" && who && name) names.set(`user:${who}`, name); else if (kind === "agent" && who && person && !names.has(`user:${who}`)) names.set(`user:${who}`, person);
+    };
+    for (const { who, name, for: person } of this.store.authors()) add(who, name, person);
+    for (const { by, name, for: person } of this.sharingLog.last(KNOWN_MAX).reverse()) add(by, name, person);
+    for (const { id, name, for: person } of this.live.present()) add(id, name, person);
+    return names;
   }
 
   /** Puts the document into a folder, "" for the top level. That is the same place for everybody, so it takes "edit". Nothing in the document changes. */
