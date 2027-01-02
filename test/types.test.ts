@@ -412,7 +412,8 @@ describe("the server around it", () => {
   const get = async (path: string, init: RequestInit = {}) => served.fetch(new Request(base + path, { ...init, headers: { authorization: `Bearer ${await signPass(env.ARTIFACTS_SECRET, { space: "test", sub: "mia", kind: "person" } as any, 60)}` } }), env as any);
 
   it("offers its commands as tools, its guide, its frame and its contract", async () => {
-    const { tools } = await (await get("/v1/tools")).json() as { tools: { name: string; input_schema: any; description: string }[] };
+    const { tools, reads } = await (await get("/v1/tools")).json() as { tools: { name: string; input_schema: any; description: string }[]; reads: string[] };
+    expect(["artifact_read", "artifact_edit", "artifact_checklist_add"].map((name) => reads.includes(name))).toEqual([true, false, false]);
     const add = tools.find((t) => t.name === "artifact_checklist_add")!;
     expect(add.input_schema).toMatchObject({ type: "object", required: ["artifact", "items"], properties: { artifact: { type: "string" } } });
     expect(tools.map((t) => t.name)).toContain("artifact_sheet_edit");

@@ -255,7 +255,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
   const nothing = () => problem(404, "no_such_artifact", "There is no such document, or you have no access to it.");
   if (more.length) return nothing();
 
-  if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolbox.list() });
+  if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolbox.list(), reads: toolbox.reads });
   if (root === "types" && method === "GET" && !name) return Response.json({ types: types.info() });
   // Those two are the same for everybody and cost no more than a refusal. The chat asks for them before each of its steps, to see whether the pass still counts.
   const may = new Allowance(env, caller), no = may.call();

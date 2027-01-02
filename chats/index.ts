@@ -40,7 +40,8 @@ Do what they asked and leave the rest of the document as it is. When you are don
 export function serveChats({ path = "/chat", mount = "", documents, ready = (env) => env, agents = builtInAgents }: ChatsOptions): Served {
   const base = `http://artifacts${mount}`; // never leaves this Worker
   /** Whether a pass counts: signed, not run out, not withdrawn. The documents' server knows that best. */
-  const counts = async (env: ArtifactsEnv, pass: string) => (await documents(new Request(`${base}/v1/types`, { headers: { authorization: `Bearer ${pass}` } }), env)).ok;
+  const counts = async (env: ArtifactsEnv, pass: string) => (await asks(env, pass, "types")).ok;
+  const asks = (env: ArtifactsEnv, pass: string, what: string) => documents(new Request(`${base}/v1/${what}`, { headers: { authorization: `Bearer ${pass}` } }), env);
   /** The same pass again, made from what it says. So it stops counting when theirs does. */
   const again = (env: ArtifactsEnv, { iat, exp, ...claims }: Claims) => signPass(env.ARTIFACTS_SECRET, claims, exp - iat, iat * 1000);
 
@@ -88,8 +89,10 @@ export function serveChats({ path = "/chat", mount = "", documents, ready = (env
       const here = presence(session);
       over.addEventListener("abort", () => { here.finished(); });
       let opened = false;
+      // When a message is edited, the chat says what was done after it and stays. What only looked at something isn't part of that.
+      const reads = new Set((await (await asks(env, own, "tools")).json<{ reads?: string[] }>()).reads);
       return (await session.tools()).filter((t) => !LEFT_OUT.has(t.name)).map(({ name, description, input_schema: input }) => ({
-        name, description, input, title: (asked) => doing(name, asked),
+        name, description, input, title: (asked) => doing(name, asked), reads: reads.has(name),
         async run(asked) {
           await still();
           const { ok, code, text, note } = await session.call(name, asked);
