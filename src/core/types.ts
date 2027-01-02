@@ -71,7 +71,7 @@ export type ErrorCode =
   | "no_such_type" | "type_failed" // the contract behind the document
   | "exists" | "no_such_artifact" | "no_such_node" | "bad_input" | "command_reused" | "wrong_tool"
   | "conflicts" | "closed" // drafts
-  | "not_allowed" | "too_big";
+  | "not_allowed" | "too_big" | "too_many";
 
 const REFUSED: unique symbol = Symbol.for("artifacts.EditError") as never;
 /**
@@ -84,6 +84,6 @@ export class EditError extends Error {
   static [Symbol.hasInstance](e: unknown): e is EditError { return typeof e === "object" && e !== null && REFUSED in e; }
 }
 
-export interface ToolResult { ok: boolean; code: "ok" | "replayed" | ErrorCode; text: string; note: string | null }
+export interface ToolResult { ok: boolean; code: "ok" | "replayed" | ErrorCode; text: string; note: string | null; /** With "too_many": in how many seconds to come back. */ wait?: number }
 
 export const MAIN = "main";

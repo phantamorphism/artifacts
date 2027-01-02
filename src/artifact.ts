@@ -862,6 +862,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     } else if (message.t === "undo" && (message.at === undefined || Number.isInteger(message.at))) {
       answer(this.undo(caller, draft, message.at, command));
     } else if (message.t === "fork" && typeof message.draft === "string") {
+      if (!this.live.mayDraft(caller)) return bad("You have made very many drafts of this in a short time. Try again in a minute.");
       answer(this.fork(caller, message.draft, command));
     } else if (message.t === "merge") {
       const answers = answersInput.optional().safeParse(message.answers);

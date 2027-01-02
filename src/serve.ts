@@ -18,7 +18,8 @@ import { talk } from "./chat";
 import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
-import { CLOSE } from "./live";
+import { Allowance } from "./limits";
+import { CLOSE, hangUp } from "./live";
 import { connectionId, EVERYWHERE, openPass, PassError } from "./pass";
 import { peopleOf } from "./people";
 import { builtIn, Types } from "./registry";
@@ -90,6 +91,10 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
         if (root === "upload" && (request.method === "POST" || request.method === "PUT")) return await upload(request, env, rest);
         if (root === "live" && request.headers.get("upgrade") === "websocket") return await live(request, env, url);
         if (root === "mcp") return await mcp(request, env, base, toolbox);
+        if (root === "v1" && rest[0] === "chat" && rest.length === 1 && request.method === "POST") {
+          const no = new Allowance(env, await callerFrom(env, bearer(request))).call();
+          if (no) return answer(no);
+        }
         if (root === "v1" && rest[0] === "chat" && rest.length === 1) return await talk(chat, request, env, base, (r) => served.fetch(r, env));
         const own = outside && root === "v1" && await outside.answer(request, env, { base, rest, systemOf: async () => { const { system, space } = await callerFrom(env, bearer(request)); return system ? space : null; }, server: (r) => served.fetch(r, env) });
         if (own) return own;
@@ -147,6 +152,19 @@ async function live(request: Request, env: ArtifactsEnv, url: URL): Promise<Resp
   const doc = url.searchParams.get("doc");
   const to = doc === null ? null : address(doc);
   if (doc !== null && !to) return new Response("Not found", { status: 404 });
+  const named = (webSocket: WebSocket | null) => {
+    const response = new Response(null, { status: 101, webSocket });
+    if (protocol === "artifacts") response.headers.set("sec-websocket-protocol", "artifacts");
+    return response;
+  };
+  const no = new Allowance(env, caller).call();
+  if (no) {
+    // A browser doesn't hear why a connection was refused, so it is let in and told.
+    const { 0: client, 1: server } = new WebSocketPair();
+    server.accept();
+    hangUp(server, CLOSE.tooMany, no.text, no.wait);
+    return named(client);
+  }
   const response = await (to ? documentOf(env, caller, to.name).fetch(withCaller(`${url.origin}/?draft=${to.draft}`, request, caller)) : env.ARTIFACT_INDEX.getByName(caller.space).fetch(withCaller(url.origin, request, caller)));
   // Whoever is cut off while this connects may be too late for the hanging up. Then it is known by now.
   try { await callerFrom(env, pass, sessionOf(request), true); } catch (e) {
@@ -154,10 +172,7 @@ async function live(request: Request, env: ArtifactsEnv, url: URL): Promise<Resp
     response.webSocket?.close(CLOSE.noAccess, "Your access has ended.");
     throw e;
   }
-  if (protocol !== "artifacts") return response;
-  const named = new Response(null, { status: 101, webSocket: response.webSocket });
-  named.headers.set("sec-websocket-protocol", "artifacts");
-  return named;
+  return protocol === "artifacts" ? named(response.webSocket) : response;
 }
 
 // ---- MCP --------------------------------------------------------------------------------------------------
@@ -176,13 +191,18 @@ async function mcp(request: Request, env: ArtifactsEnv, base: string, toolbox: T
   if (request.method === "DELETE") return new Response(null, { status: 204 });
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
-  let parsedBody: { method?: string } | null;
+  let parsedBody: { method?: string; id?: unknown } | null;
   try { parsedBody = JSON.parse(new TextDecoder().decode(await bytes(request, MAX_BODY))); } catch (e) { if (e instanceof TooBig) throw e; parsedBody = null; }
   if (!parsedBody || typeof parsedBody !== "object") return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "This is not JSON." } }, { status: 400 });
+  const may = new Allowance(env, caller), others = [parsedBody].flat().filter((m) => m?.method !== "tools/call");
+  // A call of a tool is counted where it runs, so that the model gets to read a refusal. Everything else is counted here.
+  const no = may.call(others.length);
+  const { id } = parsedBody;
+  if (no) return Response.json({ jsonrpc: "2.0", id: typeof id === "string" || typeof id === "number" ? id : null, error: { code: -32000, message: no.text } }, { status: 429, headers: later(no) });
   const starting = parsedBody.method === "initialize";
   const session = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
   if (starting) caller = await callerFrom(env, bearer(request), session);
-  await toolbox.server({ env, caller, base }).connect(transport);
+  await toolbox.server({ env, caller, base, may }).connect(transport);
   const response = await transport.handleRequest(new Request(request.url, { method: "POST", headers: request.headers }), { parsedBody });
   if (!starting) return response;
   const named = new Response(response.body, response);
@@ -192,8 +212,10 @@ async function mcp(request: Request, env: ArtifactsEnv, base: string, toolbox: T
 
 // ---- Plain HTTP. src/client.ts wraps it. ------------------------------------------------
 
-const STATUS: Partial<Record<ToolResult["code"], number>> = { ok: 200, replayed: 200, no_change: 200, not_allowed: 403, no_such_artifact: 404, no_such_type: 409, type_failed: 500, no_such_node: 404, exists: 409, stale: 409, not_read: 409, conflicts: 409, closed: 409, command_reused: 409, too_big: 413 };
-const answer = (result: ToolResult & object) => Response.json(result, { status: STATUS[result.code] ?? 400 });
+const STATUS: Partial<Record<ToolResult["code"], number>> = { ok: 200, replayed: 200, no_change: 200, not_allowed: 403, no_such_artifact: 404, no_such_type: 409, type_failed: 500, no_such_node: 404, exists: 409, stale: 409, not_read: 409, conflicts: 409, closed: 409, command_reused: 409, too_big: 413, too_many: 429 };
+/** What a program looks for when it is refused for now. */
+const later = ({ wait }: ToolResult): Record<string, string> => (wait ? { "retry-after": String(wait) } : {});
+const answer = (result: ToolResult & object) => Response.json(result, { status: STATUS[result.code] ?? 400, headers: later(result) });
 const creation = z.object({ name: z.string().regex(NAME, "lower case letters, digits and hyphens"), type: z.string(), title: z.string().min(1).max(200), content: z.string().optional(), access: accessChange.optional(), folder: z.string().max(1000).optional() });
 const fault = (error: z.ZodError) => problem(400, "bad_input", error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
 const MOVE_AT_ONCE = 100;
@@ -235,8 +257,11 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
 
   if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolbox.list(), reads: toolbox.reads });
   if (root === "types" && method === "GET" && !name) return Response.json({ types: types.info() });
+  // Those two are the same for everybody and cost no more than a refusal. The chat asks for them before each of its steps, to see whether the pass still counts.
+  const may = new Allowance(env, caller), no = may.call();
+  if (no) return answer(no);
   if (root === "tools" && method === "POST" && name) {
-    const result = await toolbox.run({ env, caller, base }, name, await body(request), commandId);
+    const result = await toolbox.run({ env, caller, base, may }, name, await body(request), commandId);
     return result ? answer(result) : problem(404, "no_such_tool", `There is no tool called ${name}.`);
   }
   if (root === "connections" && !part) return connections(request, env, caller, name);
@@ -261,7 +286,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     const { name: wanted, type, title, content, access, folder } = input.data;
     if (!types.get(type)) return problem(400, "bad_input", `there is no type "${type}" (types: ${types.names.join(", ")})`);
     const stub = env.ARTIFACTS.getByName(objectName(caller.space, wanted));
-    const made = await stub.create(caller, wanted, type, title, content, commandId, access, folder);
+    const made = await may.making(async () => stub.create(caller, wanted, type, title, content, commandId, access, folder));
     if (!made.ok) return answer(made);
     return Response.json({ document: await stub.info(caller) }, { status: 201 });
   }

@@ -497,6 +497,17 @@ Once an agent has used a pass that lasts longer than an hour, as `mcp` makes the
 
 The pass that `npm start` prints for Claude Code can read and change, and what Claude makes with it is yours alone until you share it. The one that it printed before version 0.10 could also share and delete, and goes on doing so until it runs out or you disconnect it.
 
+### How much one may ask
+
+An agent that runs away, or a script in a loop, would keep the server from everybody else. So each person and each connection of an agent can make **600 calls a minute**, and **300 new documents and drafts an hour**. That is far more than work takes. All of it can come at once, and what is used comes back bit by bit.
+
+- **Whoever goes over it hears how long to wait**, and nothing was done. An agent reads it as the answer to its call, in words, and goes on after that. Over HTTP it is the status 429 with `Retry-After`, and the code `too_many` with `wait` in seconds. The viewer says it to a person, and connects again by itself.
+- **Others don't notice.** An agent uses up nothing of the person it works for or of their other agents, and a guest's link nothing of whoever it was made for. All runs of one agent without a [connection](#the-agents-that-are-connected) count together, for each person it works for.
+- **Change it** with `ARTIFACTS_CALLS_A_MINUTE` and `ARTIFACTS_DOCUMENTS_AN_HOUR`, a number or `off`: in `vars` in your `wrangler.jsonc`, as `npm start -- --var ARTIFACTS_CALLS_A_MINUTE:2000`, or in the app's settings in Cell. An agent of yours that serves many people without working `for` one of them may need more.
+- **Not counted** is what the client does as the system itself, and asking which tools and types there are. What the chat does to documents counts for the chat, and what a model costs isn't limited by this.
+- **It costs next to nothing,** less than a microsecond for each call. The counts are in memory, so a new start begins at zero. Where the server runs in many places at once, as on Cloudflare, each of them counts by itself.
+- **Who comes without a pass isn't known here, so nobody is counted.** Limits for each address belong in front of a server that is open to the internet.
+
 ### Cutting somebody off
 
 `cutOff` ends what a user or an agent has in every space, whichever one the client is for, and in spaces that are new later. A user's agents end with them.
@@ -572,7 +583,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | `/v1/sign-in` | With a sign-in plugin: `POST` swaps its proof for a pass, and a browser that is sent there signs in and comes back. This one takes no pass |
 | `/v1/logins` | Who has signed in. `POST` with `{ login, person }` links one, `DELETE` with `{ login }` undoes that. Only for a pass of the kind `system` |
 | `/v1/chat` | `GET` says who answers in the chat. `POST` asks it, and the answer is a line of JSON per event |
-| `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]`. It closes with 4401 when the pass runs out, and for an agent whose pass names groups after an hour. Then connect again |
+| `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]`. It closes with 4401 when the pass runs out, and for an agent whose pass names groups after an hour. Then connect again. With 4429 there were [too many calls](#how-much-one-may-ask), and the message before it has the seconds to wait in `wait` |
 | `/view#doc=<name>&pass=<pass>` | The viewer on its own, with that document open and the list of the others beside it. A pass that is limited to the document, as `link(who, { document })` makes, shows it alone, such as in a web view in a native app or for a guest |
 
 ## Safety
@@ -600,7 +611,9 @@ Documents from the proof of concept are not taken along: they have no owner. `te
 | A diagram | 1,000 shapes |
 | Pictures | 10 MB each, 200 MB in a document |
 | A type's own viewer | What fits into your Worker. It is fetched once by each browser |
-| A command from the browser | 200 KB of input, 20 a second |
+| A command from the browser | 200 KB of input, 20 a second over one connection and 100 a second for one person in one document |
+| Calls | 600 a minute for each person and each agent's connection. [It can be changed](#how-much-one-may-ask) |
+| New documents and drafts | 300 an hour for each of them. It can be changed too |
 | Pictures and history | Kept as long as the document is |
 | Folders | 10 deep, 60 characters each |
 
@@ -627,7 +640,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 
 **Missing:**
 
-- **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
+- **A limit on what somebody keeps here,** in all their documents together, and on what the chat's model may cost.
 - **Your users in the viewer's sharing,** where no sign-in of this server knows them. There people are found by ID, or once they have done something in the document.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
@@ -649,6 +662,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/folders.ts` | What a folder's path may be |
 | `src/deleted.ts` | What somebody may bring back |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
+| `src/limits.ts` | How many calls and new documents one person or agent may make, and what they hear after that |
 | `src/connections.ts` | What is kept of the agents that are connected, and of their people's groups |
 | `src/sharing.ts` | The log of who a document was shared with |
 | `src/sign-in.ts`, `people.ts` | Swapping a sign-in from outside for a pass, and which logins are one person |

@@ -95,6 +95,16 @@ describe("where people sign in", () => {
 });
 
 describe("where nobody does", () => {
+  it("whoever connected too often is told, and comes back with the same pass after the wait, not before", async () => {
+    const link = pass(3600), p = page(null, { hash: `#pass=${link}` });
+    await until(() => p.sockets.length === 1 && p.sockets[0].readyState === 1);
+    p.sockets[0].hear({ t: "bye", code: 4429, reason: "That was too much in a short time.", wait: 1 });
+    await until(() => /connects again by itself in 1 seconds/.test(p.window.document.body.textContent));
+    await new Promise((r) => setTimeout(r, 700));
+    assert.equal(p.sockets.length, 1);
+    await until(() => p.sockets.length === 2);
+    assert.equal(p.sockets[1].token, link);
+  });
   it("nothing of it is there", async () => {
     const p = page(null);
     await new Promise((r) => setTimeout(r, 100));

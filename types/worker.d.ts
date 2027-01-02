@@ -9,6 +9,10 @@ export interface ArtifactsEnv {
   ARTIFACT_INDEX: DurableObjectNamespace<any>;
   /** At least 32 characters. Signs the passes that say who somebody is. */
   ARTIFACTS_SECRET: string;
+  /** How many calls one person, or one agent's connection, may make in a minute. A number or "off", 600 if left out. */
+  ARTIFACTS_CALLS_A_MINUTE?: string;
+  /** How many documents and drafts one of them may make in an hour. A number or "off", 300 if left out. */
+  ARTIFACTS_DOCUMENTS_AN_HOUR?: string;
 }
 export interface ServeOptions {
   /** Where this is mounted, such as "/artifacts". The root if left out. */

@@ -156,7 +156,7 @@ const live = {
       url.protocol = url.protocol.replace("http", "ws");
       const next = new WebSocket(url, ["artifacts", pass]);
       let over = false;
-      const ended = ({ code, reason }) => {
+      const ended = ({ code, reason, wait: seconds }) => {
         if (over || closed) return;
         over = true;
         next.close();
@@ -166,6 +166,11 @@ const live = {
         if (code === 4403 || code === 4404) return finish(reason);
         if (code === 4401) { passes.now = null; start(); return; }
         onState?.(false);
+        if (code === 4429) { // the pass is good, only the next moment isn't
+          toast(`That was too much in a short time. This connects again by itself in ${seconds ?? 10} seconds.`, true);
+          timer = setTimeout(start, (seconds ?? 10) * 1000);
+          return;
+        }
         // A browser doesn't say why a connection was refused. A pass that no longer counts is one reason, so try a new one, but not forever.
         if (!opened && navigator.onLine !== false) { passes.now = null; if (++refused > 6) return finish("The connection was refused. Open the document again from where you came from."); }
         setTimeout(start, wait);
