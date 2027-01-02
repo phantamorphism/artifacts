@@ -1,8 +1,10 @@
 // Who may do what. One function decides, roleIn, and every way into a document goes through it.
 import { z } from "zod";
 import type { Actor } from "./core/types";
+import { connectionSub } from "./connections";
+import type { Said } from "./connections";
 import { CHAT, PassError } from "./pass";
-import type { Role } from "./pass";
+import type { Connection, Role } from "./pass";
 export type { Role } from "./pass";
 
 export const ROLES = ["view", "edit", "manage"] as const satisfies Role[];
@@ -22,6 +24,8 @@ export interface Caller {
   share: Role | null;
   doc?: string;
   grant?: Record<string, Role>;
+  /** The ID of the connection, for an agent that has one. See connections.ts. */
+  connection?: string;
   /** Milliseconds. When the pass was made: cutting somebody off ends the ones from before. */
   from: number;
   /** Milliseconds. An open connection hears nothing after this. */
@@ -50,7 +54,7 @@ const claims = z.object({
  * Turns the claims of a genuine pass into a caller. `session` tells two runs of one agent apart, because what an agent
  * has read is kept per run. It comes from the caller, which is fine: it can only divide an agent's own identity.
  */
-export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
+export function callerOf(pass: Record<string, unknown>, session = "", connection: string | null = null): Caller {
   const read = claims.safeParse(pass);
   if (!read.success) throw new PassError("malformed", `This pass has something wrong with "${read.error.issues[0]!.path.join(".") || read.error.issues[0]!.message}".`);
   const p = read.data;
@@ -67,7 +71,7 @@ export function callerOf(pass: Record<string, unknown>, session = ""): Caller {
     space: p.space, system: p.kind === "system",
     subjects: [agent && !p.for ? `agent:${p.sub}` : `user:${p.for?.id ?? p.sub}`, ...(p.groups ?? []).map((g) => `group:${g}`)],
     max: p.max ?? (agent ? "edit" : "manage"), merge: p.merge ?? "agents", share: p.share ?? null,
-    ...(p.doc && { doc: p.doc }), ...(p.grant && { grant: p.grant }), from: p.iat * 1000, until: p.exp * 1000,
+    ...(p.doc && { doc: p.doc }), ...(p.grant && { grant: p.grant }), ...(connection && { connection }), from: p.iat * 1000, until: p.exp * 1000,
   };
 }
 
@@ -120,7 +124,33 @@ export const firstAccess = (caller: Caller): Access => ({ everyone: caller.share
 /** The name of a document's Durable Object. Neither part can hold a "/", so no two documents share one. */
 export const objectName = (space: string, name: string) => `${space}/${name}`;
 
-/** The names a pass can be cut off by: the person, the agent, and the person an agent works for. */
-export const cutOffNames = ({ subjects, actor }: Caller): string[] => [subjects[0]!, ...(actor.kind === "agent" ? [`agent:${actor.id.split("/")[2]}`] : [])];
+/** The names a pass can be cut off by: the person, the agent, the person an agent works for, and the agent's connection. */
+export const cutOffNames = ({ subjects, actor, connection }: Caller): string[] => [subjects[0]!, ...(actor.kind === "agent" ? [`agent:${actor.id.split("/")[2]}`] : []), ...(connection ? [connectionSub(connection)] : [])];
 /** Whether this caller's pass is one of those that end when `sub` is cut off at that moment. */
 export const isCutOff = (caller: Caller, sub: string, before: number): boolean => !(caller.from >= before) && cutOffNames(caller).includes(sub);
+
+/** The record of a connection, from the claims of its pass. */
+export function connectionOf(pass: Record<string, unknown>, id: string, now = Date.now()): Connection {
+  const p = claims.parse(pass);
+  return { id, agent: p.sub, name: p.name || null, person: p.for?.id ?? null, max: p.max ?? "edit", document: p.doc ?? null, grant: p.grant ?? null, share: p.share ?? null, made: p.iat * 1000, until: p.exp * 1000, last: now };
+}
+/** The names that the passes of a connection can be cut off by, beside its own. */
+export const ownersOf = ({ person, agent }: Connection): string[] => [...(person === null ? [] : [`user:${person}`]), `agent:${agent}`];
+/**
+ * Who may see connections and end them: a person, for those of their own agents, and whoever holds the secret, for all. Never
+ * an agent, whatever its pass allows, and nobody with a pass that is limited in any way, such as a link for a guest.
+ */
+export const mayEndConnections = (caller: Caller): boolean => caller.system || (caller.actor.kind === "person" && caller.doc === undefined && !caller.grant && caller.max === "manage" && caller.until > Date.now());
+
+/** How long an open connection of an agent with groups lasts. Then it has to come again, as a person does, and by that time its groups may be fewer. */
+const GROUPS_MS = 3600_000;
+/**
+ * An agent's pass is good for months, and names the groups its person was in when it was made. If a later pass of that person
+ * names fewer, the agent has only those. It never gets one that isn't in its own pass.
+ */
+export function withGroups(caller: Caller, said: Said | null, now = Date.now()): Caller {
+  const [who, ...groups] = caller.subjects as [string, ...string[]];
+  if (caller.actor.kind !== "agent" || !groups.length) return caller;
+  const left = said && said.at > caller.from ? groups.filter((g) => said.groups.includes(g.slice("group:".length))) : groups;
+  return { ...caller, subjects: [who, ...left], until: Math.min(caller.until, now + GROUPS_MS) };
+}
