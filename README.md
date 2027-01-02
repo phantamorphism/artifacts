@@ -316,7 +316,7 @@ If you take a type away, its documents stay. They are in the list, can be shared
 - **Claude Code and Codex** answer through the helper, with the sign-in that they have on its machine. Each gets the documents' tools and none of its own: no shell, no files, no web, and nothing of your settings, servers, hooks, skills, `CLAUDE.md` or `AGENTS.md`. Codex has to be 0.179 or later, because an older one can't leave its own tools out. It gets nothing to do then, and the chat says so.
 - **A message can be edited** after it was sent, with **Edit** below it or the up arrow in the empty field. It gets a new answer, and the version before is kept with everything that came after it: two arrows at the message go between them. What was changed in a document stays changed. The chat says so before the edit is sent, and **Undo** takes it back.
 - **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code`, `codex` or `workers-ai`, or `off`. Without it, people pick in the chat. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another. It goes to whichever answers, so set `ARTIFACTS_CHAT` with it.
-- **Chats from before version 0.10** open as they were. Going back to an older version is no good after a message was edited: it shows all versions in a row, as if each had been said. So copy the data first if you may want to go back.
+- **Chats from before version 0.11** open as they were. Going back to an older version is no good after a message was edited: it shows all versions in a row, as if each had been said. So copy the data first if you may want to go back.
 - **A page that brings an agent of its own** has the panel for that, as before.
 
 A host of its own takes it from `artifacts/chats`:
