@@ -336,7 +336,11 @@
     const place = (el) => { const { top, height } = el.getBoundingClientRect(); return { top: top + scrollY, end: top + scrollY + height }; };
     /** The text that is read from top to bottom, if the type says that there is one. Only beside that is there room for any of this. */
     const text = () => document.querySelector("[data-read]");
-    let around = { marks: [], asks: false, keys: "" }, lit = null;
+    let around = { marks: [], asks: false, keys: "", points: null }, lit = null;
+    /** Parts where somebody here has said what should change. What comes of it is said there, outside of this page, so no name lies over them as well. */
+    let held = new Set();
+    const isHeld = (id) => held.size > 0 && (held.has(id) || partsOf(id).some((el) => { for (let x = el; x; x = x.parentElement) if (held.has(x.dataset.id)) return true; return false; }));
+    const hold = (ids) => { held = new Set(Array.isArray(ids) ? ids : []); };
     /** Beside each part, who changed it last, in their color. Changes that lie under each other share a line. */
     const drawSides = () => {
       const read = text(), by = new Map(read && at === null ? around.marks.flatMap((m) => m.ids.map((id) => [id, m])) : []), lines = [];
@@ -349,7 +353,7 @@
       }
       const left = read ? read.getBoundingClientRect().left - 20 : 0;
       sides.replaceChildren(...lines.filter(({ top, end }) => end - top > 4).map(({ mark, top, end }) => {
-        const b = make("button", { type: "button", class: "by", "aria-label": `${mark.about}: ${mark.what}. Show this change`, "data-about": mark.about, onclick: () => tell({ artifact: "look", at: mark.at }) });
+        const b = make("button", { type: "button", class: "by", "aria-label": `${mark.about}: ${mark.what}. Show this change`, ...(!mark.ids.some(isHeld) && { "data-about": mark.about }), onclick: () => tell({ artifact: "look", at: mark.at }) });
         for (const [k, v] of Object.entries({ top: `${top + 3}px`, height: `${Math.max(end - top - 6, 6)}px`, left: `${Math.max(left, 2)}px`, "--who": mark.color, "--fade": mark.fade })) b.style.setProperty(k, v);
         return b;
       }));
@@ -378,7 +382,7 @@
     let redrawing = 0;
     /** What is wider than the page gets smaller, as far as it can still be read. */
     const shrink = () => { for (const el of document.querySelectorAll("[data-shrink]")) { el.style.zoom = ""; const room = el.parentElement.clientWidth, { offsetWidth } = el; if (offsetWidth > room) el.style.zoom = Math.max(0.5, room / offsetWidth); } };
-    const redraw = () => { cancelAnimationFrame(redrawing); redrawing = requestAnimationFrame(() => { shrink(); drawSides(); drawOutline(); look(); }); };
+    const redraw = () => { cancelAnimationFrame(redrawing); redrawing = requestAnimationFrame(() => { shrink(); drawSides(); drawOutline(); look(); moved(); }); };
     const look = scrolls();
     addEventListener("scroll", follow, { passive: true });
     addEventListener("resize", redraw);
@@ -586,13 +590,59 @@
     addEventListener("keyup", (e) => { if (e.shiftKey || e.key === "Shift") offer(); });
     document.addEventListener("selectionchange", () => { if (getSelection().isCollapsed) over.hidden = true; });
 
+    // ---- Where the parts are, for whoever points at one to have it changed. All of that is drawn outside of here, see parts/in-place.js. ----
+    const MOST_PARTS = 2000;
+    const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) });
+    const some = (a) => a.right > a.left && a.bottom > a.top;
+    /** Those on show and as much again on each side, so that the keyboard gets on and a long document stays quick. */
+    const places = (beyond = 1) => {
+      const found = new Map(), all = { left: 0, top: 0, right: innerWidth, bottom: innerHeight }, near = { left: -beyond * innerWidth, top: -beyond * innerHeight, right: (1 + beyond) * innerWidth, bottom: (1 + beyond) * innerHeight };
+      const walk = (el, clip) => {
+        for (const child of el.children) {
+          const box = child.getBoundingClientRect(), id = child.dataset?.id ?? ("edit" in (child.dataset ?? {}) ? child.dataset.next : undefined);
+          if (some(box) && !some(meet(box, near))) continue; // and so is everything in it
+          // What has scrolled out of its own box can lie where something else is on show.
+          const seen = clip ? meet(box, clip) : box, place = some(seen) ? seen : some(meet(box, all)) ? null : box;
+          if (id !== undefined && some(box) && place) found.set(id, [id, place.left, place.top, place.right - place.left, place.bottom - place.top]);
+          if (child.children.length) walk(child, (child.scrollWidth > child.clientWidth + 1 || child.scrollHeight > child.clientHeight + 1) && getComputedStyle(child).overflow !== "visible" ? meet(box, clip ?? box) : clip);
+        }
+      };
+      if (at === null) walk(document.body, null);
+      return found.size > MOST_PARTS && beyond ? places(0) : [...found.values()].slice(0, MOST_PARTS);
+    };
+    const pointable = () => around.points === "parts" && at === null;
+    let moving = 0, passing = 0, inside = false;
+    const moved = () => { if (!pointable()) return; cancelAnimationFrame(moving); moving = requestAnimationFrame(() => tell({ artifact: "moved" })); };
+    /** The mouse in here is over the viewer's page too, which can't see it. Not while it picks two parts for an arrow. */
+    addEventListener("pointermove", ({ clientX: x, clientY: y, buttons, pointerType }) => {
+      if (!pointable() || picking || pointerType === "touch") return;
+      cancelAnimationFrame(passing);
+      passing = requestAnimationFrame(() => { inside = true; tell({ artifact: "mouse", x, y, buttons }); });
+    }, { passive: true });
+    const gone = () => { cancelAnimationFrame(passing); if (inside) { inside = false; tell({ artifact: "mouse" }); } };
+    document.documentElement.addEventListener("pointerleave", gone);
+    addEventListener("keydown", gone, true); // whoever writes isn't looking for it
+    for (const what of ["scroll", "resize"]) addEventListener(what, moved, { passive: true, capture: true });
+    /** Scrolls what is at this place, the innermost that can. */
+    const scrollAt = ({ x, y, dx, dy }) => {
+      if (![x, y, dx, dy].every(Number.isFinite)) return;
+      for (let el = document.elementFromPoint(x, y) ?? document.documentElement; el; el = el.parentElement) {
+        const { scrollLeft, scrollTop } = el;
+        if (el !== document.documentElement && !/auto|scroll/.test(getComputedStyle(el).overflow)) continue;
+        el.scrollBy(dx, dy);
+        if (el.scrollLeft !== scrollLeft || el.scrollTop !== scrollTop) return;
+      }
+    };
+    const bring = (id) => (partsOf(id).at(-1) ?? document.querySelector(`[data-next="${CSS.escape(id)}"]`))?.scrollIntoView({ block: "center", inline: "nearest" });
+
     /** The viewer's own keys, for whoever has the keyboard in here. Whoever types keeps theirs. */
     addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.altKey || e.isComposing || at !== null) return;
       const cmd = around.keys === "⌘" ? e.metaKey : e.ctrlKey, key = e.key.toLowerCase(), types = !!e.target.closest?.("input, textarea, select, [contenteditable]:focus");
-      if (cmd ? e.shiftKey || !["j", "k", ...(types ? [] : ["z"])].includes(key) : types || e.metaKey || e.ctrlKey || !["[", "h", "p", "escape"].includes(key)) return;
+      if (cmd ? e.shiftKey || !["j", "k", ...(around.points ? ["e"] : []), ...(types ? [] : ["z"])].includes(key) : types || e.metaKey || e.ctrlKey || !["[", "h", "p", "escape"].includes(key)) return;
       if (key !== "escape") e.preventDefault();
-      tell({ artifact: "key", key: e.key, cmd });
+      const on = key === "e" && ((n) => (n?.nodeType === Node.ELEMENT_NODE ? n : n?.parentElement)?.closest("[data-id], [data-next]")?.dataset)(types ? e.target : getSelection().anchorNode);
+      tell({ artifact: "key", key: e.key, cmd, ...(on && { id: on.id ?? on.next }) });
     });
     // ---- Commands that the type put into its view ----
     const doing = new Map(); // what to do when the answer comes, by number
@@ -746,6 +796,10 @@
       if (m.artifact === "present") { finish(); present(m.on === true); redraw(); }
       if (m.artifact === "saved") saved(m);
       if (m.artifact === "done") { doing.get(m.n)?.(m.ok === true, m.text); doing.delete(m.n); }
+      if (m.artifact === "places") tell({ artifact: "places", n: m.n, places: places() });
+      if (m.artifact === "wheel") scrollAt(m);
+      if (m.artifact === "bring" && typeof m.id === "string") bring(m.id);
+      if (m.artifact === "held") { hold(m.ids); flag?.remove(); drawSides(); }
       if (m.artifact !== "show") return;
       finish();
       editable = m.editable === true;
@@ -758,11 +812,14 @@
       if (!own.start || editing || !own.draw(m, m.changed ? { ids: m.changed, by: m.by, color: m.color } : null)) show(m.view);
       if (at !== null) turn(at);
       roomy(m);
-      const played = before ? play(before, m.by, m.color) : [];
+      hold(m.held);
+      const by = m.changed?.some(isHeld) ? "" : m.by; // then it is said there already
+      const played = before ? play(before, by, m.color) : [];
       if (m.changed) mark(m.changed.filter((id) => !played.includes(id)), m.color);
-      around = { marks: Array.isArray(m.marks) ? m.marks : [], asks: m.asks === true, keys: m.keys ?? "" };
+      around = { marks: Array.isArray(m.marks) ? m.marks : [], asks: m.asks === true, keys: m.keys ?? "", points: m.points ?? null };
+      if (!pointable()) gone();
       if (!editing) light(m.lit, m.was);
-      if (m.changed && !own.running && !played.length) sign(m.changed, m.by, m.color);
+      if (m.changed && !own.running && !played.length) sign(m.changed, by, m.color);
       redraw();
       if (!begun) { begun = true; measure(); new ResizeObserver(redraw).observe(document.body); }
     });

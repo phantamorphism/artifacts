@@ -931,7 +931,7 @@ describe("the viewer", () => {
   };
   const real = (sent) => sent.filter((m) => m.t !== "problem");
   /** What the frame is given of the document itself, without what the viewer has drawn around it. */
-  const core = ({ room, titled, asks, keys, marks, lit, ...m }) => m;
+  const core = ({ room, titled, asks, keys, marks, lit, points, held, ...m }) => m;
 
   it("puts the document in a sandbox without an origin of its own", async () => {
     const plain = (await view()).iframe().getAttribute("sandbox").split(" ");
