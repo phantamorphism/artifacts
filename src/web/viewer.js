@@ -7,6 +7,7 @@
 import { ask as dialog, find, h, icon, defineIcons, toast as toasted } from "@phantamorphism/palette";
 import { agent } from "./parts/agent.js";
 import { arrange } from "./parts/arrange.js";
+import { showConnections } from "./parts/connections.js";
 import { deletedNews, showDeleted } from "./parts/deleted.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
 import { kindCards } from "./parts/kinds.js";
@@ -31,6 +32,8 @@ let me = "";
 let mine;
 let mayCreate = false;
 let mayDelete = false; // whether there can be anything that the reader may bring back
+/** Whether the reader may see which agents are connected in their name. Not with a pass that is limited, such as a guest's. */
+let hasAgents = false;
 let open = null; // the document on the stage
 
 /** A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. */
@@ -195,6 +198,8 @@ const live = {
     return { ok: response.ok, ...await response.json() };
   },
   create(document) { return this.call("POST", "documents", document); },
+  connections() { return this.call("GET", "connections"); },
+  endConnection(id) { return this.call("DELETE", `connections/${id}`); },
   place(name, folder) { return this.call("PATCH", `documents/${name}`, { folder }); },
   /** Who a document is shared with, with the log of that. Only for those who manage it. */
   sharing(name, before) { return this.call("GET", `documents/${name}/sharing${before ? `?before=${before}` : ""}`); },
@@ -328,18 +333,22 @@ let pane = null;
 function drawPane() {
   const themes = [["light", "Light", "sun"], ["dark", "Dark", "moon"], [null, "Like this device", "device"]];
   const you = h("button", { type: "button", class: "ui-item", id: "you" }, h("span", { class: "ui-item-text" }, "You"), h("ui-icon", { name: "more" }));
-  const menu = h("ui-menu", { for: "you" }, h("div", { role: "group", "aria-label": "Colors" }, themes.map(([theme, name, drawing]) => h("button", { type: "button", "aria-checked": theme === (isTheme(chosen) ? chosen : null), onclick: (e) => {
+  const agents = h("button", { type: "button", onclick: () => openAgents() }, icon("agents"), "Connected agents"), leave = !framed && signOut();
+  const menu = h("ui-menu", { for: "you" }), colors = h("div", { role: "group", "aria-label": "Colors" }, themes.map(([theme, name, drawing]) => h("button", { type: "button", "aria-checked": theme === (isTheme(chosen) ? chosen : null), onclick: (e) => {
     choose(theme);
-    for (const b of menu.querySelectorAll("button")) b.setAttribute("aria-checked", String(b === e.currentTarget));
-  } }, icon(drawing), name))), !framed && signOut());
+    for (const b of colors.querySelectorAll("button")) b.setAttribute("aria-checked", String(b === e.currentTarget));
+  } }, icon(drawing), name)));
+  // The colors aren't there when the page around this one has decided on them. With nothing else there either, it is only a name.
+  const offer = () => { arrange(menu, hasAgents && agents, !isTheme(given) && colors, leave); you.disabled = !menu.childElementCount; };
   const bin = h("button", { type: "button", class: "ui-item", id: "deleted", onclick: () => bringBackFrom() }, icon("trash"), h("span", { class: "ui-item-text" }, "Deleted"));
-  pane = { bin, make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, bin, you, menu),
+  pane = { bin, offer, make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, bin, you, menu),
     head: h("header", {}, h("h1", {}, "Artifacts"), tool("search", "Search", () => search(), { keys: `${CMD}K` })), fold: tool("side", "Hide the list", null, { keys: "[", cls: "wide", "data-ui-fold": "" }) };
   pane.head.append(pane.fold);
   $("list").replaceChildren(pane.head, pane.body, pane.foot);
   // On a phone the shell puts the list away when something in it is pressed. Only a document leads away from it.
   $("list").onclick = (e) => { if (e.target.closest("button.ui-item")) e.stopPropagation(); };
 }
+const openAgents = () => showConnections({ list: () => net.connections(), end: (id) => net.endConnection(id), ago });
 /** Loads the next page when its button comes into view, where the browser can tell. */
 const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { rootMargin: "300px" }) : null;
 
@@ -378,7 +387,7 @@ function drawList() {
   pane.you.querySelector(".ui-item-text").textContent = !me || me === "Me" ? "You" : me;
   pane.bin.hidden = !mayDelete; pane.you.hidden = !me;
   pane.foot.hidden = !me && !mayDelete;
-  pane.you.disabled = isTheme(given); // then the page around this one has decided
+  pane.offer();
   if (me && !pane.you.querySelector(".face")) pane.you.prepend(face({ name: me, kind: "person" }));
 }
 /** For news from the server, which can come a hundred at a time: at once, and then not again for a moment. */
@@ -405,6 +414,7 @@ function search() {
     edits && isMain && { name: "New draft…", icon: "branch", run: () => doc.newDraft() },
     edits && isMain && !alone && { name: "Move to…", icon: "folder", run: () => doc.move() },
     !alone && mayDelete && { name: "Deleted documents", icon: "trash", run: () => bringBackFrom() },
+    !alone && hasAgents && { name: "Connected agents", icon: "agents", run: openAgents },
     !isTheme(given) && { name: dark ? "Light colors" : "Dark colors", icon: dark ? "sun" : "moon", run: () => { choose(dark ? "light" : "dark"); pane = null; drawList(); } }].filter(Boolean);
   find({ hint: alone ? "Do something" : "Search or do something", async list(words) {
     const mine = ++typing, has = (text) => text.toLowerCase().includes(words.toLowerCase());
@@ -1402,7 +1412,7 @@ if (alone) { $("list").remove(); go(asked.get("doc")); } else {
   try { shell.folded = !!asked.get("doc") && localStorage.getItem("ui-shell:artifacts") === "1"; } catch { /* then it is there */ }
   if (asked.get("doc")) go(asked.get("doc")); else drawHome();
   shelf.line = net.list((m) => {
-    if (m.t === "list") { me = m.me ?? me; mayCreate = m.create === true; mayDelete = m.deletes === true; }
+    if (m.t === "list") { me = m.me ?? me; mayCreate = m.create === true; mayDelete = m.deletes === true; hasAgents = m.connections === true; }
     shelf.hear(m);
     if (m.t === "list") { if (home && !open) drawHome(); deletedNews(); }
     if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();

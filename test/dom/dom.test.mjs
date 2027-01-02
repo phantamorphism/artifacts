@@ -1362,6 +1362,83 @@ describe("the viewer", () => {
     assert.deepEqual([root.dataset.theme, v.window.localStorage.getItem("theme")], [undefined, null]);
   });
 
+  describe("the agents that are connected", () => {
+    const list = (more) => ({ t: "list", me: "Mia", folders: [], docs: [], more: false, create: true, connections: true, ...more });
+    const one = { id: "a1", agent: "claude-code", name: "Claude", person: "me", max: "edit", document: null, grant: null, share: null, made: Date.now() - 864e5, until: Date.now() + 80 * 864e5, last: Date.now() - 5 * 6e4 };
+    const asked = async (connections, options) => {
+      const v = await view(hello, { list: true, ...options });
+      v.ended = [];
+      v.net.connections = async () => (Array.isArray(connections) ? { ok: true, connections: connections.filter((c) => !v.ended.includes(c.id)) } : connections);
+      v.net.endConnection = async (id) => { const said = v.net.answers?.shift() ?? { ok: true }; if (said.ok) v.ended.push(id); return said; };
+      v.net.toList(list());
+      v.button("Connected agents").click(); await tick();
+      v.rows = () => [...v.document.querySelectorAll(".joined > li")];
+      return v;
+    };
+
+    it("are in the menu under the reader's name for those who may see them, also where the page around it decides on the colors", async () => {
+      const v = await view(hello, { around: true, list: true }), you = () => v.document.getElementById("you");
+      v.net.toList(list({ connections: false }));
+      assert.equal(v.button("Connected agents"), undefined);
+      v.net.toList(list());
+      assert.deepEqual([...v.document.querySelectorAll("ui-menu[for=you] button")].map(nameOf), ["Connected agents", "Light", "Dark", "Like this device"]);
+      v.button("Dark").click();
+      assert.equal(v.button("Connected agents").hasAttribute("aria-checked"), false); // it isn't one of the colors
+      v.fromHost({ artifacts: "theme", theme: "light" });
+      assert.deepEqual([[...v.document.querySelectorAll("ui-menu[for=you] button")].map(nameOf), you().disabled], [["Connected agents"], false]);
+      v.net.toList(list({ connections: false }));
+      assert.equal(you().disabled, true);
+    });
+    it("are found by search too", async () => {
+      const v = await view(hello, { list: true });
+      v.net.connections = async () => ({ ok: true, connections: [] });
+      v.net.toList(list());
+      v.button("Search").click(); await v.find(""); await v.pick("Connected agents"); await tick();
+      assert.match(v.dialog().textContent, /None is connected/);
+    });
+    it("say what each may do, since when and until when, and when it was last here", async () => {
+      const v = await asked([one, { ...one, id: "a2", name: null, max: "manage", share: "manage" }, { ...one, id: "a3", max: "view", grant: { plan: "manage", notes: "view" } }, { ...one, id: "a4", document: "plan" }, { ...one, id: "a5", grant: {} }]);
+      const [first, full, some, single, none] = v.rows().map((r) => r.textContent);
+      assert.match(first, /^Claude claude-codeReads and changes your documents\. It can’t share or delete them\.Last used 5 minutes ago\. Made on .+, good until .+\.Disconnect$/);
+      assert.match(full, /^claude-codeReads, changes, shares and deletes your documents\. What it makes, everyone here may change, share and delete\./);
+      assert.match(some, /Nothing but plan \(may only read\), notes \(may only read\)\./); // the pass says at most, so that comes first
+      assert.match(single, /Nothing but plan \(may change\)\./);
+      assert.match(none, /Opens no document at all\./);
+    });
+    it("end one at a time, after a question, and a refusal is said where it was asked", async () => {
+      const v = await asked([one, { ...one, id: "a2", name: "Codex" }]), dialogs = () => [...v.document.querySelectorAll("dialog[open]")];
+      const press = (row) => row.querySelector("button").click(), yes = async () => { dialogs().at(-1).querySelector("form").dispatchEvent(new v.window.Event("submit", { cancelable: true })); await tick(); };
+      press(v.rows()[1]); await tick();
+      assert.match(dialogs().at(-1).textContent, /^Disconnect Codex\?/);
+      assert.deepEqual(v.ended, []);
+      dialogs().at(-1).close(); await tick(); // no
+      assert.deepEqual([v.ended, v.rows().length], [[], 2]);
+      press(v.rows()[1]); await tick();
+      v.net.answers = [{ ok: false, code: "not_allowed", text: "Not now." }];
+      await yes();
+      assert.match(dialogs().at(-1).textContent, /Not now\./);
+      await yes(); await tick(20);
+      assert.deepEqual([v.ended, v.rows().map((r) => r.querySelector("b").textContent), v.toast(), dialogs().length], [["a2"], ["Claude claude-code"], "Codex is disconnected.", 1]);
+      press(v.rows()[0]); await tick();
+      v.net.answers = [{ ok: false, code: "no_such_connection", text: "There is none." }]; // somebody was faster
+      v.ended.push("a1");
+      await yes();
+      assert.deepEqual(v.rows().map((r) => r.textContent), ["None is connected."]);
+    });
+    it("a name or a document is text, never markup, and no answer is said", async () => {
+      const v = await asked([{ ...one, name: "<img src=x>", document: "<b>plan</b>" }]);
+      assert.equal(v.document.querySelector(".joined img, .joined p b"), null);
+      assert.match(v.rows()[0].textContent, /<img src=x>/);
+      for (const answer of [null, { ok: false, text: "Only a person may." }]) {
+        const w = await view(hello, { list: true });
+        w.net.connections = async () => { if (!answer) throw new Error("no network"); return answer; };
+        w.net.toList(list());
+        w.button("Connected agents").click(); await tick();
+        assert.match(w.dialog().textContent, /Not connected\.|Only a person may\./);
+      }
+    });
+  });
+
   it("a type's own viewer gets the data beside the view, always the present one, in the stricter kind of frame", async () => {
     const v = await view({ ...hello, type: "board", viewer: "a1", data: lines(["a", "b"]) });
     assert.equal(v.iframe().getAttribute("sandbox"), (await view()).iframe().getAttribute("sandbox"));

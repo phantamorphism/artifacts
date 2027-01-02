@@ -2,8 +2,9 @@
 // (the viewer's own files, the empty frame, a type's viewer) or carries a key of its own (pictures, uploads).
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { accessChange, atLeast, callerOf, cutOffNames, NAME, objectName } from "./access";
+import { accessChange, atLeast, callerOf, connectionOf, cutOffNames, mayEndConnections, NAME, objectName, ownersOf, withGroups } from "./access";
 import type { Caller } from "./access";
+import type { Said } from "./connections";
 import { escapeAttr } from "./core/text";
 import { EditError } from "./core/types";
 import type { ErrorCode, ToolResult } from "./core/types";
@@ -18,7 +19,7 @@ import { framePage, viewerScript } from "./frame";
 import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
 import { CLOSE } from "./live";
-import { EVERYWHERE, openPass, PassError } from "./pass";
+import { connectionId, EVERYWHERE, openPass, PassError } from "./pass";
 import { peopleOf } from "./people";
 import { builtIn, Types } from "./registry";
 import { signInRoutes } from "./sign-in";
@@ -107,25 +108,29 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
 // ---- Who is asking ------------------------------------------------------------------------------------------
 
 /** Remembered for a few seconds, so that a busy agent doesn't ask the list every time. */
-const cutOffs = new Map<string, { before: (number | null)[]; until: number }>();
+const cutOffs = new Map<string, { before: (number | null)[]; said: Said | null; until: number }>();
 const REMEMBER_MS = 10_000;
 
 /** anew: asks again, whatever is remembered. */
 async function callerFrom(env: ArtifactsEnv, token: string | null | undefined, session = "", anew = false): Promise<Caller> {
   const pass = await openPass(env.ARTIFACTS_SECRET, token);
-  const caller = callerOf(pass, session);
+  const connection = await connectionId(token!, pass);
+  const caller = callerOf(pass, session, connection);
   if (caller.system) return caller;
-  const names = cutOffNames(caller);
-  const key = JSON.stringify([caller.space, names]);
+  const names = cutOffNames(caller), person = names[0]!.startsWith("user:") ? names[0]!.slice("user:".length) : null;
+  // Only a person's own pass says which groups they are in. An agent's has them from then.
+  const said = pass.kind === "person" && Array.isArray(pass.groups) ? { at: caller.from, groups: pass.groups as string[] } : undefined;
+  const key = JSON.stringify([caller.space, names, said]);
   let known = cutOffs.get(key);
   if (!known || known.until < Date.now() || anew) {
     const index = (name: string) => env.ARTIFACT_INDEX.getByName(name);
-    known = { before: (await Promise.all([index(EVERYWHERE).cutOffs(names, caller.space), index(caller.space).cutOffs(names)])).flat(), until: Date.now() + REMEMBER_MS };
+    const [everywhere, here] = await Promise.all([index(EVERYWHERE).cutOffs(names, caller.space), index(caller.space).met(names, person, { ...(connection && { connection: connectionOf(pass, connection) }), ...(said && { said }) })]);
+    known = { before: [...everywhere, ...here.before], said: here.said, until: Date.now() + REMEMBER_MS };
     if (cutOffs.size > 5000) cutOffs.clear();
     cutOffs.set(key, known);
   }
-  if (known.before.some((before) => before !== null && pass.iat * 1000 < before)) throw new PassError("expired", "This pass has been withdrawn.");
-  return caller;
+  if (known.before.some((before) => before !== null && caller.from < before)) throw new PassError("expired", "This pass has been withdrawn.");
+  return withGroups(caller, known.said);
 }
 const bearer = (request: Request) => /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
 const withCaller = (url: URL | string, request: Request, caller: Caller) => {
@@ -205,6 +210,21 @@ async function cutOff(request: Request, env: ArtifactsEnv): Promise<Response> {
   return Response.json({ ok: true });
 }
 
+/** The agents that are connected. A person gets those of their own, and whoever holds the secret all of them. */
+async function connections(request: Request, env: ArtifactsEnv, caller: Caller, id: string | undefined): Promise<Response> {
+  if (!mayEndConnections(caller)) return problem(403, "not_allowed", "Only a person may see their agents' connections and end them, with a pass that isn't limited.");
+  const index = env.ARTIFACT_INDEX.getByName(caller.space), person = caller.system ? null : caller.subjects[0]!.slice("user:".length);
+  if (!id && request.method === "GET") {
+    const all = await index.connections(person), names = [...new Set(all.flatMap(ownersOf))];
+    const before = new Map((await env.ARTIFACT_INDEX.getByName(EVERYWHERE).cutOffs(names)).map((b, i) => [names[i], b]));
+    return Response.json({ connections: all.filter((c) => !ownersOf(c).some((name) => c.made < (before.get(name) ?? 0))) }, { headers: { "cache-control": "no-store" } });
+  }
+  if (!id || request.method !== "DELETE") return problem(405, "bad_input", "GET /connections lists them, and DELETE /connections/<id> ends one.");
+  const ended = await index.endConnection(caller.space, person, id);
+  cutOffs.clear();
+  return ended ? Response.json({ ok: true }) : problem(404, "no_such_connection", "There is no such connection. It may have ended already.");
+}
+
 async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[], types: Types, toolbox: Toolbox, signsIn: boolean): Promise<Response> {
   if (root === "cut-off" && !name && request.method === "POST") return cutOff(request, env);
   const caller = await callerFrom(env, bearer(request), sessionOf(request));
@@ -219,6 +239,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     const result = await toolbox.run({ env, caller, base }, name, await body(request), commandId);
     return result ? answer(result) : problem(404, "no_such_tool", `There is no tool called ${name}.`);
   }
+  if (root === "connections" && !part) return connections(request, env, caller, name);
   if (root === "folders") {
     const index = env.ARTIFACT_INDEX.getByName(caller.space);
     if (!name && method === "GET") return Response.json({ folders: await index.folders(caller) });

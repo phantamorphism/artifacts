@@ -1,17 +1,20 @@
 // One per space: the list of its documents. It holds nothing that isn't also in the documents themselves, except
-// who was cut off.
+// who was cut off, and the connections of agents.
 //
 // And one for all spaces together, called EVERYWHERE. It has no documents. It holds who was cut off in every space, and
 // which spaces there are, because nothing else can list them: a space is there as soon as a pass names it.
 import { DurableObject } from "cloudflare:workers";
-import { atLeast, isCutOff, mayCreate, objectName, roleIn } from "./access";
+import { atLeast, isCutOff, mayCreate, mayEndConnections, objectName, ownersOf, roleIn } from "./access";
 import type { Access, Caller, Role } from "./access";
+import { Connections, connectionSub, FOR_GOOD } from "./connections";
+import type { Said } from "./connections";
 import { goneFor } from "./deleted";
 import type { Gone, GoneDraft } from "./deleted";
 import type { ArtifactsEnv } from "./env";
 import { folderPath, isUnder } from "./folders";
 import { Budget, CLOSE, hangUp } from "./live";
 import { EVERYWHERE } from "./pass";
+import type { Connection } from "./pass";
 import { People } from "./people";
 import type { KnownLogin } from "./people";
 import { INDEX_STEPS, isEmpty, takeSteps } from "./schema-steps";
@@ -173,6 +176,35 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     return subs.map((sub) => (this.ready ? this.sql.exec<{ before: number }>("SELECT before FROM cut_off WHERE sub = ?", sub).toArray()[0]?.before ?? null : null));
   }
 
+  // The agents that are connected, see connections.ts.
+  private readonly connected = new Connections(this.ctx.storage);
+  /**
+   * Somebody is here with a pass that isn't known yet, or not since a moment ago. The answer is when their names were cut
+   * off, as from cutOffs, and what `person` has last said of their groups. connection: an agent's. said: a person's own.
+   */
+  met(names: string[], person: string | null, { connection, said }: { connection?: Connection; said?: Said }): { before: (number | null)[]; said: Said | null } {
+    const before = this.cutOffs(names);
+    // Nothing is kept of a pass that no longer counts. Whoever still has one could otherwise write here with it.
+    if (!before.some((b) => b !== null && (connection?.made ?? said?.at ?? 0) < b)) {
+      if (connection && this.connected.note(connection)) this.clearConnections();
+      if (said && person !== null) this.connected.say(person, said);
+    }
+    return { before, said: person === null ? null : this.connected.said(person) };
+  }
+  /** Forgets what has run out, and that it was ended. */
+  private clearConnections(): void { for (const id of this.connected.clear()) if (this.ready) this.sql.exec("DELETE FROM cut_off WHERE sub = ?", connectionSub(id)); }
+  /** Without those whose person or agent was cut off after they were made. For everybody with null. */
+  connections(person: string | null): Connection[] {
+    this.clearConnections();
+    return this.connected.list(person).filter((c) => !this.cutOffs(ownersOf(c)).some((before) => before !== null && c.made < before));
+  }
+  /** Ends one connection, and closes what it has open. false: there is none, or it isn't this person's. */
+  async endConnection(space: string, person: string | null, id: string): Promise<boolean> {
+    if (!this.connected.end(person, id)) return false;
+    await this.cutOff(space, connectionSub(id), FOR_GOOD);
+    return true;
+  }
+
   // Who has signed in, see people.ts. Only the object that keeps a space's people is asked these six, and it has no documents.
   private readonly people = new People(this.ctx.storage);
   signedIn(login: string, name: string | null): string { return this.people.signedIn(login, name); }
@@ -208,7 +240,7 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(caller);
-    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), deletes: atLeast(caller.max, "edit"), folders: this.folders(caller), ...this.page(caller, { folder: "" }) }));
+    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), deletes: atLeast(caller.max, "edit"), connections: mayEndConnections(caller), folders: this.folders(caller), ...this.page(caller, { folder: "" }) }));
     return new Response(null, { status: 101, webSocket: client });
   }
   private page(caller: Caller, query: Query, after?: After): { docs: Found[]; more: boolean } {

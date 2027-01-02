@@ -85,6 +85,25 @@ describe("npm start", () => {
     } else t.diagnostic("Claude Code isn't installed here, so nothing was tried that needs it");
     chat.close(); browser.close();
   });
+  it("connects Claude Code with the command it prints, to edit and no more, until its person ends that in the viewer", async () => {
+    const pass = /Authorization: Bearer (\S+?)"/.exec(out)[1], browser = new Browser(), page = await browser.open(/http\S+#pass=\S+/.exec(out)[0]);
+    const mcp = (method, params) => fetch(`${base}/mcp`, { method: "POST", headers: { authorization: `Bearer ${pass}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const call = async (name, args) => (await (await mcp("tools/call", { name, arguments: args })).json()).result;
+    assert.ok(!(await call("artifact_create", { artifact: "claudes", type: "html", title: "Claude's", content: "<article><h1>Hers</h1></article>" })).isError);
+    assert.ok((await call("artifact_delete", { artifact: "claudes" })).isError);
+    const { document } = page.window, named = (name) => [...document.querySelectorAll("button")].find((b) => (b.textContent || b.getAttribute("aria-label")) === name);
+    await until(() => named("Connected agents"), "the menu");
+    named("Connected agents").click();
+    await until(() => document.querySelector(".joined b"), "the agent in the list");
+    assert.match(document.querySelector(".joined").textContent, /^Claude claude-codeReads and changes your documents\. It can’t share or delete them\.Last used just now\./);
+    document.querySelector(".joined button").click();
+    await until(() => document.querySelectorAll("dialog[open]").length === 2, "the question");
+    [...document.querySelectorAll("dialog[open]")].at(-1).querySelector("form").requestSubmit();
+    await until(() => /None is connected/.test(document.querySelector(".joined").textContent), "it to be gone");
+    assert.equal((await mcp("tools/list")).status, 401);
+    assert.deepEqual([browser.blocked, browser.errors], [[], []]);
+    browser.close();
+  });
   it("leaves nothing running when it is killed, with somebody still talking to it", async () => {
     assert.ok(left().length > 2);
     started.kill("SIGKILL");
