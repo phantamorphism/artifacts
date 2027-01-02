@@ -22,6 +22,11 @@ export function kindCards(types, { drawing, pick, above }) {
   };
   const el = h("div", { class: `kinds${types.length === 1 ? " one" : ""}`, role: "group", "aria-label": "Kind" }, types.map(card));
   const all = [...el.querySelectorAll("button")];
+  /** Whether there is more below, see viewer.css. */
+  const more = () => el.toggleAttribute("data-more", el.scrollHeight - el.clientHeight - el.scrollTop > 2);
+  el.addEventListener("scroll", more, { passive: true });
+  const sizes = new ResizeObserver(more);
+  for (const each of [el, el.lastElementChild]) sizes.observe(each);
   const go = (button) => { button.focus(); button.closest("article").scrollIntoView({ block: "nearest" }); };
   /** The nearest one in the row under or over it. */
   const row = (from, down) => {

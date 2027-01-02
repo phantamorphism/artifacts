@@ -8,7 +8,7 @@ import type { DocView } from "./core/types";
 const LINK = /^(https?:|mailto:|#)/i;
 const IMAGE = /^(image:[0-9a-f]{20}|data:image\/(png|jpeg|gif|webp);base64,[\w+/=]+)$/;
 /** These mean something to the frame, so only a type's own view may set them. */
-const OURS = /^data-(id|edit|source|follow|command|command-\w+)$/;
+const OURS = /^data-(id|edit|source|follow|stand-in|command|command-\w+)$/;
 
 /** Allows class, title, data-* and whatever else is named. */
 export const attribute = (own: Record<string, RegExp | null> = {}) => {
@@ -48,6 +48,11 @@ export function show(doc: DocView, id: string): string {
   // Links open in a new tab: the frame itself is not allowed to go anywhere.
   return `${open}${text?.replace(/<a /g, '<a target="_blank" rel="noopener noreferrer" ') ?? children.map((child) => show(doc, child)).join("\n")}</${kind}>`;
 }
+
+/** What the viewer calls a document that somebody made without saying a title. */
+const UNTITLED = "Untitled";
+/** For a type's page: a first heading that only says that stands in for one, so whoever goes there types their own and has nothing to delete. */
+export const nameable = (html: string): string => html.replace(new RegExp(`(<h1 data-id="[^"]*" data-edit="[^"]*")([^>]*>${UNTITLED}</h1>)`), `$1 data-stand-in="${UNTITLED}"$2`);
 
 /** What people call a cell: by what it says, and by what its row is about, because "70" alone could be anything. Everything else goes by its own words. */
 export function named(doc: DocView, id: string): string | undefined {

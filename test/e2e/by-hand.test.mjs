@@ -71,6 +71,14 @@ describe("without an agent", () => {
     fine(p);
   });
 
+  it("slides begin with a title to type, with nothing to delete", async () => {
+    const p = await begun("slides-by-hand", "slides");
+    const keys = keyboard((await until(() => p.$("h1"), "the first slide")).ownerDocument.defaultView);
+    keys.click(p.$("h1"), 3); keys.type("Spring menu"); keys.at.blur();
+    await until(async () => /<h1 id="\w+">Spring menu<\/h1>/.test((await p.content()).markup), "the title");
+    fine(p);
+  });
+
   it("a diagram gets shapes, names and arrows", async () => {
     const p = await begun("diagram-by-hand", "diagram");
     const ids = () => [...p.frame()?.document.querySelectorAll(".shape") ?? []].map((el) => el.dataset.id);
@@ -119,9 +127,9 @@ describe("without an agent", () => {
   it("a page is written with the keyboard alone, one paragraph after the other, while an agent writes in it too", async () => {
     const p = await begun("page-by-hand", "html"), texts = async () => [...(await p.content()).markup.matchAll(/<(h1|p|li) id="\w+">(.*?)<\/\1>/g)].map(([, kind, text]) => `${kind}: ${text}`);
     await until(() => p.$("h1"), "the heading");
+    assert.equal(p.$("h1").textContent, "Untitled"); // nobody has to delete that first
     const keys = keyboard(p.frame());
     keys.click(p.$("h1"));
-    for (let i = 0; i < 8; i++) keys.press("Backspace");
     keys.type("Saturday\nWe open at eight.\nBread first, then tarts.");
     await until(async () => (await texts()).length === 3 && /tarts/.test((await texts())[2]), "what was typed");
     assert.deepEqual(await texts(), ["h1: Saturday", "p: We open at eight.", "p: Bread first, then tarts."]);

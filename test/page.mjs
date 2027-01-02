@@ -79,3 +79,9 @@ export function keyboard(window) {
   };
   return keys;
 }
+
+const turn = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** Lets so much time pass, and then what was due meanwhile: on a busy machine that comes late, and some of it only leads to the next. */
+export const tick = async (ms = 0) => { await turn(ms); if (ms) for (let i = 0; i < 5; i++) await turn(1); };
+/** Waits until this holds, for what has no moment of its own, such as a message that comes up. */
+export const soon = async (holds) => { for (const end = Date.now() + 5000; ;) { try { return holds(); } catch (e) { if (Date.now() > end) throw e; await turn(5); } } };

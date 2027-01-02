@@ -2,7 +2,7 @@
 import { defineType, escape, prose } from "../contract";
 import { GUIDES } from "../web.gen";
 
-const { elements, inline, named, plain, show } = prose;
+const { elements, inline, nameable, named, plain, show } = prose;
 
 export const html = defineType({
   name: "html",
@@ -30,6 +30,7 @@ export const html = defineType({
   // data-read: it is read from top to bottom, so beside it is who changed what, and where one is in it.
   enter: { h1: "p", h2: "p", h3: "p", h4: "p", h5: "p", h6: "p", blockquote: "p", p: "p", li: "li" },
   view: (doc) => show(doc, doc.root).replace(/^\s*<article/, "$& data-read"),
+  page: (doc) => nameable(html.view(doc)),
 
   compares: true,
 

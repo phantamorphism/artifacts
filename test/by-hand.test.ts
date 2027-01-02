@@ -35,6 +35,26 @@ const said = async (doc: Handle) => ((await inside(doc.stub, (object) => object.
 /** The IDs that the page of a sheet offers to type into, though nothing is there yet. */
 const spare = (view: string) => [...view.matchAll(/data-next="([^"]+)"/g)].map((m) => m[1]!);
 
+describe("a title that nobody has given", () => {
+  const H1 = /<h1[^>]*>/;
+  it("only stands in for one on the page, and is an ordinary title for agents and everywhere else", async () => {
+    for (const type of ["html", "slides"]) {
+      const doc = await made(type), { type: typed, view } = await open(doc), id = idIn(await doc.line("<h1"));
+      expect(view(), type).toContain(`<h1 data-id="${id}" data-edit="${id}" data-stand-in="Untitled">Untitled</h1>`);
+      expect((await doc.view()).view).not.toContain("data-stand-in");
+      expect((await doc.view()).title).toBe("Untitled");
+      expect((await doc.read("ann")).text).toContain(`<h1 id="${id}">Untitled</h1>`);
+      expect((await typed(id, "Check page", "Untitled")).ok).toBe(true);
+      expect(H1.exec(view())![0]).not.toContain("data-stand-in");
+    }
+  });
+  it("is meant only when it is the whole first heading, and no document can say so of anything itself", async () => {
+    const doc = await made("html", `<article><h1>Untitled songs</h1><h2>Untitled</h2><p>Untitled</p></article>`);
+    expect((await open(doc)).view()).not.toContain("data-stand-in");
+    expect((await fresh("hand").create("html", "T", `<article><h1 data-stand-in="x">T</h1></article>`)).ok).toBe(false);
+  });
+});
+
 describe("a spreadsheet", () => {
   const grid = async (doc: Handle) => (await doc.read("reader")).text.split("\n").slice(1);
 
