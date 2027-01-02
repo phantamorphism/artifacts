@@ -100,7 +100,7 @@
     });
   } else {
     // ---- For documents the server renders ----
-    let editing = null; // { el, base, sent, shown }. base: the text as last saved
+    let editing = null; // { el, base, sent, shown, standIn }. base: the text as last saved. standIn: words that are there until somebody types their own
     let latest = null;
     let timer = 0;
     let editable = false;
@@ -145,14 +145,16 @@
     const send = () => {
       clearTimeout(timer);
       if (!editing) return;
-      const value = valueOf(editing.el);
+      const value = valueOf(editing.el) || (editing.standIn ?? "");
       if (value !== editing.base) editing.sent = true;
       save(editing.el.dataset.edit, value, editing.base, editing);
     };
+    /** Nobody is there any more. Where nothing was typed, the words that stand in come back. Where something was, they are over. */
+    const settle = ({ el, shown, standIn }) => { if (!el.textContent) el.innerHTML = shown; else if (el.textContent !== standIn) delete el.dataset.standIn; };
     const stop = () => {
-      const { el, shown, sent } = editing;
+      const was = editing, { el, shown, sent, standIn } = was;
       editing = null;
-      if (!sent && shown !== null) el.innerHTML = shown;
+      if (standIn !== null) settle(was); else if (!sent && shown !== null) el.innerHTML = shown;
       if (latest !== null) show(latest);
     };
 
@@ -174,7 +176,7 @@
     };
     /** Enter in a text: what is behind the cursor becomes the next part, and that is where one types on. */
     const split = (el) => {
-      const kind = enter[el.localName], chosen = getSelection(), cursor = document.createRange();
+      const was = editing, kind = enter[el.localName], chosen = getSelection(), cursor = document.createRange();
       cursor.selectNodeContents(el);
       const front = cursor.cloneRange();
       if (chosen.rangeCount && el.contains(chosen.getRangeAt(0).commonAncestorContainer)) { const { startContainer, startOffset, endContainer, endOffset } = chosen.getRangeAt(0); cursor.setStart(startContainer, startOffset); cursor.setEnd(endContainer, endOffset); } else cursor.collapse(false);
@@ -185,6 +187,7 @@
       cursor.setEnd(el, el.childNodes.length);
       next.append(cursor.extractContents());
       for (const half of [el, next]) { half.normalize(); for (const x of [...half.querySelectorAll("*")].reverse()) if (KEEP.has(x.tagName) && !x.hasChildNodes()) x.remove(); }
+      if (was.standIn !== null) settle(was);
       Object.assign(next.dataset, { id, edit: id });
       next.contentEditable = "true";
       el.after(next);
@@ -237,10 +240,11 @@
       const el = target.closest?.("[data-edit]");
       if (!el || editing || own.running) return;
       if (!el.isContentEditable && el.contentEditable !== "true" && el.contentEditable !== "plaintext-only") return;
-      editing = { el, shown: null, sent: false, base: "" };
+      editing = { el, shown: null, sent: false, base: "", standIn: null };
       tell({ artifact: "at", id: el.dataset.edit });
       if ("source" in el.dataset && el.dataset.source !== el.textContent) { editing.shown = el.innerHTML; el.textContent = el.dataset.source; }
-      editing.base = valueOf(el);
+      if (el.dataset.standIn && el.textContent === el.dataset.standIn) { editing.standIn = el.textContent; editing.shown = el.innerHTML; el.textContent = ""; }
+      editing.base = editing.standIn ?? valueOf(el);
     });
     document.addEventListener("focusout", () => { if (editing) { send(); stop(); } });
     document.addEventListener("input", () => { clearTimeout(timer); if (editing && rich(editing.el)) timer = setTimeout(send, 700); });
@@ -249,7 +253,7 @@
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && Object.hasOwn(enter, editing.el.localName)) { e.preventDefault(); return split(editing.el); }
       if (e.key === "Backspace" && !e.isComposing && drop(editing.el)) return e.preventDefault();
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); const next = below(editing.el); editing.el.blur(); if (next?.isConnected) typeIn(next); }
-      if (e.key === "Escape") { const { el, base, shown } = editing; if (shown === null) { if (rich(el)) el.innerHTML = base; else el.textContent = base; } else el.innerHTML = shown; editing.base = valueOf(el); el.blur(); }
+      if (e.key === "Escape") { const { el, base, shown, standIn } = editing; if (shown === null || (standIn !== null && base !== standIn)) { if (rich(el)) el.innerHTML = base; else el.textContent = base; } else el.innerHTML = shown; editing.base = valueOf(el); el.blur(); }
     });
     // Keyboards on a screen don't always say which key it was, only what it does.
     document.addEventListener("beforeinput", (e) => { if (editing && e.inputType === "insertParagraph" && Object.hasOwn(enter, editing.el.localName)) { e.preventDefault(); split(editing.el); } });

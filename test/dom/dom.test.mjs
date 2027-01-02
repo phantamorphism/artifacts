@@ -14,7 +14,11 @@ afterEach(() => open.splice(0).forEach((dom) => dom.window.close()));
 /** The server's own patches, so that both ends are tested against each other. */
 const patches = async () => { const { stripTypeScriptTypes } = await import("node:module"); return import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(readFileSync(new URL("../../src/core/patch.ts", import.meta.url), "utf8")))}`); };
 const same = (a, b) => assert.deepEqual(JSON.parse(JSON.stringify(a)), b);
-const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const turn = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+/** Lets so much time pass, and then what was due meanwhile: on a busy machine that comes late, and some of it only leads to the next. */
+const tick = async (ms = 0) => { await turn(ms); if (ms) for (let i = 0; i < 5; i++) await turn(1); };
+/** Waits until this holds, for what has no moment of its own, such as a message that comes up. */
+const soon = async (holds) => { for (const end = Date.now() + 5000; ;) { try { return holds(); } catch (e) { if (Date.now() > end) throw e; await turn(5); } } };
 
 describe("the bridge inside the frame", () => {
   /** viewer: the script of the type's own viewer, run as the page would run it. */
@@ -555,6 +559,50 @@ describe("the bridge inside the frame", () => {
       assert.deepEqual([f.count("drop"), f.keys.at, f.texts()[0]], [1, f.$("h1"), "h1: "]);
     });
 
+    describe("where words only stand in for a title", () => {
+      const NEW = `<article data-id="r"><h1 data-id="h" data-edit="h" data-stand-in="Untitled">Untitled</h1></article>`;
+      const fresh = () => { const f = frameOf(); f.receive({ artifact: "show", editable: true, enter: ENTER, view: NEW }); return { ...f, h1: f.$("h1") }; };
+      it("they are out of the way for whoever goes there, wherever they press", () => {
+        for (const at of [0, 4, 8]) {
+          const f = fresh();
+          f.keys.click(f.h1, at); f.keys.type("Check page");
+          assert.equal(f.h1.textContent, "Check page");
+          f.keys.at.blur();
+          assert.deepEqual(f.last("edit"), { artifact: "edit", id: "h", value: "Check page", base: "Untitled" });
+          assert.equal(f.h1.dataset.standIn, undefined); // no longer pale, before the server has answered
+        }
+      });
+      it("they come back when nothing is typed, and nothing is sent", () => {
+        for (const leave of [(f) => f.keys.at.blur(), (f) => f.keys.press("Escape"), (f) => { f.keys.type("ab"); f.keys.press("Backspace"); f.keys.press("Backspace"); f.keys.at.blur(); }, (f) => { f.keys.type("ab"); f.keys.press("Escape"); }]) {
+          const f = fresh();
+          f.keys.click(f.h1); assert.equal(f.h1.textContent, "");
+          leave(f);
+          assert.deepEqual([f.h1.textContent, f.h1.dataset.standIn, f.count("edit")], ["Untitled", "Untitled", 0]);
+        }
+      });
+      it("Enter leads past them, and Escape after something was saved goes back to that", async () => {
+        const f = fresh();
+        f.keys.click(f.h1); f.keys.type("\nFirst");
+        const { value, base, rest } = f.last("split");
+        assert.deepEqual([value, base, rest, f.h1.textContent, f.keys.at.textContent], ["Untitled", "Untitled", "", "Untitled", "First"]);
+        const g = fresh();
+        g.keys.click(g.h1); g.keys.type("Saved"); await tick(750);
+        g.receive({ artifact: "saved", id: "h", ok: true });
+        g.keys.type(" not"); g.keys.press("Escape");
+        assert.deepEqual([g.h1.textContent, g.count("edit")], ["Saved", 1]);
+      });
+      it("somebody else's title comes in while one is there without a word", () => {
+        const f = fresh();
+        f.keys.click(f.h1);
+        f.receive({ artifact: "show", editable: true, enter: ENTER, view: `<article data-id="r"><h1 data-id="h" data-edit="h">Menu</h1></article>` });
+        assert.equal(f.h1.textContent, "");
+        f.keys.at.blur();
+        assert.deepEqual([f.h1.textContent, f.h1.dataset.standIn, f.count("edit")], ["Menu", undefined, 0]);
+        f.keys.click(f.h1);
+        assert.equal(f.h1.textContent, "Menu"); // a real one stays
+      });
+    });
+
     it("whoever types keeps the keyboard, whatever comes, goes or moves around them", () => {
       const f = frameOf(...START, ["p", "b", "Two"], ["p", "c", "Three"]), p = f.$("[data-id=b]");
       f.keys.click(p);
@@ -1036,6 +1084,16 @@ describe("the viewer", () => {
     assert.equal(v.button("Back to now"), undefined);
   });
 
+  // There is no layout here. In a browser the heading is as wide as its button, less whatever that reaches out of it, and the
+  // button is at most as wide as the heading. So if it reaches out, every title loses its end, however much room there is.
+  it("the title's button lies inside the heading whole, or a title that fits would be cut", () => {
+    const css = file("viewer.css").replace(/\/\*[\s\S]*?\*\//g, ""), rules = [...css.matchAll(/([^{}]*\.title h1[^{}]*)\{([^{}]*)\}/g)].map(([, where, what]) => ({ where: where.trim(), what }));
+    const button = rules.filter(({ where }) => /> button$/.test(where)), heading = rules.filter(({ where }) => /h1(:has\(> button\))?$/.test(where));
+    assert.ok(button.length && heading.length > 1);
+    for (const { where, what } of button) assert.doesNotMatch(what, /margin[\w-]*:[^;]*-\d/, where);
+    for (const { where, what } of heading) assert.doesNotMatch(what, /padding|(^|[ ;])(max-)?(width|inline-size):/, where);
+  });
+
   it("history says what each change was, in the words of the document, and only as text", async () => {
     const said = (seq, tool, said, more = {}) => ({ ...entry(seq, "ann"), tool, said, ...more });
     const v = await view({ ...hello, seq: 9, history: [entry(1, "ann"), said(2, "artifact_edit", "edited “Rain” and 2 more, deleted “Rye”"), said(3, "typed", "edited “Sun <b>”", { kind: "person" }), said(4, "typed", "deleted Rye, Price", { kind: "person" }),
@@ -1056,11 +1114,11 @@ describe("the viewer", () => {
     const { toast } = v;
     const undo = async (ok, text, name = "Undo") => { v.button(name).click(); const { command, ...m } = v.sent.at(-1); v.net.receive({ t: "done", command, ok, text }); await tick(5); return JSON.parse(JSON.stringify(m)); };
     assert.deepEqual(await undo(true, "Applied. Edited a.\nTaken back: change 2."), { t: "undo" });
-    assert.equal(toast(), "Taken back.");
+    await soon(() => assert.equal(toast(), "Taken back."));
     await undo(true, "Applied.\nTaken back, except for what ben has changed since.");
-    assert.equal(toast(), "Taken back, except for what ben has changed since.");
+    await soon(() => assert.equal(toast(), "Taken back, except for what ben has changed since."));
     await undo(false, "You have nothing left to take back here.");
-    assert.match(toast(), /nothing left/);
+    await soon(() => assert.match(toast(), /nothing left/));
     // One of my own changes can be picked in the history. Not somebody else's, nor one that is gone, nor an undo.
     assert.match(v.history()[0].textContent, /Took back an earlier change/);
     for (const [i, mine] of [[0, false], [2, false], [1, true]]) { v.history().reverse()[i].click(); assert.equal(!!v.button("Undo this change"), mine, String(i)); assert.equal(v.button("Undo"), undefined); }
@@ -1179,11 +1237,11 @@ describe("the viewer", () => {
     v.button("Merge…").click(); await answer({ merge });
     assert.match(v.dialog().textContent, /Edited 1 part without a problem/);
     v.button("Merge").click(); await answer({ ok: false, text: "changed" });
-    assert.match(v.toast(), /Look again/);
+    await soon(() => assert.match(v.toast(), /Look again/));
     assert.equal(v.sent.at(-1).commit, false);
     await answer({ merge });
     v.button("Merge").click(); await answer({});
-    assert.deepEqual([v.net.address, v.toast()], ["plan", "Merged."]);
+    await soon(() => assert.deepEqual([v.net.address, v.toast()], ["plan", "Merged."]));
   });
 
   it("deleting is asked about first, and says what went wrong", async () => {
@@ -1199,7 +1257,7 @@ describe("the viewer", () => {
     assert.match(v.dialog().textContent, /you may not/);
     v.submit("dialog footer"); await tick();
     v.net.onEnd("This document was deleted."); await tick(5); // comes instead of an answer, or before it
-    assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted “Plan”.", null]);
+    await soon(() => assert.deepEqual([v.dialog(), v.toast(), v.iframe()], [null, "Deleted “Plan”.", null]));
   });
 
   it("what was deleted can be brought back at once, and is on show again", async () => {
@@ -1208,10 +1266,10 @@ describe("the viewer", () => {
       const v = await view(first);
       const remove = async () => { v.button(button).click(); v.submit("dialog footer"); v.net.onEnd("This was deleted."); await tick(5); };
       await remove();
-      assert.equal(v.toast(), said);
+      await soon(() => assert.equal(v.toast(), said));
       v.net.answers = [{ ok: false, code: "not_allowed", text: "only somebody who manages it may" }, { ok: true }, { ok: false, code: "no_change", text: "It isn't deleted." }];
       v.button("Bring it back").click(); await tick(20);
-      assert.deepEqual([v.net.back, v.toast()], [address, "only somebody who manages it may"]);
+      await soon(() => assert.deepEqual([v.net.back, v.toast()], [address, "only somebody who manages it may"]));
       await v.window.artifactViewer.go(address); await tick(20); await remove();
       v.button("Bring it back").click(); await tick(20);
       assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
@@ -1278,7 +1336,7 @@ describe("the viewer", () => {
       v.server.items = [some[2]];
       const button = v.rows()[1].querySelector("button");
       button.focus(); button.click(); await tick(5); await v.answer();
-      assert.equal(v.toast(), "there is nothing like that");
+      await soon(() => assert.equal(v.toast(), "there is nothing like that"));
       assert.deepEqual(v.texts().map((t) => [t[0], t.at(-1)]), [["PLAN", "Open"], ["OLD", "Bring back"]]);
       assert.ok(v.dialog().contains(v.at()) && v.at().isConnected); // the keyboard isn't lost with the row
     });
@@ -1418,7 +1476,7 @@ describe("the viewer", () => {
       await yes();
       assert.match(dialogs().at(-1).textContent, /Not now\./);
       await yes(); await tick(20);
-      assert.deepEqual([v.ended, v.rows().map((r) => r.querySelector("b").textContent), v.toast(), dialogs().length], [["a2"], ["Claude claude-code"], "Codex is disconnected.", 1]);
+      await soon(() => assert.deepEqual([v.ended, v.rows().map((r) => r.querySelector("b").textContent), v.toast(), dialogs().length], [["a2"], ["Claude claude-code"], "Codex is disconnected.", 1]));
       press(v.rows()[0]); await tick();
       v.net.answers = [{ ok: false, code: "no_such_connection", text: "There is none." }]; // somebody was faster
       v.ended.push("a1");
@@ -1593,7 +1651,7 @@ describe("the viewer", () => {
     v.net.receive({ t: "done", command, ok: false, text: "there is no item a" });
     await tick(5);
     same(v.posted.at(-1), { artifact: "done", n: 7, ok: false, text: "there is no item a" });
-    assert.match(v.toast(), /there is no item a/);
+    await soon(() => assert.match(v.toast(), /there is no item a/));
   });
 
   it("what a type offers decides which buttons there are, not its name", async () => {
@@ -1634,7 +1692,7 @@ describe("the viewer", () => {
       key(v, "Enter");
       v.net.receive({ t: "done", command: v.sent.at(-1).command, ok: false, text: "the title is too long" });
       await tick(5);
-      assert.match(v.toast(), /too long/);
+      await soon(() => assert.match(v.toast(), /too long/));
       assert.equal(v.document.querySelector(".title h1").textContent, "Theirs");
     });
     it("is in the menu too, and only there for those who may change it, of what has one to change, as it is now", async () => {
@@ -1692,7 +1750,7 @@ describe("the viewer", () => {
       v.button("Start with a list").click();
       v.net.receive({ t: "done", command: v.sent.at(-1).command, ok: false, text: "Somebody has begun it already." });
       await tick(5);
-      assert.match(v.toast(), /begun it already/);
+      await soon(() => assert.match(v.toast(), /begun it already/));
     });
     it("is an empty page for every other type, and a document that was closed for what it did doesn't come back with a change", async () => {
       assert.ok((await view({ ...hello, view: "", blank: true })).iframe());
@@ -1819,10 +1877,10 @@ describe("the viewer", () => {
       assert.deepEqual(await v.find("Clients / Bolt"), ["Make the folder “Clients / Bolt”"]);
       v.net.answers = [{ ok: false, text: "you may not" }];
       await v.pick("Make");
-      assert.match(v.toast(), /you may not/);
+      await soon(() => assert.match(v.toast(), /you may not/));
       v.button("Move to…").click(); await tick();
       await v.pick("The top");
-      assert.deepEqual([v.net.placed, v.toast(), v.dialog()], [["plan", ""], "Moved to the top.", null]);
+      await soon(() => assert.deepEqual([v.net.placed, v.toast(), v.dialog()], [["plan", ""], "Moved to the top.", null]));
       v.net.receive({ t: "role", role: "view" });
       assert.equal(v.button("Move to…"), undefined);
     });
@@ -1834,7 +1892,7 @@ describe("the viewer", () => {
       v.net.answers = [{ ok: true, moved: 100, stayed: 0, why: null, next: "m" }, { ok: true, moved: 48, stayed: 2, why: "you may only read them", next: null }];
       v.submit("[name=path]"); await tick(20);
       assert.deepEqual(v.net.moves, [["Clients/Acme", "Clients/Acme Ltd", ""], ["Clients/Acme", "Clients/Acme Ltd", "m"]]);
-      assert.match(v.toast(), /Moved 148 documents\. 2 stayed: you may only read them/);
+      await soon(() => assert.match(v.toast(), /Moved 148 documents\. 2 stayed: you may only read them/));
       assert.equal((await listed({ A: 1 }, [], false, false)).button("Move or rename A"), undefined);
     });
     it("a new document goes into the one that was opened last", async () => {
@@ -1986,6 +2044,19 @@ describe("the viewer", () => {
       assert.equal(v.document.activeElement, title);
       assert.equal(key(title, "ArrowUp"), false);
     });
+    it("says when there are more cards below, until the last one is in view", async () => {
+      const v = await listed(true);
+      v.button("New document").click();
+      const all = v.document.querySelector(".kinds"), more = () => all.hasAttribute("data-more");
+      await tick(5);
+      assert.equal(more(), false);
+      const size = (more) => { for (const [name, value] of Object.entries(more)) Object.defineProperty(all, name, { configurable: true, writable: true, value }); all.dispatchEvent(new v.window.Event("scroll")); };
+      size({ scrollHeight: 500, clientHeight: 300, scrollTop: 0 }); assert.equal(more(), true);
+      size({ scrollTop: 150 }); assert.equal(more(), true);
+      size({ scrollTop: 199.5 }); assert.equal(more(), false); // as far as it goes, which needn't be a whole number
+      size({ scrollTop: 20 }); assert.equal(more(), true);
+      size({ clientHeight: 500, scrollTop: 0 }); assert.equal(more(), false);
+    });
     it("needs no choice where there is one type, and with a finger the title waits until it is touched", async () => {
       const one = await listed(true, { types: [TYPES[3]] });
       one.button("New document").click();
@@ -2091,7 +2162,7 @@ describe("the viewer", () => {
       v.button("Close").click();
       v.event(run, { type: "question", text: "For whom?", options: ["Leo"] });
       v.fromHost({ artifacts: "agent", run, end: true }); await tick(5);
-      assert.match(v.toast(), /Helper asks: For whom\?/);
+      await soon(() => assert.match(v.toast(), /Helper asks: For whom\?/));
       v.chat();
       v.button("Leo").click();
       assert.equal(v.told.at(-1).request.text, "Leo");

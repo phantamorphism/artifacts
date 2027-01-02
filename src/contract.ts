@@ -209,6 +209,8 @@ export interface DocType {
    * The document as HTML, for the body of the sandboxed frame. These attributes mean something there:
    *   data-id             the node this shows. It lights up when it changes, and it is what somebody has selected.
    *   data-edit           a person can type into it, see edit. With data-plain as plain text. With data-source that is what they edit.
+   *   data-stand-in       beside data-edit, and the same words as in the element: they only stand in for ones that nobody has written yet. They are
+   *                       pale, and out of the way as soon as somebody goes there to type. Who leaves without a word leaves them as they were.
    *   data-command        a click runs that command, if it is inView. On an <input> it is Enter that does.
    *   data-command-input  what the command gets, as JSON.
    *   data-command-value  on an <input>: the property that gets what was typed.
