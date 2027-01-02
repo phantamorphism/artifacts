@@ -1189,7 +1189,7 @@ describe("the viewer", () => {
   it("deleting is asked about first, and says what went wrong", async () => {
     const v = await view();
     v.button("Delete…").click();
-    assert.match(v.dialog().textContent, /Delete “Plan”\?.*bring it back.*30 days/);
+    assert.match(v.dialog().textContent, /Delete “Plan”\?.*30 days.*bring it back, under Deleted/);
     v.button("Cancel").click(); await tick();
     assert.deepEqual([v.dialog(), real(v.sent)], [null, []]);
     v.button("Delete…").click(); v.submit("dialog footer"); await tick();
@@ -1219,6 +1219,133 @@ describe("the viewer", () => {
       v.button("Bring it back").click(); await tick(20);
       assert.deepEqual([v.net.address, v.net.closed, !!v.iframe()], [address, false, true]);
     }
+  });
+
+  describe("what was deleted", () => {
+    const DAY = 864e5, at = Date.now();
+    const gone = (name, more = {}) => ({ name, draft: null, type: "html", title: name.toUpperCase(), folder: "", deleted: at - 3 * DAY, by: "Kim", until: at + 27 * DAY, ...more });
+    const some = [gone("plan", { folder: "Clients/Acme", type: "slides" }), gone("notes", { draft: "short", deleted: at - 4 * DAY, until: at + 1.2 * DAY, by: null }), gone("old", { folder: "Was/There", deleted: at - 29.5 * DAY, until: at + DAY / 2 })];
+    /** The list, and what was deleted in it. server.items is what the server would say now. */
+    const listed = async (items, { deletes = true, width, open = true } = {}) => {
+      const v = await view(hello, { list: true, address: "theme=light", width }), server = { items };
+      v.net.toList({ t: "list", me: "Mia", create: true, deletes, more: false, docs: [], folders: [{ path: "", documents: 1 }, { path: "Clients/Acme", documents: 1 }] });
+      const answer = async () => { await tick(); for (const m of v.net.asked.splice(0)) if (m.t === "deleted") {
+        const key = (g) => `${g.name}@${g.draft ?? ""}`, all = server.items.filter((g) => `${g.name} ${g.title}`.toLowerCase().includes(m.search)), from = m.after ? all.findIndex((g) => key(g) === m.after[1]) + 1 : 0;
+        v.net.toList({ t: "deleted", search: m.search, first: !m.after, items: structuredClone(all.slice(from, from + 10)), more: all.length > from + 10 });
+        await answer();
+      } };
+      const bin = () => v.document.getElementById("deleted");
+      if (open) { bin().focus(); bin().click(); await answer(); }
+      const rows = () => [...v.document.querySelectorAll("dialog .one")], texts = () => rows().map((r) => [r.querySelector("b").textContent, ...[...r.querySelectorAll(".what > span")].map((s) => s.textContent), r.querySelector("button").textContent]);
+      return { ...v, server, answer, bin, rows, texts, news: async () => { v.net.toList({ t: "deletions" }); await answer(); }, at: () => v.document.activeElement };
+    };
+
+    it("says what each was, where, who deleted it and how long is left", async () => {
+      const v = await listed(some);
+      assert.deepEqual(v.texts(), [
+        ["PLAN", "Slides in Clients / Acme", "Deleted by Kim 3 days ago. 27 days left", "Bring back"],
+        ["short", "Draft of “NOTES”", "Deleted 4 days ago. 1 day left", "Bring back"],
+        ["OLD", "Document in Was / There, a folder that comes back with it", `Deleted by Kim on ${new Date(some[2].deleted).toLocaleDateString(undefined, { day: "numeric", month: "short" })}. Less than a day left`, "Bring back"]]);
+      assert.deepEqual(v.rows().map((r) => !!r.querySelector(".soon")), [false, true, true]);
+      assert.equal(v.rows()[1].querySelector("button").getAttribute("aria-label"), "Bring back “short”");
+      assert.equal(v.dialog().querySelector("input").hidden, true); // three need no search
+      // What is in a title is only ever text.
+      const evil = await listed([gone("x", { title: "<img src=x onerror=alert(1)>", by: "<b>Kim</b>", folder: "<i>a</i>" })]);
+      assert.deepEqual([evil.texts()[0][0], evil.dialog().querySelectorAll("img, i, .what b").length], ["<img src=x onerror=alert(1)>", 1]);
+    });
+    it("one press brings one back, and says where it is. Then the same button opens it", async () => {
+      const v = await listed(some), button = v.rows()[0].querySelector("button");
+      assert.equal(v.at().getAttribute("aria-label"), "Close"); // and not on a button that does something
+      button.focus(); button.click(); button.click(); // twice is once
+      assert.equal(button.getAttribute("aria-busy"), "true");
+      v.server.items = some.slice(1);
+      await v.news(); await tick(5); // the server says so before or after the answer
+      assert.equal(v.net.back, "plan");
+      assert.deepEqual(v.texts()[0], ["PLAN", "Back in Clients / Acme", "Open"]);
+      assert.deepEqual([v.texts().length, v.at() === button, button.getAttribute("aria-label")], [3, true, "Open “PLAN”"]);
+      assert.match([...v.dialog().querySelectorAll("[role=status]")].at(-1).textContent, /“PLAN”: Back in Clients/);
+      v.rows()[1].querySelector("button").click(); await tick(5);
+      assert.deepEqual([v.net.back, v.texts()[1][1]], ["notes@short", "Back, as a draft of “NOTES”"]);
+      assert.equal(v.net.address, undefined); // nothing has opened by itself
+      button.click(); await tick(5);
+      assert.deepEqual([v.dialog(), v.net.address], [null, "plan"]);
+    });
+    it("somebody else can be quicker, or it can fail", async () => {
+      const v = await listed(some);
+      v.net.answers = [{ ok: false, code: "no_change", text: "It isn't deleted." }, { ok: false, code: "no_such_artifact", text: "there is nothing like that" }];
+      v.rows()[0].querySelector("button").click(); await tick(5);
+      assert.equal(v.texts()[0][1], "Back in Clients / Acme");
+      v.server.items = [some[2]];
+      const button = v.rows()[1].querySelector("button");
+      button.focus(); button.click(); await tick(5); await v.answer();
+      assert.equal(v.toast(), "there is nothing like that");
+      assert.deepEqual(v.texts().map((t) => [t[0], t.at(-1)]), [["PLAN", "Open"], ["OLD", "Bring back"]]);
+      assert.ok(v.dialog().contains(v.at()) && v.at().isConnected); // the keyboard isn't lost with the row
+    });
+    it("follows what others delete and bring back, and keeps the rows that stay as they are", async () => {
+      const v = await listed(some), [first, , last] = v.rows();
+      last.querySelector("button").focus();
+      v.server.items = [gone("new", { deleted: at - 1000, until: at + 30 * DAY }), some[0], some[2]];
+      await v.news();
+      assert.deepEqual(v.texts().map((t) => t[0]), ["NEW", "PLAN", "OLD"]);
+      assert.match(v.texts()[0][2], /just now\. 30 days left/);
+      assert.ok(v.rows()[1] === first && v.at() === last.querySelector("button"));
+      v.server.items = [];
+      await v.news();
+      assert.match(v.dialog().textContent, /Nothing to bring back/);
+      v.dialog().querySelector(".shut").click(); await tick();
+      assert.equal(v.dialog(), null);
+      await v.news(); // with nothing on show nobody asks
+      assert.equal(v.net.asked.length, 0);
+    });
+    it("many come in pages and can be searched", async () => {
+      const v = await listed(Array.from({ length: 25 }, (_, i) => gone(`d${String(i).padStart(2, "0")}`, { deleted: at - i * 1000 })));
+      const field = v.dialog().querySelector("input");
+      assert.deepEqual([v.rows().length, field.hidden], [10, false]);
+      v.button("Show more").focus(); v.button("Show more").click(); await v.answer();
+      assert.equal(v.rows().length, 20);
+      v.button("Show more").focus(); v.button("Show more").click(); await v.answer();
+      assert.deepEqual([v.rows().length, v.button("Show more").hidden, v.at() === v.rows()[20].querySelector("button")], [25, true, true]);
+      assert.equal(new Set(v.texts().map((t) => t[0])).size, 25);
+      field.value = "d1"; field.dispatchEvent(new v.window.Event("input", { bubbles: true })); await tick(140); await v.answer();
+      assert.equal(v.rows().length, 10);
+      field.closest("form").dispatchEvent(new v.window.Event("submit", { bubbles: true, cancelable: true })); await tick(); // Enter
+      assert.ok(v.dialog());
+      field.value = "nope"; field.dispatchEvent(new v.window.Event("input", { bubbles: true })); await tick(140); await v.answer();
+      assert.match(v.dialog().textContent, /Nothing matches/);
+    });
+    it("is at the foot of the list and among what the search can do, but not for somebody who may only look", async () => {
+      const v = await listed(some, { open: false });
+      assert.deepEqual([v.bin().textContent, v.bin().hidden], ["Deleted", false]);
+      v.button("Search").click(); await tick();
+      await v.pick("Deleted documents"); await v.answer();
+      assert.equal(v.rows().length, 3);
+      const looks = await listed(some, { deletes: false, open: false });
+      assert.equal(looks.bin().hidden, true);
+      looks.button("Search").click(); await tick();
+      assert.ok(!(await looks.find("")).some((name) => /Deleted/.test(name)));
+    });
+    it("on a phone the list stays where it is under it, and what is opened from it is on show", async () => {
+      const v = await listed(some, { width: 400, open: false }), shell = v.document.getElementById("shell");
+      await tick(50);
+      assert.equal(shell.dataset.side, "open");
+      v.bin().click(); await v.answer();
+      assert.deepEqual([shell.dataset.side, v.rows().length], ["open", 3]);
+      v.rows()[0].querySelector("button").click(); await tick(5);
+      v.rows()[0].querySelector("button").click(); await tick(5);
+      assert.deepEqual([shell.dataset.side, v.net.address], ["none", "plan"]);
+    });
+  });
+
+  it("on a phone a folder in a folder opens in the list, and a new document takes its place", async () => {
+    const v = await view(hello, { list: true, address: "theme=light", width: 400 }), shell = v.document.getElementById("shell");
+    v.net.toList({ t: "list", me: "Mia", create: true, more: false, docs: [], folders: [{ path: "A/B", documents: 1 }] });
+    await tick(50);
+    v.document.querySelector("#list .sub button").click();
+    assert.equal(shell.dataset.side, "open");
+    v.button("New document").click(); await tick(5);
+    v.document.querySelector(".kind button").click(); await tick(10);
+    assert.deepEqual([v.net.address, shell.dataset.side], ["untitled", "none"]);
   });
 
   it("colors: as the device has it, as somebody chooses, and as the page around it says above all", async () => {

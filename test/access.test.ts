@@ -311,7 +311,7 @@ describe("the list keeps up", () => {
   });
   it("a message that comes late doesn't undo a newer one", async () => {
     const index = env.ARTIFACT_INDEX.getByName("late");
-    const entry = { name: "x", type: "html", title: "New", folder: "", drafts: [], updated: 5, by: "a", deleted: null };
+    const entry = { name: "x", type: "html", title: "New", folder: "", drafts: [], updated: 5, by: "a", deleted: null, deletedBy: null };
     const caller = callerFor({ space: "late", sub: "a" });
     await index.touch(entry, { everyone: "view", members: {} }, 5);
     await index.touch({ ...entry, title: "Old" }, { everyone: "manage", members: {} }, 4);

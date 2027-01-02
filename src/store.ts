@@ -27,7 +27,7 @@ export interface Line {
 
 /** A command without what can be large: for lists. */
 export type Brief = Omit<Command, "request" | "read" | "ops" | "draft" | "id" | "parents" | "hash">;
-export interface Draft { name: string; forked: number; by: string; by_id: string; merged: number | null; deleted: number | null }
+export interface Draft { name: string; forked: number; by: string; by_id: string; merged: number | null; deleted: number | null; deleted_by: string | null }
 export interface StoredImage { type: string; bytes: Uint8Array }
 
 const COLUMNS = `seq, draft, id, who, name, acting_for "for", kind, ts, tool, summary, detail`;
@@ -125,9 +125,9 @@ export class Store {
     this.snapshot(name, this.line(MAIN).doc, this.seq);
     return this.line(name);
   }
-  /** Hides a draft, or brings it back. */
-  markDraft(name: string, deleted: number | null): void {
-    this.sql.exec("UPDATE drafts SET deleted = ? WHERE name = ?", deleted, name);
+  /** Hides a draft, or brings it back. by: whoever deleted it. */
+  markDraft(name: string, deleted: number | null, by: string | null = null): void {
+    this.sql.exec("UPDATE drafts SET deleted = ?, deleted_by = ? WHERE name = ?", deleted, by, name);
     this.lines.delete(name);
   }
   /** Removes a draft and its log for good. Its IDs stay taken as long as the object is awake, and are random anyway. */

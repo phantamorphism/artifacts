@@ -6,6 +6,8 @@
 // the shell, menus, dialogs, tabs, tips and toasts. scripts/web.mjs puts all of it into one file.
 import { ask as dialog, find, h, icon, defineIcons, toast as toasted } from "@phantamorphism/palette";
 import { agent } from "./parts/agent.js";
+import { arrange } from "./parts/arrange.js";
+import { deletedNews, showDeleted } from "./parts/deleted.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
 import { kindCards } from "./parts/kinds.js";
 import "./parts/icons.js";
@@ -27,18 +29,12 @@ let me = "";
 /** What the server calls the reader in this document, beside everything that is theirs: see isMe. */
 let mine;
 let mayCreate = false;
+let mayDelete = false; // whether there can be anything that the reader may bring back
 let open = null; // the document on the stage
 
 /** A button that is only a drawing. Its name shows under it for the mouse and the keyboard, and is read out. */
 const tool = (drawing, name, onclick, { keys, pressed, tip = name, cls = "", ...rest } = {}) => h("button", { type: "button", class: `ui-button ui-plain ui-only ${cls}`, "aria-label": name, "data-ui-tip": tip, "data-ui-keys": keys, "aria-pressed": pressed, onclick, ...rest }, icon(drawing));
 const caret = () => h("i", { class: "caret" });
-/** Puts these in it, in this order. What is there already isn't touched, so a menu stays open and the keyboard stays where it is. */
-function arrange(el, ...wanted) {
-  const all = wanted.flat(2).filter(Boolean);
-  for (const c of [...el.childNodes]) if (!all.includes(c)) c.remove();
-  let at = el.firstChild;
-  for (const c of all) if (c === at) at = at.nextSibling; else el.insertBefore(c, at);
-}
 /** Draws something again only when what it says is different. Whoever has the keyboard on a part with a data-key keeps it. */
 function redraw(el, says, make) {
   const key = JSON.stringify(says);
@@ -245,8 +241,8 @@ const shelf = {
   open: new Set(),
   /** The folder that a new document goes into unless somebody says otherwise. */
   at: "",
-  /** Whoever waits for the answer to a search. */
-  asking: null,
+  /** Whoever waits for an answer: what was asked to the one who takes it. */
+  asking: new Map(),
 
   ask(path, more = false) {
     const known = this.inside.get(path);
@@ -254,15 +250,21 @@ const shelf = {
     const last = more && known ? known.last : null;
     this.inside.set(path, { docs: new Map(), more: false, ...known, asked: !!this.line?.send({ t: "folder", folder: path, ...(last && { after: last }) }) });
   },
-  /** Looks in all documents, not only in those that are in the list already. Resolves with { docs, more }, or null when there is no answer. */
-  search(words) {
-    this.asking?.done(null);
+  /** Resolves with the answer, or null when there is none. Of two questions of a kind only the later one gets one. */
+  question(m) {
+    this.asking.get(m.t)?.done(null);
     return new Promise((resolve) => {
-      const timer = setTimeout(() => this.asking?.done(null), 8000);
-      const mine = this.asking = { words, done: (found) => { clearTimeout(timer); if (this.asking === mine) this.asking = null; resolve(found); } };
-      if (!this.line?.send({ t: "search", search: words })) mine.done(null);
+      const mine = { words: m.search, first: !m.after, done: (found) => { clearTimeout(timer); if (this.asking.get(m.t) === mine) this.asking.delete(m.t); resolve(found); } };
+      const timer = setTimeout(() => mine.done(null), 8000);
+      this.asking.set(m.t, mine);
+      if (!this.line?.send(m)) mine.done(null);
     });
   },
+  answer(to, m) { const asked = this.asking.get(to); if (asked?.words === m.search && asked.first === m.first) asked.done(m); },
+  /** Looks in all documents, not only in those that are in the list already: { docs, more }. */
+  search(words) { return this.question({ t: "search", search: words }); },
+  /** What the reader may bring back, the last deleted first: { items, more }. */
+  deleted(words, after) { return this.question({ t: "deleted", search: words, ...(after && { after }) }); },
   toggle(path, on = !this.open.has(path)) {
     if (on) { this.open.add(path); if (!this.inside.has(path)) this.ask(path); } else this.open.delete(path);
     this.at = on ? path : parentOf(path);
@@ -283,7 +285,9 @@ const shelf = {
       if (tops.length <= 6) for (const path of tree.size <= 9 && first ? [...tree.keys()].filter(Boolean) : tops) this.toggle(path, true);
       this.at = at;
     } else if (m.t === "folder") this.take(m.folder, m, m.first);
-    else if (m.t === "found") { if (m.search === this.asking?.words) this.asking.done(m); }
+    else if (m.t === "found") this.answer("search", m);
+    else if (m.t === "deleted") this.answer("deleted", m);
+    else if (m.t === "deletions") deletedNews();
     else if (m.t === "doc" || m.t === "gone") {
       const { doc, was = null } = m;
       if (was !== null) { this.count(was, -1); this.inside.get(was)?.docs.delete(doc?.name ?? m.name); }
@@ -322,10 +326,13 @@ function drawPane() {
     choose(theme);
     for (const b of menu.querySelectorAll("button")) b.setAttribute("aria-checked", String(b === e.currentTarget));
   } }, icon(drawing), name))), !framed && signOut());
-  pane = { make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, you, menu),
+  const bin = h("button", { type: "button", class: "ui-item", id: "deleted", onclick: () => bringBackFrom() }, icon("trash"), h("span", { class: "ui-item-text" }, "Deleted"));
+  pane = { bin, make: tool("create", "New document", () => makeNew()), body: h("div", { class: "shelf" }), you, menu, foot: h("footer", {}, bin, you, menu),
     head: h("header", {}, h("h1", {}, "Artifacts"), tool("search", "Search", () => search(), { keys: `${CMD}K` })), fold: tool("side", "Hide the list", null, { keys: "[", cls: "wide", "data-ui-fold": "" }) };
   pane.head.append(pane.fold);
   $("list").replaceChildren(pane.head, pane.body, pane.foot);
+  // On a phone the shell puts the list away when something in it is pressed. Only a document leads away from it.
+  $("list").onclick = (e) => { if (e.target.closest("button.ui-item")) e.stopPropagation(); };
 }
 /** Loads the next page when its button comes into view, where the browser can tell. */
 const nearing = window.IntersectionObserver ? new IntersectionObserver((seen) => seen.forEach((e) => { if (e.isIntersecting) e.target.click(); }), { rootMargin: "300px" }) : null;
@@ -363,7 +370,8 @@ function drawList() {
   if (!mayCreate) pane.make.remove(); else if (!pane.make.isConnected) pane.fold.before(pane.make);
   // Who the pass is for. "Me" stands for nobody's name: it is what the one person at a computer gets when it can't tell theirs.
   pane.you.querySelector(".ui-item-text").textContent = !me || me === "Me" ? "You" : me;
-  pane.foot.hidden = !me;
+  pane.bin.hidden = !mayDelete; pane.you.hidden = !me;
+  pane.foot.hidden = !me && !mayDelete;
   pane.you.disabled = isTheme(given); // then the page around this one has decided
   if (me && !pane.you.querySelector(".face")) pane.you.prepend(face({ name: me, kind: "person" }));
 }
@@ -389,6 +397,7 @@ function search() {
     doc && { name: "History", icon: "history", keys: "H", run: () => showPanel("history") },
     edits && isMain && { name: "New draft…", icon: "branch", run: () => doc.newDraft() },
     edits && isMain && !alone && { name: "Move to…", icon: "folder", run: () => doc.move() },
+    !alone && mayDelete && { name: "Deleted documents", icon: "trash", run: () => bringBackFrom() },
     !isTheme(given) && { name: dark ? "Light colors" : "Dark colors", icon: dark ? "sun" : "moon", run: () => { choose(dark ? "light" : "dark"); pane = null; drawList(); } }].filter(Boolean);
   find({ hint: alone ? "Do something" : "Search or do something", async list(words) {
     const mine = ++typing, has = (text) => text.toLowerCase().includes(words.toLowerCase());
@@ -404,6 +413,13 @@ function search() {
     const rows = docs.map((d) => ({ name: d.title || d.name, icon: typeIcon(d.type), note: spaced(d.folder), run: () => go(d.name) })), can = acts.filter((a) => has(a.name));
     return [...(rows.length ? [words ? "Documents" : "Changed last", ...rows, ...(note ? [note] : [])] : []), ...(can.length ? ["Actions", ...can] : [])];
   } });
+}
+
+/** What was deleted, to bring back from. */
+function bringBackFrom() {
+  if (document.querySelector("dialog[open]")) return;
+  showDeleted({ ask: (words, after) => shelf.deleted(words, after), bringBack: (address) => net.bringBack(address).catch(() => NO_LINE), open: go, has: (folder) => shelf.tree().has(folder),
+    about: ({ type, draft }) => ({ kind: typeOf(type)?.label ?? type, drawing: draft === null ? typeIcon(type) : "branch" }), spaced, ago, when, toast, shut: tool("close", "Close", null, { keys: "Esc", cls: "shut" }) });
 }
 
 /** Folders to pick from, and one that isn't there yet, made from what was typed. */
@@ -435,6 +451,7 @@ async function moveFolder(from) {
 
 // ---- One document ----
 function go(address, again = false) {
+  if (address && shell.narrow && shell.dataset.side === "open") shell.toggle(); // on a phone the list lies over it
   if (open?.address === address && !again) return;
   open?.close();
   open = address ? new OpenDocument(address) : null;
@@ -952,7 +969,7 @@ class OpenDocument {
   }
   async remove() {
     const what = this.draft === "main" ? `“${this.info.title || this.name}”` : `the draft “${this.draft}”`;
-    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. You can bring it back right after. Later, for 30 days, ${this.draft === "main" ? "somebody who manages it" : "you"} can ask an agent to.`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } }))
+    if (await dialog({ title: `Delete ${what}?`, text: `It disappears for everybody. ${alone ? "You can bring it back right after, and for 30 days by asking an agent." : "For 30 days you can bring it back, under Deleted in the list."}`, yes: "Delete", danger: true, run: async () => { const done = await this.ask({ t: "delete" }); if (!done.ok) throw new Error(done.text); } }))
       toast(`Deleted ${what}.`, false, { label: "Bring it back", run: () => this.bringBack() });
   }
   async bringBack() {
@@ -1366,9 +1383,9 @@ if (alone) { $("list").remove(); go(asked.get("doc")); } else {
   try { shell.folded = !!asked.get("doc") && localStorage.getItem("ui-shell:artifacts") === "1"; } catch { /* then it is there */ }
   if (asked.get("doc")) go(asked.get("doc")); else drawHome();
   shelf.line = net.list((m) => {
-    if (m.t === "list") { me = m.me ?? me; mayCreate = m.create === true; }
+    if (m.t === "list") { me = m.me ?? me; mayCreate = m.create === true; mayDelete = m.deletes === true; }
     shelf.hear(m);
-    if (m.t === "list" && home && !open) drawHome();
+    if (m.t === "list") { if (home && !open) drawHome(); deletedNews(); }
     if (m.t === "doc" || m.t === "gone") drawListSoon(); else drawList();
   }, (why) => { Object.assign(shelf, { line: null, ready: true, counts: new Map(), inside: new Map() }); drawList(); if (!open) say(why); });
   drawList();

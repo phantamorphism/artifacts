@@ -70,7 +70,7 @@ function sharedTools(types: Types): Shared[] {
         const docs = await index.list(caller, { ...query, ...(under && { folder: under, nested: true }) });
         const folders = query.search || query.type || query.deleted ? [] : (await index.folders(caller)).filter((f) => f.path && isUnder(f.path, under));
         const listed = folders.slice(0, 200).map((f) => `${JSON.stringify(f.path)} (${f.documents})`).join(", ") + (folders.length > 200 ? ` and ${folders.length - 200} more` : "");
-        return fine((listed && `Folders, with how many are in each: ${listed}\n`) + docs.map((d) => `${d.name} (${d.type}): ${JSON.stringify(d.title)}${d.folder && ` in ${JSON.stringify(d.folder)}`}. ${d.deleted ? `Deleted at ${new Date(d.deleted).toISOString()}.` : `Last changed by ${d.by} at ${new Date(d.updated).toISOString()}.`}${d.drafts.length ? ` Drafts: ${d.drafts.join(", ")}.` : ""}${d.role === "view" ? " You may only read it." : ""}`).join("\n")
+        return fine((listed && `Folders, with how many are in each: ${listed}\n`) + docs.map((d) => `${d.name} (${d.type}): ${JSON.stringify(d.title)}${d.folder && ` in ${JSON.stringify(d.folder)}`}. ${d.deleted ? `Deleted${d.deletedBy ? ` by ${d.deletedBy}` : ""} at ${new Date(d.deleted).toISOString()}.` : `Last changed by ${d.by} at ${new Date(d.updated).toISOString()}.`}${d.drafts.length ? ` Drafts: ${d.drafts.join(", ")}.` : ""}${d.role === "view" ? " You may only read it." : ""}`).join("\n")
           || (query.search || query.type || query.deleted || under ? "Nothing matches." : "There are none yet."));
       },
     },

@@ -14,6 +14,7 @@ import { build, translate } from "./core/translate";
 import { EditError, MAIN } from "./core/types";
 import type { Actor, Command, Doc, Node, Op, Place, ToolResult } from "./core/types";
 import { blend } from "./core/words";
+import { DAY, KEEP_DAYS } from "./deleted";
 import { sha256 } from "./core/chain";
 import type { Link } from "./core/chain";
 import type { ArtifactsEnv } from "./env";
@@ -59,9 +60,6 @@ interface Compared { before: string; data: string }
 const SHOW_MAX = 4000;
 const HOW = "If you still want the change, read it again first, or use the whole current text as old_string.";
 const NOWHERE = "there is no artifact with this name, or you have no access to it. artifact_list shows what there is.";
-const DAY = 86_400_000;
-/** How long something deleted can be brought back. */
-export const KEEP_DAYS = 30;
 const MAX_NODES = 20_000, MAX_TEXT = 1_400_000, MAX_REQUEST = 1_500_000, MAX_TITLE = 200;
 /** Where a cursor is in a text, for as long as it takes to put changes together. No font has this letter, and none is stored. */
 const CURSOR = "\uE000";
@@ -525,13 +523,13 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (draft === MAIN) {
         this.enter(caller, "manage");
         this.store.set("deleted", String(Date.now()));
-        this.store.set("deleted_by", caller.actor.name);
+        this.store.set("deleted_by", signed(caller.actor));
       } else {
         const role = this.enter(caller, "edit");
         const line = this.store.line(draft);
         if (line.merged) throw new EditError("closed", "this draft has been merged, so it is part of the document's history");
         if (line.by !== caller.subjects[0] && !atLeast(role, "manage")) throw new EditError("not_allowed", "only the one who made this draft, or somebody who manages the document, may delete it");
-        this.store.markDraft(draft, Date.now());
+        this.store.markDraft(draft, Date.now(), signed(caller.actor));
       }
       this.unlisted();
       return `Deleted. artifact_restore brings it back until ${day(Date.now() + KEEP_DAYS * DAY)}.`;
@@ -1327,7 +1325,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const last = this.store.recent(MAIN, 1)[0]!;
     const deleted = this.store.get("deleted");
     return { name: this.store.get("name")!, type: this.store.get("type")!, title: this.title(), folder: this.folder, drafts: this.store.drafts().filter((d) => d.merged === null).map((d) => d.name),
-      updated: last.ts, by: signed(last), deleted: deleted ? Number(deleted) : null };
+      updated: last.ts, by: signed(last), deleted: deleted ? Number(deleted) : null, deletedBy: deleted ? this.store.get("deleted_by") : null };
   }
 
   /** Kept as well, so that a document whose type is missing or fails still has its name in the list. */
@@ -1353,7 +1351,8 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
       if (!this.store.get("unlisted") || this.store.get("wiping")) return;
       const rev = this.store.get("rev")!;
       try {
-        await this.env.ARTIFACT_INDEX.getByName(this.store.get("space")!).touch(this.entry(), this.access, Number(rev));
+        await this.env.ARTIFACT_INDEX.getByName(this.store.get("space")!).touch(this.entry(), this.access, Number(rev),
+          this.store.deletedDrafts().map((d) => ({ name: d.name, maker: d.by_id, deleted: d.deleted!, by: d.deleted_by })));
         if (this.store.get("rev") === rev) this.store.set("unlisted", null);
       } catch { await this.plan(); }
     });
@@ -1371,7 +1370,7 @@ export class Artifact extends DurableObject<ArtifactsEnv> {
     const old = Date.now() - KEEP_DAYS * DAY;
     if (this.store.get("wiping")) return this.wipe();
     if (this.store.get("deleted") && Number(this.store.get("deleted")) <= old) return this.wipe();
-    for (const d of this.store.deletedDrafts()) if (d.deleted! <= old) this.ctx.storage.transactionSync(() => this.store.dropDraft(d.name));
+    for (const d of this.store.deletedDrafts()) if (d.deleted! <= old) this.ctx.storage.transactionSync(() => { this.store.dropDraft(d.name); this.unlisted(); });
     this.ctx.storage.sql.exec("DELETE FROM agents WHERE used < ?", old);
     await this.report();
     await this.plan();
