@@ -10,6 +10,7 @@ import { arrange } from "./parts/arrange.js";
 import { deletedNews, showDeleted } from "./parts/deleted.js";
 import { FONTS, useFonts } from "./parts/fonts.js";
 import { kindCards } from "./parts/kinds.js";
+import { Sharing } from "./parts/sharing.js";
 import "./parts/icons.js";
 import { fetchPass, signOut, signsIn } from "./parts/sign-in.js";
 
@@ -195,6 +196,11 @@ const live = {
   },
   create(document) { return this.call("POST", "documents", document); },
   place(name, folder) { return this.call("PATCH", `documents/${name}`, { folder }); },
+  /** Who a document is shared with, with the log of that. Only for those who manage it. */
+  sharing(name, before) { return this.call("GET", `documents/${name}/sharing${before ? `?before=${before}` : ""}`); },
+  share(name, access) { return this.call("PATCH", `documents/${name}`, { access }); },
+  /** Who has signed in here with exactly this name. */
+  called(name, text) { return this.call("GET", `documents/${name}/people?called=${encodeURIComponent(text)}`); },
   /** A document or, with name@draft, a draft that was deleted in the last 30 days. */
   bringBack(address) { return this.call("POST", `documents/${address}/restore`, {}); },
   moveFolder(from, to, after) { return this.call("POST", "folders/move", { from, to, after }); },
@@ -395,6 +401,7 @@ function search() {
   const acts = [canAsk() && { name: doc ? "Ask for a change" : "Ask for something new", icon: "edit", keys: `${CMD}J`, run: () => showPanel("chat") },
     !alone && mayCreate && { name: "New document", icon: "create", run: () => makeNew() },
     doc && { name: "History", icon: "history", keys: "H", run: () => showPanel("history") },
+    doc?.shares && { name: "Share", icon: "share", run: () => showPanel("sharing") },
     edits && isMain && { name: "New draft…", icon: "branch", run: () => doc.newDraft() },
     edits && isMain && !alone && { name: "Move to…", icon: "folder", run: () => doc.move() },
     !alone && mayDelete && { name: "Deleted documents", icon: "trash", run: () => bringBackFrom() },
@@ -456,7 +463,7 @@ function go(address, again = false) {
   open?.close();
   open = address ? new OpenDocument(address) : null;
   // The chat stays where it is, and goes on about the next document. The history was the last one's.
-  if (panel === "history" || (panel && phone.matches) || !canAsk()) closePanel(); else drawPanel();
+  if (panel === "history" || panel === "sharing" || (panel && phone.matches) || !canAsk()) closePanel(); else drawPanel();
   document.body.classList.toggle("drafted", !!address?.includes("@"));
   // So that a reload, or a copy of the address, has the document that is on show.
   if (!framed) { if (address) asked.set("doc", address); else asked.delete("doc"); showAddress(); }
@@ -570,6 +577,8 @@ class OpenDocument {
   get canCompare() { return !!typeOf(this.info?.type)?.compares && (this.at === null ? this.draft !== "main" && !this.info.merged : !!this.old && !!this.info.viewer); }
   /** Nothing is in it yet, and nobody can begin it by typing. Then the stage says how to begin. */
   get begins() { return this.at === null && !!this.info?.blank && !!typeOf(this.info.type)?.starter; }
+  /** Whether the reader decides who may open this. Not with a pass that says so itself: then nobody's list is looked at. Nor where the page around this one shares in its own way. */
+  get shares() { return atLeast(this.info?.role, "manage") && !!net.sharing && asked.get("sharing") !== "0" && !passes.read(passes.now).grant; }
   get canEdit() { return atLeast(this.info?.role, "edit") && !this.info.merged && this.at === null; }
   tellEmbedder() { const { title, type, role } = this.info; embedder.tell({ artifacts: "state", document: this.address, title, type, role }); }
 
@@ -588,6 +597,7 @@ class OpenDocument {
       // After a lost connection what is running goes on, unless its code has changed: an app's, or that of the type's own viewer.
       if (this.at === null) { if (before && this.frame && (this.scripted ? before.view === m.view : before.viewer === m.viewer)) this.refresh(); else this.load(); }
       // What was sent before the connection was lost, and never answered. The server recognises what it has already done.
+      if (before) this.reshare();
       if (before) for (const [command, { message }] of this.asked) this.socket.send({ ...message, command });
       this.drawBar();
       this.arrived();
@@ -629,9 +639,12 @@ class OpenDocument {
      
     } else if (m.t === "role") {
       this.info.role = m.role;
+      if (!this.shares && panel === "sharing") closePanel();
       this.tellEmbedder();
       this.refresh();
       this.drawBar();
+    } else if (m.t === "sharing") {
+      this.reshare();
     } else if (m.t === "presence") {
       const skew = Date.now() - m.now;
       this.present = m.present.map((p) => ({ ...p, at: p.at + skew }));
@@ -652,6 +665,8 @@ class OpenDocument {
       this.asked.delete(m.command);
     }
   }
+  /** Who it is shared with may be different now. Asked for only when somebody is looking. */
+  reshare() { if (panel === "sharing") this.access?.load(); else this.access = null; }
   ask(message) {
     const command = newId();
     return new Promise((resolve) => {
@@ -847,6 +862,7 @@ class OpenDocument {
       parts.state = h("span", { class: "state", role: "status" });
       parts.undo = tool("undo", "Undo", () => this.undo(), { tip: "Undo your last change", keys: `${CMD}Z` });
       parts.present = tool("present", "Present", () => this.presentation(true), { keys: "P" });
+      parts.share = h("button", { type: "button", class: "ui-button share", onclick: () => togglePanel("sharing") }, "Share");
       parts.file = h("input", { type: "file", accept: "image/png,image/jpeg,image/gif,image/webp,image/avif", hidden: true, onchange: () => { if (parts.file.files[0]) this.addPicture(parts.file.files[0]); parts.file.value = ""; } });
     }
 
@@ -864,9 +880,9 @@ class OpenDocument {
     // What one does now and then, with its name. On a phone more goes there.
     const removes = i && !i.merged && (atLeast(i.role, "manage") || (isDraft && edits)), pictures = this.canEdit && typeOf(i.type)?.pictures;
     const item = (drawing, name, onclick, cls) => h("button", { type: "button", class: cls, onclick }, icon(drawing), name);
-    const has = { small, loaded: !!i, renames, drafts: small && !isDraft && drafts.map((d) => d.name), forks, pictures, moves: forks && !alone, removes };
+    const has = { small, loaded: !!i, renames, drafts: small && !isDraft && drafts.map((d) => d.name), forks, pictures, moves: forks && !alone, removes, shares: small && this.shares };
     redraw(parts.menu, has, () => {
-      const first = [small && i && item("history", "History", () => showPanel("history")), small && !isDraft && drafts.map((d) => item("branch", `Draft: ${d.name}`, () => go(`${this.name}@${d.name}`))),
+      const first = [small && i && item("history", "History", () => showPanel("history")), has.shares && item("share", "Share", () => showPanel("sharing")), small && !isDraft && drafts.map((d) => item("branch", `Draft: ${d.name}`, () => go(`${this.name}@${d.name}`))),
         forks && item("plus", "New draft…", () => this.newDraft()), renames && item("edit", "Rename…", () => setTimeout(() => this.rename())), has.moves && item("folder", "Move to…", () => this.move()), pictures && item("picture", "Add picture", () => parts.file.click())].flat().filter(Boolean);
       return [...first, removes && first.length > 0 && h("hr"), removes && item("trash", isDraft ? "Delete draft…" : "Delete…", () => this.remove(), "ui-danger")];
     });
@@ -887,9 +903,10 @@ class OpenDocument {
     const edited = last ? `Edited ${ago(last.ts, true)}` : "History";
     if (parts.edited.textContent !== edited) parts.edited.textContent = edited;
     parts.edited.setAttribute("aria-pressed", String(panel === "history"));
+    parts.share.setAttribute("aria-pressed", String(panel === "sharing"));
     parts.undo.disabled = !!i && !i.more && !i.history.some((e) => this.isMine(e));
     arrange(this.bar, parts.ways, parts.title, version && [parts.version, parts.versions], !small && parts.menu.childElementCount > 0 && parts.more, h1space(parts), parts.people,
-      (off || this.working) ? parts.state : null, i && !small && !off && !this.working && parts.edited, this.canEdit && parts.undo, typeOf(i?.type)?.presents && parts.present, small && parts.menu.childElementCount > 0 && parts.more, parts.menu, parts.file);
+      (off || this.working) ? parts.state : null, i && !small && !off && !this.working && parts.edited, this.canEdit && parts.undo, typeOf(i?.type)?.presents && parts.present, !small && this.shares && parts.share, small && parts.menu.childElementCount > 0 && parts.more, parts.menu, parts.file);
     // A menu looks for its button only when it is put in, and that can come later.
     for (const [menu, button] of [[parts.menu, parts.more], [parts.versions, parts.version]]) if (menu.isConnected && button.isConnected) menu.button = button;
 
@@ -1272,22 +1289,23 @@ const chats = {
     if (this.box.open && this.box.chat === chat && document.visibilityState === "visible") go(address); else toast(`A new document is there: ${address}`);
   },
 };
-// ---- Beside the document: the chat and the history ----
-/** What is beside it: "chat", "history" or nothing. */
+// ---- Beside the document: the chat, the history and who it is shared with ----
+/** What is beside it: "chat", "history", "sharing" or nothing. */
 let panel = null;
 /** Whether there is somebody to ask. soon: and whether that will work. */
 const canAsk = (soon = false) => !!chats.box || (!!chat && !(soon && chat.problem));
 const tabs = h("ui-tabs", { selected: "chat", "onui-select": (e) => showPanel(e.detail.value, false) }, h("div", { role: "tablist", "aria-label": "Beside the document" }),
-  h("div", { "data-tab": "chat", id: "chat" }), h("div", { "data-tab": "history", id: "times" }));
-const tab = { chat: h("button", { value: "chat" }, "Chat"), history: h("button", { value: "history" }, "History") };
+  h("div", { "data-tab": "chat", id: "chat" }), h("div", { "data-tab": "history", id: "times" }), h("div", { "data-tab": "sharing", id: "sharing" }));
+const tab = { chat: h("button", { value: "chat" }, "Chat"), history: h("button", { value: "history" }, "History"), sharing: h("button", { value: "sharing" }, "Sharing") };
 $("panel").append(h("div", { class: "edge", role: "separator", "aria-orientation": "vertical", "aria-label": "Width of the panel", "aria-valuemin": 320, "aria-valuenow": 368, tabindex: 0 }), tabs, tool("close", "Close", () => closePanel(), { keys: "Esc", cls: "shut" }));
 $("panel").addEventListener("keydown", (e) => { if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) { e.preventDefault(); closePanel(); } });
 function drawTabs() {
-  arrange(tabs.firstElementChild, canAsk() && tab.chat, open?.info && tab.history);
+  arrange(tabs.firstElementChild, canAsk() && tab.chat, open?.info && tab.history, open?.shares && tab.sharing);
   if (panel === "history") open?.drawHistory();
+  if (panel === "sharing" && open?.shares) (open.access ??= new Sharing(open, forSharing)).show($("sharing"));
 }
 function showPanel(name, focus = name === "chat") {
-  if ((name === "chat" && !canAsk()) || (name === "history" && !open?.info)) return;
+  if ((name === "chat" && !canAsk()) || (name === "history" && !open?.info) || (name === "sharing" && !open?.shares)) return;
   const before = panel;
   panel = name;
   tabs.selected = name;
@@ -1317,7 +1335,7 @@ function closePanel() {
   open?.drawBar();
   drawDock();
   fit();
-  if (inside) ((was === "chat" ? $("dock").querySelector("button") : null) ?? open?.bar.querySelector(".edited") ?? open?.bar.querySelector("button"))?.focus({ preventScroll: true });
+  if (inside) ((was === "chat" ? $("dock").querySelector("button") : null) ?? open?.bar.querySelector(was === "sharing" ? ".share" : ".edited") ?? open?.bar.querySelector("button"))?.focus({ preventScroll: true });
 }
 const togglePanel = (name) => { if (panel === name) closePanel(); else showPanel(name); };
 /** Opens the chat, and says something in it as the reader, if there is something to say. */
@@ -1326,6 +1344,7 @@ function tell(text) {
   if (!text) return;
   if (chats.box) chats.box.say(text); else Talk.now?.send(text);
 }
+const forSharing = { net, face, named, whom, when, day, clock, redraw, pause, toast: (...all) => toast(...all), mine: () => mine, showing: (part) => panel === "sharing" && open?.access === part };
 /** With a panel open there isn't always room for the list as well. It comes back with it gone. */
 let away = false;
 function fit() {

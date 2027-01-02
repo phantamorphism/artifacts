@@ -9,6 +9,7 @@ import { EditError } from "./core/types";
 import type { ErrorCode, ToolResult } from "./core/types";
 import type { ArtifactsEnv } from "./env";
 import { Artifact, artifactWith } from "./artifact";
+import type { Sharing } from "./artifact";
 import type { Chat } from "../types/chat";
 import type { DocType } from "./contract";
 import { folderPath, isUnder } from "./folders";
@@ -18,6 +19,7 @@ import { ArtifactIndex } from "./index-object";
 import { MAX_IMAGE } from "./images";
 import { CLOSE } from "./live";
 import { EVERYWHERE, openPass, PassError } from "./pass";
+import { peopleOf } from "./people";
 import { builtIn, Types } from "./registry";
 import { signInRoutes } from "./sign-in";
 import type { SignInPage } from "./sign-in";
@@ -90,7 +92,7 @@ export function serveArtifacts({ path = "", frameAncestors = [], types: list, ch
         if (root === "v1" && rest[0] === "chat" && rest.length === 1) return await talk(chat, request, env, base, (r) => served.fetch(r, env));
         const own = outside && root === "v1" && await outside.answer(request, env, { base, rest, systemOf: async () => { const { system, space } = await callerFrom(env, bearer(request)); return system ? space : null; }, server: (r) => served.fetch(r, env) });
         if (own) return own;
-        if (root === "v1") return await api(request, env, url, base, rest, types, toolbox);
+        if (root === "v1") return await api(request, env, url, base, rest, types, toolbox, !!outside);
         return new Response("Not found", { status: 404 });
       } catch (e) {
         if (e instanceof PassError) return problem(401, e.why, e.message, { "www-authenticate": "Bearer" });
@@ -203,7 +205,7 @@ async function cutOff(request: Request, env: ArtifactsEnv): Promise<Response> {
   return Response.json({ ok: true });
 }
 
-async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[], types: Types, toolbox: Toolbox): Promise<Response> {
+async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, [root, name, part, ...more]: string[], types: Types, toolbox: Toolbox, signsIn: boolean): Promise<Response> {
   if (root === "cut-off" && !name && request.method === "POST") return cutOff(request, env);
   const caller = await callerFrom(env, bearer(request), sessionOf(request));
   const { method } = request;
@@ -269,8 +271,35 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
     const { version } = (await body(request) ?? {}) as { version?: unknown };
     return answer(await (version === undefined ? stub.bringBack(caller, to.draft) : stub.restoreVersion(caller, to.draft, Number(version), commandId)));
   }
+  if (part === "sharing" && method === "GET") {
+    const found = await stub.sharing(caller, Number(url.searchParams.get("before")) || undefined) as Sharing | { refused: ToolResult };
+    return "refused" in found ? answer(found.refused) : Response.json(await withPeople(env, caller, found, signsIn));
+  }
+  if (part === "people" && method === "GET") {
+    const found = await stub.info(caller);
+    if (!found) return nothing();
+    // An agent reads documents, and a document could ask it to. A pass for some documents only isn't for what is beyond them.
+    if (!atLeast(found.role, "manage") || caller.actor.kind === "agent" || caller.doc !== undefined || caller.grant) return problem(403, "not_allowed", "Only a person who manages this document may look for people to share it with.");
+    return Response.json({ people: signsIn ? await env.ARTIFACT_INDEX.getByName(peopleOf(caller.space)).called((url.searchParams.get("called") ?? "").slice(0, 200)) : [] });
+  }
   if (part === "images" && method === "POST") return answer(await stub.addImage(caller, await bytes(request)));
   return problem(404, "not_found", "There is no such address.");
+}
+
+/**
+ * What the document itself can't know: the names of those who have signed in here, and whom this caller shares other documents
+ * with. Only ever about IDs that the caller can see already, so this tells nobody who else there is.
+ */
+async function withPeople(env: ArtifactsEnv, caller: Caller, found: Sharing, signsIn: boolean): Promise<Omit<Sharing, "known"> & { known: { who: string; name: string | null }[] }> {
+  const on = new Set([...found.members.map((m) => m.who), ...found.you]), here = new Set(found.known.map((k) => k.who));
+  const also = (await env.ARTIFACT_INDEX.getByName(caller.space).alsoShared(caller, 200)).filter((who) => !on.has(who) && !here.has(who));
+  const all = [...on, ...here, ...also, ...found.log.flatMap((entry) => entry.changes.map((c) => c.who))].filter((who) => who.startsWith("user:"));
+  const people = signsIn ? await env.ARTIFACT_INDEX.getByName(peopleOf(caller.space)).known([...new Set(all.map((who) => who.slice(5)))]) : null;
+  const person = (who: string) => (who.startsWith("user:") ? people?.get(who.slice(5)) : undefined);
+  const named = <T extends { who: string; name: string | null }>(each: T): T => ({ ...each, name: person(each.who)?.name ?? each.name });
+  return { ...found, members: found.members.map(named), log: found.log.map((entry) => ({ ...entry, changes: entry.changes.map(named) })),
+    // A login that was linked to a person is nobody of its own any more, so sharing with it would reach no one.
+    known: [...found.known, ...also.map((who) => ({ who, name: null }))].filter(({ who }) => `user:${person(who)?.person ?? who.slice(5)}` === who || !who.startsWith("user:")).map(named) };
 }
 
 /** A folder's path as it is stored, or why it can't be one. */

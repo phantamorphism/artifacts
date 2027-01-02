@@ -65,6 +65,8 @@ export class Live {
 
   /** Sends to everyone looking at a draft, or to everyone. The message is only made if there is someone to read it. */
   tell(draft: string | null, message: object | (() => object), except?: WebSocket): void { this.send(this.sockets(draft, except), message); }
+  /** To those who manage the document, and to nobody else. */
+  tellManagers(message: object): void { this.send(this.sockets(null).filter((socket) => this.who(socket).role === "manage"), message); }
   private send(sockets: WebSocket[], message: object | (() => object)): void {
     if (!sockets.length) return;
     const text = JSON.stringify(typeof message === "function" ? message() : message);

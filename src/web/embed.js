@@ -9,10 +9,10 @@
 //
 // The pass goes to the frame as a message and to nowhere else: it isn't in an address, a log or this page's storage.
 
-export function embedArtifact(element, { url, pass, document: name, bar = true, fit = false, theme, agent, onState, onClosed, title = "Document" }) {
+export function embedArtifact(element, { url, pass, document: name, bar = true, fit = false, theme, agent, sharing = true, onState, onClosed, title = "Document" }) {
   const base = new URL(url.replace(/\/?$/, "/"), location.href);
   const frame = window.document.createElement("iframe");
-  const options = new URLSearchParams({ ...(name && { doc: name }), ...(!bar && { bar: "0" }), ...(fit && { fit: "1" }), ...(theme && { theme }), ...(agent ? { agent: agent.name || "Agent" } : agent === false && { chat: "0" }) });
+  const options = new URLSearchParams({ ...(name && { doc: name }), ...(!bar && { bar: "0" }), ...(fit && { fit: "1" }), ...(theme && { theme }), ...(agent ? { agent: agent.name || "Agent" } : agent === false && { chat: "0" }), ...(!sharing && { sharing: "0" }) });
   frame.src = `${new URL("view", base)}#${options}`;
   frame.title = title;
   frame.allow = "fullscreen";
