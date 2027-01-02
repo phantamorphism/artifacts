@@ -488,6 +488,15 @@ The viewer asks for what is in a folder when somebody opens it, a hundred docume
 
 An agent merges drafts by itself, except when a person's change is part of a conflict. Then a person decides in the viewer. Change it for an agent with `merge: "none"` or `"any"`.
 
+### What was deleted
+
+A deleted document stays for 30 days, and so does a deleted draft. **Deleted** at the foot of the viewer's list shows them, with who deleted each, when, and how long is left. One press brings one back as it was, into the folder it was in.
+
+- **Everybody sees only what they may bring back:** the documents they manage, and drafts that they made or whose document they manage, as long as they may still change it. The drafts of a deleted document wait for the document.
+- **Its folder comes back too** if nothing else was in it. A folder that was renamed meanwhile isn't followed, so the old name is there again.
+- **Its name was never free,** so nothing can have taken its place, and links to it work again.
+- **Without a list around it,** as in a frame with one document, there is **Bring it back** right after deleting, and after that `restore` and the tool `artifact_restore`.
+
 ### Undo
 
 **Undo** in the viewer and `artifact_undo` for agents take back your own last change, and again the one before it. To take back an earlier one, pick it in the history, or give its number. An undo is a change of its own, so nothing leaves the history.
@@ -581,7 +590,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 **Missing:**
 
 - **Rate limits and quotas.** A live connection may send 20 messages a second. Nothing limits calls, or how many documents somebody makes. That belongs in front of it.
-- **Sharing in the viewer.** It can't know your users, so sharing is only in the client. The same goes for bringing back a deleted document.
+- **Sharing in the viewer.** It can't know your users, so sharing is only in the client.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
 - **Ending one pass.** [`cutOff`](#cutting-somebody-off) ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
@@ -600,6 +609,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/registry.ts` | The types that one server knows, and how a document gets to a new version of one |
 | `src/artifact.ts`, `store.ts`, `live.ts`, `index-object.ts` | The Durable Objects |
 | `src/folders.ts` | What a folder's path may be |
+| `src/deleted.ts` | What somebody may bring back |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
 | `src/sign-in.ts`, `people.ts` | Swapping a sign-in from outside for a pass, and which logins are one person |
 | `identity/`, `types/identity.d.ts` | The sign-in plugins, public as `artifacts/identity`, and what one is |
@@ -611,7 +621,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
-| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, and `agent.js`, the mark of an agent |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
 

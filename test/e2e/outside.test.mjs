@@ -86,6 +86,28 @@ describe("three people", () => {
     await mia.open("Weekend trip");
   });
 
+  it("what one deletes she brings back from the list, into its folder, and the others don't hear of it", async () => {
+    const rows = (who) => [...who.viewer().querySelectorAll("dialog .one")].map((r) => r.textContent);
+    assert.equal((await mia.api("documents", "POST", { name: "spare", type: "html", title: "Spare plan", folder: "Put away", access: { members: { "user:kim": "view" } } })).status, 201);
+    await until(() => /Put away/.test(kim.viewer().querySelector("#list").textContent), "Kim to see its folder");
+    for (const who of [mia, kim]) { who.button("Deleted").click(); await until(() => /Nothing to bring back/.test(who.viewer().querySelector("dialog")?.textContent), "the empty list"); }
+    assert.equal((await mia.api("documents/spare", "DELETE")).status, 200);
+    await until(() => rows(mia).length === 1, "it to turn up there");
+    await until(() => !/Put away/.test(kim.viewer().querySelector("#list").textContent), "it to leave Kim's list");
+    assert.match(rows(mia)[0], /^Spare planDocument in Put away, a folder that comes back with itDeleted by Mia just now\. 30 days left/);
+    assert.deepEqual(rows(kim), []);
+    assert.equal((await kim.api("documents/spare/restore", "POST", {})).body.ok, false);
+    mia.viewer().querySelector("dialog .one button").click();
+    await until(() => /Put away/.test(kim.viewer().querySelector("#list").textContent), "it to be back");
+    await until(() => /Back in Put away/.test(rows(mia)[0]), "the list to say so");
+    mia.viewer().querySelector("dialog .one button").click();
+    await until(() => mia.viewer().title.includes("Spare plan") && mia.doc(), "it to be on show");
+    kim.viewer().querySelector("dialog .shut").click();
+    assert.deepEqual([mia, kim].map((p) => [p.viewer().querySelector("dialog"), p.browser.blocked, p.browser.errors]), [[null, [], []], [null, [], []]]);
+    assert.equal((await mia.api("documents/spare?forever=true", "DELETE")).status, 200);
+    await mia.open("Weekend trip");
+  });
+
   it("what one person types, the other sees, and the history names them", async () => {
     await leo.open("Weekend trip");
     const p = [...mia.doc().window.document.querySelectorAll("[data-edit]")].find((el) => el.textContent.startsWith("We leave"));
@@ -114,7 +136,7 @@ describe("three people", () => {
     await kim.open("Weekend trip");
     await until(() => /Friday/.test(kim.text()), "its text");
     assert.equal(kim.doc().window.document.querySelectorAll("[contenteditable]").length, 0);
-    assert.deepEqual([...kim.viewer().querySelectorAll("button")].map(nameOf).filter((b) => /draft|Delete|picture|Merge/i.test(b)), []);
+    assert.deepEqual([...kim.viewer().querySelectorAll("button")].map(nameOf).filter((b) => /draft|Delete\b|picture|Merge/i.test(b)), []);
     assert.deepEqual((await kim.agent("trip", "x")).at(-1).code, "not_allowed");
     // Going around the page doesn't help: the socket refuses too.
     const before = (await mia.api("documents/trip")).body.document.seq;

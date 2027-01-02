@@ -164,7 +164,7 @@ it("a history from before there were hashes gets the ones it would have had", as
   await history();
   await doc.stub.restoreVersion(person("mia"), "main", 2);
   const before = await all();
-  await inside(doc.stub, (_o, state) => state.storage.sql.exec("ALTER TABLE commands DROP COLUMN hash; ALTER TABLE commands DROP COLUMN parents; UPDATE steps SET n = 2"));
+  await inside(doc.stub, (_o, state) => state.storage.sql.exec("ALTER TABLE commands DROP COLUMN hash; ALTER TABLE commands DROP COLUMN parents; ALTER TABLE drafts DROP COLUMN deleted_by; UPDATE steps SET n = 2"));
   await evictDurableObject(doc.stub);
   expect(await all()).toEqual(before);
   await doc.sound();

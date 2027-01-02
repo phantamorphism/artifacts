@@ -80,6 +80,8 @@ export interface Document {
   drafts: string[];
   /** Milliseconds. */
   updated: number; by: string; deleted: number | null;
+  /** Who deleted it. Null when it isn't deleted, or was before this was kept. */
+  deletedBy: string | null;
   /** What this caller may do. */
   role: Role;
 }

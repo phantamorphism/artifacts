@@ -37,6 +37,11 @@ export const ARTIFACT_STEPS: Step[] = [
     sql.exec("ALTER TABLE commands ADD COLUMN parents TEXT NOT NULL DEFAULT '[]'; ALTER TABLE commands ADD COLUMN hash TEXT NOT NULL DEFAULT ''");
     chainAll(sql);
   },
+  // 4. Who deleted a draft. A document in which something is deleted tells the list about it once more, which has only now a place for that.
+  `ALTER TABLE drafts ADD COLUMN deleted_by TEXT;
+   INSERT OR REPLACE INTO meta SELECT 'rev', CAST(COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'rev'), 0) + 1 AS TEXT)
+     WHERE EXISTS (SELECT 1 FROM drafts WHERE deleted IS NOT NULL) OR EXISTS (SELECT 1 FROM meta WHERE key = 'deleted');
+   INSERT OR REPLACE INTO meta SELECT 'unlisted', '1' WHERE EXISTS (SELECT 1 FROM drafts WHERE deleted IS NOT NULL) OR EXISTS (SELECT 1 FROM meta WHERE key = 'deleted')`,
 ];
 
 export const INDEX_STEPS: Step[] = [
@@ -48,6 +53,9 @@ export const INDEX_STEPS: Step[] = [
   // 2. Folders. A document keeps its own among its meta values, so its tables stay as they are.
   `ALTER TABLE docs ADD COLUMN folder TEXT NOT NULL DEFAULT '';
    CREATE INDEX docs_by_folder ON docs (folder, updated)`,
+  // 3. What can be brought back: who deleted a document, and the drafts of it that were deleted.
+  `ALTER TABLE docs ADD COLUMN deletedBy TEXT;
+   ALTER TABLE docs ADD COLUMN gone TEXT NOT NULL DEFAULT '[]'`,
 ];
 
 const exists = (sql: SqlStorage, table: string) => sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length > 0;

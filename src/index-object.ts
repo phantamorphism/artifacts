@@ -6,6 +6,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { atLeast, isCutOff, mayCreate, objectName, roleIn } from "./access";
 import type { Access, Caller, Role } from "./access";
+import { goneFor } from "./deleted";
+import type { Gone, GoneDraft } from "./deleted";
 import type { ArtifactsEnv } from "./env";
 import { folderPath, isUnder } from "./folders";
 import { Budget, CLOSE, hangUp } from "./live";
@@ -14,7 +16,7 @@ import { People } from "./people";
 import type { KnownLogin } from "./people";
 import { INDEX_STEPS, isEmpty, takeSteps } from "./schema-steps";
 
-export interface Listed { name: string; type: string; title: string; /** "" is the top level. */ folder: string; drafts: string[]; updated: number; by: string; deleted: number | null }
+export interface Listed { name: string; type: string; title: string; /** "" is the top level. */ folder: string; drafts: string[]; updated: number; by: string; deleted: number | null; /** Null when it isn't deleted, or was before this was kept. */ deletedBy: string | null }
 export interface Found extends Listed { role: Role }
 export interface Query {
   search?: string; type?: string; deleted?: boolean; limit?: number; before?: number;
@@ -29,7 +31,7 @@ const PAGE = 100;
 const SPACES = "space:";
 /** How many documents, or spaces, are told at once that somebody was cut off. */
 const AT_ONCE = 200;
-type Row = Omit<Listed, "drafts"> & { drafts: string; access: string; rev: number };
+type Row = Omit<Listed, "drafts"> & { drafts: string; access: string; rev: number; /** GoneDraft[] */ gone: string };
 
 export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
   private readonly sql = this.ctx.storage.sql;
@@ -40,13 +42,13 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
   }
   private open(): void { if (!this.ready) { takeSteps(this.ctx.storage, INDEX_STEPS); this.ready = true; } }
 
-  /** A document says how it is now. rev counts its changes, so a late message can't undo a newer one. */
-  touch({ name, type, title, folder, drafts, updated, by, deleted }: Listed, access: Access, rev: number): void {
+  /** A document says how it is now. rev counts its changes, so a late message can't undo a newer one. gone: its deleted drafts. */
+  touch({ name, type, title, folder, drafts, updated, by, deleted, deletedBy = null }: Listed, access: Access, rev: number, gone: GoneDraft[] = []): void {
     this.open();
     const old = this.sql.exec<Row>("SELECT * FROM docs WHERE name = ?", name).toArray()[0];
     if (old && old.rev >= rev) return;
-    this.sql.exec("INSERT OR REPLACE INTO docs (name, type, title, folder, drafts, updated, by, access, deleted, rev) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", name, type, title, folder, JSON.stringify(drafts), updated, by, JSON.stringify(access), deleted, rev);
-    const now: Listed = { name, type, title, folder, drafts, updated, by, deleted };
+    this.sql.exec("INSERT OR REPLACE INTO docs (name, type, title, folder, drafts, updated, by, access, deleted, rev, deletedBy, gone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", name, type, title, folder, JSON.stringify(drafts), updated, by, JSON.stringify(access), deleted, rev, deletedBy, JSON.stringify(gone));
+    const now: Listed = { name, type, title, folder, drafts, updated, by, deleted, deletedBy };
     const before = old && old.deleted === null ? JSON.parse(old.access) as Access : null;
     this.tell((caller) => {
       const role = deleted === null ? roleIn(caller, name, access) : null;
@@ -55,12 +57,20 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
       if (role) return { t: "doc", doc: { ...now, role }, was };
       return was === null ? null : { t: "gone", name, was };
     });
+    this.tellDeleted(old, { ...now, access: JSON.stringify(access), gone: JSON.stringify(gone) });
+  }
+  /** Whoever may bring something back hears that there is more or less of it, or that it is called something else. What it is, their viewer asks for when it is on show. */
+  private tellDeleted(old: Omit<Row, "drafts" | "rev"> | undefined, now?: Omit<Row, "drafts" | "rev">): void {
+    if (![old, now].some((row) => row && (row.deleted !== null || row.gone !== "[]"))) return;
+    const sees = (caller: Caller, row?: typeof now) => JSON.stringify(row ? goneFor(caller, row) : []);
+    this.tell((caller) => (sees(caller, old) === sees(caller, now) ? null : { t: "deletions" }));
   }
   forget(name: string): void {
     if (!this.ready) return;
     const row = this.sql.exec<Row>("SELECT * FROM docs WHERE name = ?", name).toArray()[0];
     this.sql.exec("DELETE FROM docs WHERE name = ?", name);
     if (row && row.deleted === null) this.tell((caller) => (roleIn(caller, name, JSON.parse(row.access)) ? { t: "gone", name, was: row.folder } : null));
+    this.tellDeleted(row);
   }
 
   /** What this caller may see, newest first. */
@@ -81,10 +91,25 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
       if (!words.every((w) => text.includes(w))) continue;
       const role = roleIn(caller, row.name, JSON.parse(row.access));
       if (!role || (deleted && !atLeast(role, "manage"))) continue;
-      const { access: _a, rev: _r, ...doc } = row;
+      const { access: _a, rev: _r, gone: _g, ...doc } = row;
       found.push({ ...doc, drafts: JSON.parse(row.drafts), role });
     }
     return found;
+  }
+
+  /** What this caller may bring back, documents and drafts, the last deleted first. after: the last one that somebody has, as [deleted, address]. */
+  deleted(caller: Caller, search = "", limit = PAGE, after?: [deleted: number, address: string]): { items: Gone[]; more: boolean } {
+    if (!this.ready) return { items: [], more: false };
+    const words = search.toLowerCase().split(/\s+/).filter(Boolean), address = (g: Gone) => `${g.name}@${g.draft ?? ""}`;
+    const all: Gone[] = [];
+    for (const row of this.sql.exec<Row>("SELECT * FROM docs WHERE deleted IS NOT NULL OR gone <> '[]'")) {
+      for (const each of goneFor(caller, row)) {
+        const text = `${each.name} ${each.draft ?? ""} ${each.title} ${each.folder}`.toLowerCase();
+        if (words.every((w) => text.includes(w)) && (!after || each.deleted < after[0] || (each.deleted === after[0] && address(each) > after[1]))) all.push(each);
+      }
+    }
+    all.sort((a, b) => b.deleted - a.deleted || (address(a) < address(b) ? -1 : 1));
+    return { items: all.slice(0, limit), more: all.length > limit };
   }
 
   /** The folders in which this caller may see a document, and how many. One that holds only other folders isn't among them: it is in their paths. */
@@ -171,7 +196,7 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(caller);
-    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), folders: this.folders(caller), ...this.page(caller, { folder: "" }) }));
+    server.send(JSON.stringify({ t: "list", me: caller.actor.name, left: caller.until - Date.now(), create: mayCreate(caller), deletes: atLeast(caller.max, "edit"), folders: this.folders(caller), ...this.page(caller, { folder: "" }) }));
     return new Response(null, { status: 101, webSocket: client });
   }
   private page(caller: Caller, query: Query, after?: After): { docs: Found[]; more: boolean } {
@@ -193,6 +218,8 @@ export class ArtifactIndex extends DurableObject<ArtifactsEnv> {
       socket.send(JSON.stringify({ t: "folder", folder, first: !after, ...this.page(caller, { folder }, after) }));
     } else if (m?.t === "search" && typeof m.search === "string") {
       socket.send(JSON.stringify({ t: "found", search: m.search, first: !after, ...this.page(caller, { search: m.search }, after) }));
+    } else if (m?.t === "deleted" && typeof m.search === "string") {
+      socket.send(JSON.stringify({ t: "deleted", search: m.search, first: !after, ...this.deleted(caller, m.search, PAGE, after) }));
     }
   }
 
