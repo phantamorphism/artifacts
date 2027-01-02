@@ -213,7 +213,7 @@ async function api(request: Request, env: ArtifactsEnv, url: URL, base: string, 
   const nothing = () => problem(404, "no_such_artifact", "There is no such document, or you have no access to it.");
   if (more.length) return nothing();
 
-  if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolbox.list() });
+  if (root === "tools" && method === "GET" && !name) return Response.json({ tools: toolbox.list(), reads: toolbox.reads });
   if (root === "types" && method === "GET" && !name) return Response.json({ types: types.info() });
   if (root === "tools" && method === "POST" && name) {
     const result = await toolbox.run({ env, caller, base }, name, await body(request), commandId);

@@ -60,7 +60,7 @@ async function chatOf(pass) {
 
 describe("npm start", () => {
   it("says who answers, and that one changes the open document live", async (t) => {
-    assert.match(out, installed ? /Claude Code answers in the chat\./ : /Claude answers in the chat\./);
+    assert.match(out, installed ? /Claude Code( or Codex)? answers in the chat\./ : /Claude( or Codex)? answers in the chat\./);
     const artifacts = new Artifacts({ url: base, secret }), pass = await artifacts.passFor({ id: "mia", name: "Mia" });
     await artifacts.create({ name: "plan", type: "html", title: "Plan", content: "<article><h1>Plan</h1><p>We start in May.</p></article>", access: { members: { "user:mia": "edit" } } });
     const browser = new Browser(), page = await browser.open(`${base}/view#doc=plan&pass=${pass}`), chat = await chatOf(pass);

@@ -21,7 +21,7 @@ npm ci
 npm start
 ```
 
-It prints a link to the viewer and the command that connects Claude Code. If Claude Code is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat of this server](#the-chat-of-this-server) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
+It prints a link to the viewer and the command that connects Claude Code. If Claude Code or Codex is installed and signed in on this machine, it answers in the viewer's chat, without a key. See [The chat of this server](#the-chat-of-this-server) for others. The first start puts in an example of each type. Open **Sandbox check** once in every browser you use: every line should say *blocked*.
 
 ### As a desktop app
 
@@ -35,7 +35,7 @@ cell . --standalone    # by itself, with documents of its own
 - **Whoever sits at the computer** is the one person there, and may do everything. No link, pass or sign-in is needed, because Cell lets in only the app's own windows. They go by the name of their account on the computer, and their ID is `me` whatever that name is.
 - **Nobody else can be that person.** `/start` hands out their pass. It answers only behind Cell's gate, at the app's own address, and never to a request that came through a proxy or a tunnel. Something that lets people in from outside has to keep `/start` and Cell's session away from them, and have them sign in as [below](#or-let-people-sign-in-without-an-app-around-it).
 - **So agents from outside can't connect**, such as Claude Code over MCP. Use `npm start` here for that.
-- **The chat works there too.** `app.json` starts the helper for Claude Code beside the app, over a Unix socket. It needs Node 22 or later, and without it only Claude Code is missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
+- **The chat works there too.** `app.json` starts the helper for Claude Code and Codex beside the app, over a Unix socket. It needs Node 22 or later, and without it only those two are missing. API keys and the other settings of [the chat](#the-chat-of-this-server) are secrets in the app's settings in Cell.
 - **In a browser it works too**, when you open Cell's manager in one. A document's frame has no session there, so `"public": ["/files/"]` in `app.json` lets Cell hand out pictures without one. Each picture still asks for its own key, which only somebody who can open the document gets.
 - **It needs Cell 0.1.2 or later.** An older one stops at `unknown field "public"` and doesn't start it. Its documents stay, so update Cell and start it again.
 - **Its documents are its own.** They are where Cell keeps an app's data, not in `.wrangler/state`.
@@ -311,7 +311,10 @@ If you take a type away, its documents stay. They are in the list, can be shared
 - **What answers has the access of whoever wrote last in that chat,** with every limit of their pass, and never `manage`. When that pass runs out or is withdrawn, it can do nothing more, and the main chat stops going on by itself.
 - **Others see it at work** in a document only until its answer is done.
 - **A pass for one document** has chats of its own, and a pass that is only good for looking has none.
-- **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code` or `workers-ai`, or `off`. Without it, people pick in the chat. `codex` isn't there. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another.
+- **Claude Code and Codex** answer through the helper, with the sign-in that they have on its machine. Each gets the documents' tools and none of its own: no shell, no files, no web, and nothing of your settings, servers, hooks, skills, `CLAUDE.md` or `AGENTS.md`. Codex has to be 0.179 or later, because an older one can't leave its own tools out. It gets nothing to do then, and the chat says so.
+- **A message can be edited** after it was sent, with **Edit** below it or the up arrow in the empty field. It gets a new answer, and the version before is kept with everything that came after it: two arrows at the message go between them. What was changed in a document stays changed. The chat says so before the edit is sent, and **Undo** takes it back.
+- **`ARTIFACTS_CHAT`** picks `anthropic`, `openai`, `claude-code`, `codex` or `workers-ai`, or `off`. Without it, people pick in the chat. `ARTIFACTS_CHAT_MODEL` is the model until somebody picks another. It goes to whichever answers, so set `ARTIFACTS_CHAT` with it.
+- **Chats from before version 0.10** open as they were. Going back to an older version is no good after a message was edited: it shows all versions in a row, as if each had been said. So copy the data first if you may want to go back.
 - **A page that brings an agent of its own** has the panel for that, as before.
 
 A host of its own takes it from `artifacts/chats`:
@@ -327,13 +330,13 @@ export class ChatDesk extends chats.Desk {}
 // in fetch: if the path starts with /chat/, return chats.fetch(request, env)
 ```
 
-The viewer needs both on one origin. The Worker needs the bindings `CHATS` for `Chat` and `CHAT_DESKS` for `ChatDesk`, both in a migration under `new_sqlite_classes`, as in `wrangler.jsonc`. For Claude Code, start the helper of `chat-component/helper` beside the server and give the Worker its address as `CHAT_HELPER` and the secret between them as `CHAT_HELPER_SECRET`, as in `scripts/start.mjs`. That one is a package of its own, because it brings programs along.
+The viewer needs both on one origin. The Worker needs the bindings `CHATS` for `Chat` and `CHAT_DESKS` for `ChatDesk`, both in a migration under `new_sqlite_classes`, as in `wrangler.jsonc`. For Claude Code and Codex, start the helper of `chat-component/helper` beside the server and give the Worker its address as `CHAT_HELPER` and the secret between them as `CHAT_HELPER_SECRET`, as in `scripts/start.mjs`. That one is a package of its own, because it brings programs along.
 
 To run it beside another server of this kind, in a folder of its own: `npm start -- --port 8802`.
 
 ## The earlier chat
 
-The chat that was in the viewer before. This server no longer uses it. It is still in the package for hosts that do, and nothing about it has changed. It needs no storage, remembers nothing after a reload, and knows Codex, which the other one doesn't.
+The chat that was in the viewer before. This server no longer uses it. It is still in the package for hosts that do, and nothing about it has changed. It needs no storage, and remembers nothing after a reload.
 
 A panel beside the document, where people say what they want and see it change. What answers edits the document directly, with the access of whoever asks, and **Undo** takes it back. With no document open, it is asked for a new one. In **New document** it can be asked for a first version.
 
@@ -545,7 +548,7 @@ A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, ki
 | `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
 | `/v1/cut-off` | `POST` `{ "sub": "user:<id>" }` or `"agent:<id>"`, with a pass of the kind `system`. With `"space": "*"` in the pass it counts for every space, and such a pass is good for nothing else. Otherwise it counts only for the pass's own |
 | `/v1/types` | The document types, with their commands and queries as JSON Schema |
-| `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
+| `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON, with the names of those that change nothing under `reads`. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
 | `/v1/sign-in` | With a sign-in plugin: `POST` swaps its proof for a pass, and a browser that is sent there signs in and comes back. This one takes no pass |
 | `/v1/logins` | Who has signed in. `POST` with `{ login, person }` links one, `DELETE` with `{ login }` undoes that. Only for a pass of the kind `system` |

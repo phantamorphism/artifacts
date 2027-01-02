@@ -13,7 +13,7 @@ const { leashed, startHelper } = await import("chat-component/helper");
 // No look-up of this machine's location, and none of wrangler's own debugging pages.
 const env = { ...process.env, CLOUDFLARE_CF_FETCH_ENABLED: "false", WRANGLER_SEND_METRICS: "false", WRANGLER_HIDE_BANNER: "true", X_LOCAL_EXPLORER: "false", X_LOCAL_OBSERVABILITY: "false" };
 const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
-// It runs Claude Code for the chat, because a Worker can't. It lives in this process. The server is on a leash
+// It runs Claude Code and Codex for the chat, because a Worker can't. It lives in this process. The server is on a leash
 // from here, so however this process ends, neither of them stays behind.
 const between = randomBytes(32).toString("hex"), helper = await startHelper({ secret: between });
 const server = leashed(process.execPath, [wrangler, "dev", "--show-interactive-dev-session=false", "--log-level", "warn", "--var", `CHAT_HELPER:${helper.address}`, "--var", `CHAT_HELPER_SECRET:${between}`, ...args], { env, cwd: fileURLToPath(new URL("..", import.meta.url)) });
@@ -38,7 +38,7 @@ for (let i = 0; i < 120; i++) {
   Viewer, good for a week:
   ${base}/#pass=${pass}
 
-  ${answers.length ? `${answers.join(" or ")} answers in the chat.` : "Nothing answers in the chat yet. Install Claude Code and sign in, or put an API key in .dev.vars, see README.md."}
+  ${answers.length ? `${new Intl.ListFormat("en", { type: "disjunction" }).format(answers)} answers in the chat.` : "Nothing answers in the chat yet. Install Claude Code or Codex and sign in, or put an API key in .dev.vars, see README.md."}
 
   Claude Code, as an agent of ${me.name}, good for 90 days:
   claude mcp add --scope user --transport http artifacts ${url} --header "Authorization: ${headers.Authorization}"

@@ -1,0 +1,304 @@
+{
+ "about": "What a server with version 0.2.1 of the chat component had written down, read out of its databases.",
+ "desk": {
+  "sql": [
+   "CREATE TABLE chats (id TEXT PRIMARY KEY, name TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'idle', at INTEGER NOT NULL, last TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0, read INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0)",
+   "CREATE TABLE deleted (id TEXT PRIMARY KEY, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)"
+  ],
+  "kv": {
+   "desk": "saved||me",
+   "pick": {
+    "agent": "anthropic",
+    "model": null
+   }
+  },
+  "chats": [
+   {
+    "id": "main",
+    "name": "Main",
+    "state": "idle",
+    "at": 1798874638175,
+    "last": "Noted.",
+    "seq": 5,
+    "read": 2,
+    "archived": 0
+   },
+   {
+    "id": "21fecab6-02b4-403b-91b9-6b4cc4156972",
+    "name": "Checker",
+    "state": "idle",
+    "at": 1798874630584,
+    "last": "Noted.",
+    "seq": 2,
+    "read": 2,
+    "archived": 0
+   },
+   {
+    "id": "a94613a4-d509-42fb-b2a7-fa1a58448081",
+    "name": "With Claude Code",
+    "state": "idle",
+    "at": 1798874635754,
+    "last": "Heron, noted.",
+    "seq": 2,
+    "read": 2,
+    "archived": 0
+   },
+   {
+    "id": "2e580a01-5e4c-4a8b-8172-9c2ffb04d2bb",
+    "name": "Cut off",
+    "state": "working",
+    "at": 1798874636864,
+    "last": "",
+    "seq": 2,
+    "read": 0,
+    "archived": 0
+   }
+  ]
+ },
+ "chats": {
+  "main": {
+   "sql": [
+    "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL)",
+    "CREATE TABLE pieces (file TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (file, n))"
+   ],
+   "kv": {
+    "self": {
+     "pick": {
+      "agent": null,
+      "model": null
+     },
+     "person": {
+      "id": "me",
+      "name": "Mia",
+      "desk": "saved||me",
+      "until": 1830410630000,
+      "with": {
+       "space": "saved",
+       "sub": "me",
+       "kind": "person",
+       "name": "Mia",
+       "iat": 1798874630,
+       "exp": 1830410630
+      }
+     },
+     "reports": false,
+     "desk": "saved||me",
+     "id": "main",
+     "name": "Main",
+     "main": true,
+     "wake": false,
+     "held": false
+    }
+   },
+   "messages": [
+    {
+     "seq": 1,
+     "id": "d310834a-bc7b-4c37-b1a5-e19545af899c",
+     "state": "done",
+     "body": "{\"id\":\"d310834a-bc7b-4c37-b1a5-e19545af899c\",\"at\":1798874630522,\"from\":{\"kind\":\"person\",\"name\":\"Mia\",\"id\":\"me\"},\"parts\":[{\"type\":\"context\",\"label\":\"Plan\",\"text\":\"{\\\"artifact\\\":\\\"plan\\\"}\"},{\"type\":\"file\",\"id\":\"5624f6ce-af08-4657-b13c-19cd9ec630bd\",\"name\":\"notes.txt\",\"mime\":\"text/plain\",\"size\":25},{\"type\":\"text\",\"text\":\"Make it June\"}]}"
+    },
+    {
+     "seq": 2,
+     "id": "aff8f3f4-f72a-477e-8d85-34cb581d7512",
+     "state": "done",
+     "body": "{\"id\":\"aff8f3f4-f72a-477e-8d85-34cb581d7512\",\"at\":1798874630523,\"from\":{\"kind\":\"agent\",\"name\":\"Claude\"},\"parts\":[{\"type\":\"step\",\"id\":\"6abbce12-49de-465c-a552-7eb813948309\",\"title\":\"Reading plan\",\"state\":\"done\",\"detail\":\"<article id=\\\"3ppmk\\\">\\n<h1 id=\\\"f5m2h\\\">Plan</h1>\\n<p id=\\\"f9szu\\\">We start in May.</p>\\n</article>\\nNobody else has been active here in the last minute.\"},{\"type\":\"step\",\"id\":\"6fba328c-36c2-46b7-9394-c9d06d6ba7b5\",\"title\":\"Changing plan\",\"state\":\"done\",\"detail\":\"Applied. Edited f9szu.\"},{\"type\":\"text\",\"text\":\"It is **June** now.\"}]}"
+    },
+    {
+     "seq": 3,
+     "id": "ecb05f17-7bee-4b1e-97de-57af1b375936",
+     "state": "done",
+     "body": "{\"id\":\"ecb05f17-7bee-4b1e-97de-57af1b375936\",\"at\":1798874630571,\"from\":{\"kind\":\"person\",\"name\":\"Mia\",\"id\":\"me\"},\"parts\":[{\"type\":\"text\",\"text\":\"Have it looked at\"}]}"
+    },
+    {
+     "seq": 4,
+     "id": "e391a9cb-f397-403d-971b-ee3fb28b18ed",
+     "state": "done",
+     "body": "{\"id\":\"e391a9cb-f397-403d-971b-ee3fb28b18ed\",\"at\":1798874630571,\"from\":{\"kind\":\"agent\",\"name\":\"Claude\"},\"parts\":[{\"type\":\"step\",\"id\":\"14a5c074-52d4-4e6b-9aa2-42931c5b203a\",\"title\":\"Starting Checker\",\"state\":\"done\",\"detail\":\"Started. Its id is 21fecab6-02b4-403b-91b9-6b4cc4156972.\"},{\"type\":\"chat\",\"chat\":\"21fecab6-02b4-403b-91b9-6b4cc4156972\",\"name\":\"Checker\"},{\"type\":\"text\",\"text\":\"I have asked for that.\"}]}"
+    },
+    {
+     "seq": 5,
+     "id": "d0c23292-8f30-42da-8963-52a4a8536568",
+     "state": "done",
+     "body": "{\"id\":\"d0c23292-8f30-42da-8963-52a4a8536568\",\"at\":1798874630595,\"from\":{\"kind\":\"chat\",\"name\":\"Checker\",\"id\":\"21fecab6-02b4-403b-91b9-6b4cc4156972\"},\"parts\":[{\"type\":\"text\",\"text\":\"Noted.\"},{\"type\":\"chat\",\"chat\":\"21fecab6-02b4-403b-91b9-6b4cc4156972\",\"name\":\"Checker\"}]}"
+    }
+   ],
+   "files": [
+    {
+     "id": "5624f6ce-af08-4657-b13c-19cd9ec630bd",
+     "name": "notes.txt",
+     "mime": "text/plain",
+     "size": 25
+    }
+   ],
+   "pieces": [
+    {
+     "file": "5624f6ce-af08-4657-b13c-19cd9ec630bd",
+     "n": 0,
+     "bytes": "The unicorn walks at dawn"
+    }
+   ]
+  },
+  "a94613a4-d509-42fb-b2a7-fa1a58448081": {
+   "sql": [
+    "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL)",
+    "CREATE TABLE pieces (file TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (file, n))"
+   ],
+   "kv": {
+    "memory:claude-code": {
+     "session": "ea08a70c-5a61-4409-9313-982261479627",
+     "cwd": "/tmp/chat-home-try",
+     "model": null
+    },
+    "self": {
+     "pick": {
+      "agent": "anthropic",
+      "model": null
+     },
+     "person": {
+      "id": "me",
+      "name": "Mia",
+      "desk": "saved||me",
+      "until": 1830410630000,
+      "with": {
+       "space": "saved",
+       "sub": "me",
+       "kind": "person",
+       "name": "Mia",
+       "iat": 1798874630,
+       "exp": 1830410630
+      }
+     },
+     "reports": false,
+     "desk": "saved||me",
+     "id": "a94613a4-d509-42fb-b2a7-fa1a58448081",
+     "name": "With Claude Code",
+     "main": false,
+     "wake": false,
+     "held": false
+    }
+   },
+   "messages": [
+    {
+     "seq": 1,
+     "id": "7d86e2f0-089a-44bf-87c7-450b2ffa3320",
+     "state": "done",
+     "body": "{\"id\":\"7d86e2f0-089a-44bf-87c7-450b2ffa3320\",\"at\":1798874635753,\"from\":{\"kind\":\"person\",\"name\":\"Mia\",\"id\":\"me\"},\"parts\":[{\"type\":\"text\",\"text\":\"The code is heron\"}]}"
+    },
+    {
+     "seq": 2,
+     "id": "0624c132-59e0-4d5b-9717-ac667215570d",
+     "state": "done",
+     "body": "{\"id\":\"0624c132-59e0-4d5b-9717-ac667215570d\",\"at\":1798874635754,\"from\":{\"kind\":\"agent\",\"name\":\"Claude Code\"},\"parts\":[{\"type\":\"step\",\"id\":\"ed3a40d5-0509-4421-9ea4-fd73104d8ba6\",\"title\":\"Reading plan\",\"state\":\"done\",\"detail\":\"<article id=\\\"3ppmk\\\">\\n<h1 id=\\\"f5m2h\\\">Plan</h1>\\n<p id=\\\"f9szu\\\">We start in June.</p>\\n</article>\\nAlso here: Claude (says its part is done, last change 6 s ago).\"},{\"type\":\"text\",\"text\":\"Heron, noted.\"}]}"
+    }
+   ],
+   "files": [],
+   "pieces": []
+  },
+  "21fecab6-02b4-403b-91b9-6b4cc4156972": {
+   "sql": [
+    "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL)",
+    "CREATE TABLE pieces (file TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (file, n))"
+   ],
+   "kv": {
+    "self": {
+     "pick": {
+      "agent": null,
+      "model": null
+     },
+     "person": {
+      "id": "me",
+      "name": "Mia",
+      "desk": "saved||me",
+      "until": 1830410630000,
+      "with": {
+       "space": "saved",
+       "sub": "me",
+       "kind": "person",
+       "name": "Mia",
+       "iat": 1798874630,
+       "exp": 1830410630
+      }
+     },
+     "reports": false,
+     "desk": "saved||me",
+     "id": "21fecab6-02b4-403b-91b9-6b4cc4156972",
+     "name": "Checker",
+     "main": false,
+     "wake": false,
+     "held": false
+    }
+   },
+   "messages": [
+    {
+     "seq": 1,
+     "id": "af52ed6e-1d77-4226-a1a2-a407beef4900",
+     "state": "done",
+     "body": "{\"id\":\"af52ed6e-1d77-4226-a1a2-a407beef4900\",\"at\":1798874630583,\"from\":{\"kind\":\"chat\",\"name\":\"Main\",\"id\":\"main\"},\"parts\":[{\"type\":\"text\",\"text\":\"Look at the plan\"}]}"
+    },
+    {
+     "seq": 2,
+     "id": "52a0c016-4ebf-4b96-8a5a-2dcab68e9b8f",
+     "state": "done",
+     "body": "{\"id\":\"52a0c016-4ebf-4b96-8a5a-2dcab68e9b8f\",\"at\":1798874630584,\"from\":{\"kind\":\"agent\",\"name\":\"Claude\"},\"parts\":[{\"type\":\"text\",\"text\":\"Noted.\"}]}"
+    }
+   ],
+   "files": [],
+   "pieces": []
+  },
+  "2e580a01-5e4c-4a8b-8172-9c2ffb04d2bb": {
+   "sql": [
+    "CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, state TEXT NOT NULL, body TEXT NOT NULL)",
+    "CREATE TABLE files (id TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL)",
+    "CREATE TABLE pieces (file TEXT NOT NULL, n INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (file, n))"
+   ],
+   "kv": {
+    "self": {
+     "pick": {
+      "agent": "anthropic",
+      "model": null
+     },
+     "person": {
+      "id": "me",
+      "name": "Mia",
+      "desk": "saved||me",
+      "until": 1830410630000,
+      "with": {
+       "space": "saved",
+       "sub": "me",
+       "kind": "person",
+       "name": "Mia",
+       "iat": 1798874630,
+       "exp": 1830410630
+      }
+     },
+     "reports": false,
+     "desk": "saved||me",
+     "id": "2e580a01-5e4c-4a8b-8172-9c2ffb04d2bb",
+     "name": "Cut off",
+     "main": false,
+     "wake": false,
+     "held": false
+    }
+   },
+   "messages": [
+    {
+     "seq": 1,
+     "id": "db15b307-dd83-4ab0-9a80-39560e5f1bc6",
+     "state": "done",
+     "body": "{\"id\":\"db15b307-dd83-4ab0-9a80-39560e5f1bc6\",\"at\":1798874636864,\"from\":{\"kind\":\"person\",\"name\":\"Mia\",\"id\":\"me\"},\"parts\":[{\"type\":\"text\",\"text\":\"Wait for ever\"}]}"
+    },
+    {
+     "seq": 2,
+     "id": "798388de-4468-4a55-b9e5-86beeccbc89f",
+     "state": "working",
+     "body": "{\"id\":\"798388de-4468-4a55-b9e5-86beeccbc89f\",\"at\":1798874636864,\"from\":{\"kind\":\"agent\",\"name\":\"\"},\"parts\":[]}"
+    }
+   ],
+   "files": [],
+   "pieces": []
+  }
+ }
+}
