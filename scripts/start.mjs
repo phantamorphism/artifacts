@@ -26,7 +26,8 @@ for (let i = 0; i < 120; i++) {
   const seed = spawnSync(process.execPath, [fileURLToPath(new URL("./seed.mjs", import.meta.url)), "--if-empty"], { env, encoding: "utf8" });
   if (seed.status !== 0) console.error(seed.stderr);
   const day = 24 * 3600;
-  const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Claude", for: me }, { share: "manage", max: "manage" });
+  // It can't share or delete a document, as no agent can unless somebody says so, and what it makes is its person's until they share it.
+  const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Claude", for: me });
   const pass = await artifacts.passFor(me, { seconds: 7 * day, share: "manage" });
   // The chat says who can answer when somebody opens it.
   const answers = await new Promise((resolve) => {
@@ -40,7 +41,7 @@ for (let i = 0; i < 120; i++) {
 
   ${answers.length ? `${answers.join(" or ")} answers in the chat.` : "Nothing answers in the chat yet. Install Claude Code and sign in, or put an API key in .dev.vars, see README.md."}
 
-  Claude Code, as an agent of ${me.name}, good for 90 days:
+  Claude Code, as an agent of ${me.name}, good for 90 days or until you end it under "Connected agents" in the viewer:
   claude mcp add --scope user --transport http artifacts ${url} --header "Authorization: ${headers.Authorization}"
 `);
   break;

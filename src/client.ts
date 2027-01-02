@@ -9,9 +9,9 @@
 import { ChainCheck } from "./core/chain";
 import type { Link } from "./core/chain";
 import { EVERYWHERE, signPass } from "./pass";
-import type { Pass, Role } from "./pass";
+import type { Connection, Pass, Role } from "./pass";
 
-export type { Role } from "./pass";
+export type { Connection, Role } from "./pass";
 /** The built-in ones, or one of yours. */
 export type Type = "html" | "slides" | "sheet" | "diagram" | "app" | (string & {});
 /** A document type as the server knows it. */
@@ -45,7 +45,7 @@ export interface User {
   id: string;
   /** Shown to others. */
   name?: string;
-  /** Groups this user is in, for documents shared with "group:<id>". */
+  /** Groups this user is in, for documents shared with "group:<id>". All of them, and [] when there are none: what a person's pass says counts for their agents' older passes too. Left out, it says nothing. */
   groups?: string[];
 }
 export interface Agent {
@@ -184,6 +184,11 @@ export class Session {
   /** Stores a picture. The answer is what to put in src, such as "image:0a1b...". */
   addImage = async (name: string, bytes: ArrayBuffer | Uint8Array | Blob): Promise<string> => /image:[0-9a-f]+/.exec((await this.request("POST", `${path(name)}/images`, bytes)).text)![0];
 
+  /** The agents that are connected with a pass that lasts longer than an hour, as `mcp` makes: a person's own, or for the system everybody's. Not for agents. */
+  connections = async (): Promise<Connection[]> => (await this.request("GET", "connections")).connections;
+  /** Ends one of them for good. What it has open closes, and the person's other agents go on. */
+  endConnection = async (id: string): Promise<void> => { await this.request("DELETE", `connections/${encodeURIComponent(id)}`); };
+
   /** What kinds of document there are, and what can be done to each. */
   types = async (): Promise<TypeInfo[]> => (await this.request("GET", "types")).types;
 
@@ -231,14 +236,14 @@ export class Artifacts extends Session {
 
   /** A pass for a user's browser, or for an agent that connects over MCP. Whoever holds it is that user or agent, until it runs out. */
   passFor(who: User | Agent, { document, max, grant, share, seconds }: Limits = {}): Promise<string> {
-    const agent = "agent" in who;
+    const agent = "agent" in who, lasts = seconds ?? (agent ? 90 * 24 * HOUR : HOUR), groups = agent ? who.for?.groups : who.groups;
     const claims: Omit<Pass, "aud" | "iat" | "exp"> = {
       ...(this.options.space && { space: this.options.space }), sub: agent ? who.agent : who.id, kind: agent ? "agent" : "person", ...(who.name && { name: who.name }),
       ...(agent && who.for && { for: { id: who.for.id, ...(who.for.name && { name: who.for.name }) } }), ...(agent && who.merge && { merge: who.merge }),
-      ...((agent ? who.for?.groups : who.groups)?.length && { groups: agent ? who.for!.groups : who.groups }),
+      ...(groups && { groups }), ...(agent && lasts > HOUR && { jti: crypto.randomUUID() }),
       ...(document && { doc: document.split("@")[0] }), ...(max && { max }), ...(grant && { grant }), ...(share && { share }),
     };
-    return signPass(this.options.secret, claims, seconds ?? (agent ? 90 * 24 * HOUR : HOUR));
+    return signPass(this.options.secret, claims, lasts);
   }
 
   /**

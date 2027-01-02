@@ -63,7 +63,7 @@ export function signInRoutes({ with: plugins, space = "main", seconds = HOUR }: 
       : page("Nobody has signed you in on the way here. Whoever runs this server has to put the sign-in in front of this address.");
     if (!found) return problem(401, "missing", "You aren't signed in.");
     const sub = await people(env).signedIn(found.id, found.name);
-    return json({ ok: true, pass: await signPass(env.ARTIFACTS_SECRET, { space, sub, kind: "person", ...(found.name && { name: found.name }), ...(found.groups?.length && { groups: found.groups }) }, found.left) });
+    return json({ ok: true, pass: await signPass(env.ARTIFACTS_SECRET, { space, sub, kind: "person", ...(found.name && { name: found.name }), ...(found.groups && { groups: found.groups }) }, found.left) });
   }
 
   /** What the server itself may do in this space, for one request. */

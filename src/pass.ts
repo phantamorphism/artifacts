@@ -19,7 +19,10 @@ export interface Pass {
   kind: "person" | "agent" | "system";
   /** The person an agent works for. It then has that person's access, never more. Without it, an agent has only what was given to itself. */
   for?: { id: string; name?: string };
-  /** Groups this user is in, so a document can be shared with "group:<id>". What a group is, is up to you. */
+  /**
+   * Groups this user is in, so a document can be shared with "group:<id>". What a group is, is up to you. [] says that they are
+   * in none, and leaving it out says nothing. What a person's own pass says here also counts for agents whose pass is older.
+   */
   groups?: string[];
   /** Good for this one document only. */
   doc?: string;
@@ -31,8 +34,30 @@ export interface Pass {
   merge?: "none" | "agents" | "any";
   /** What everybody in the space may do with documents made with this pass. Left out: nothing, only the maker sees them. */
   share?: Role;
+  /** Makes two passes different that say the same, so that each agent's connection can be ended by itself. Anything will do. */
+  jti?: string;
   iat: number;
   exp: number;
+}
+
+/** An agent that has been here with a pass that lasts longer than an hour. What the server keeps of it, see connections.ts. */
+export interface Connection {
+  /** Made of what the pass says. It names the pass and is no help in making one. */
+  id: string;
+  /** The ID that the host gave this agent, such as "claude-code", and its name. */
+  agent: string; name: string | null;
+  /** Who it works for. null: nobody, it has only what was given to itself. */
+  person: string | null;
+  /** What the pass allows at most. It never gets more than its person has. */
+  max: Role;
+  /** Good for this one document only. */
+  document: string | null;
+  /** Good for exactly these documents. */
+  grant: Record<string, Role> | null;
+  /** What everybody in the space may do with documents that it makes. */
+  share: Role | null;
+  /** Milliseconds. When the pass was made, when it runs out, and when it was last used, give or take a minute. */
+  made: number; until: number; last: number;
 }
 
 export type Refusal = "missing" | "malformed" | "signature" | "expired";
@@ -90,6 +115,18 @@ export async function openPass(secret: string | undefined, token: string | null 
   if (!pass || pass.aud !== "artifacts" || typeof pass.iat !== "number" || typeof pass.exp !== "number" || pass.iat > now / 1000 + SKEW) throw new PassError("malformed", "This is not a pass for artifacts.");
   if (pass.exp <= now / 1000) throw new PassError("expired", "This pass has run out. Get a new one.");
   return pass as Record<string, unknown> & { iat: number; exp: number };
+}
+
+/** An agent's pass that is good for longer than this is a connection: it is kept somewhere, so it has a record and can be ended by itself. */
+const CONNECTION_SECONDS = 3600;
+/**
+ * The ID of the connection that a genuine pass stands for, or null when it stands for none. It is made of the claims alone.
+ * Those are signed, so nobody can change them, while a signature can be written in more than one way.
+ */
+export async function connectionId(token: string, { kind, iat, exp }: { kind?: unknown; iat: number; exp: number }): Promise<string | null> {
+  if (kind !== "agent" || exp - iat <= CONNECTION_SECONDS) return null;
+  const print = new Uint8Array(await crypto.subtle.digest("SHA-256", text.encode(token.split(".")[1]!)));
+  return [...print.subarray(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 const key = (secret: string, use: "sign" | "verify") => crypto.subtle.importKey("raw", text.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [use]);

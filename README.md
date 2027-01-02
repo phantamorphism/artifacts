@@ -164,6 +164,8 @@ const result = await agent.call(toolUse.name, toolUse.input, toolUse.id);   // g
 const { url, headers } = await artifacts.mcp({ agent: "claude-code", name: "Claude", for: { id: user.id, name: user.name } });
 ```
 
+Each agent that connects this way is in the viewer, in the menu under its person's name, where they can end it. See [The agents that are connected](#the-agents-that-are-connected).
+
 The texts in `skills/` tell an agent how to make a good document of each type. Copy them to where your agents look for skills (`~/.claude/skills/` for Claude Code). An agent without skills gets the same texts from the tool `artifact_guide`.
 
 `example/` does all of this in one small Worker, with two types and an agent of its own: `npm run example`, then `npm start --prefix example`, then http://localhost:8787. It has three people, and one of them must not see one document.
@@ -450,6 +452,7 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 | `verify(name, head?)` | Checks the chain of changes, see below |
 | `tools()`, `call(tool, input, callId?)` | For a model |
 | `passFor(who, limits)`, `link(who, limits)`, `mcp(agent, limits)` | A pass, a link that opens by itself, the settings for an MCP client |
+| `connections()`, `endConnection(id)` | The agents that are connected, and ending one. See [The agents that are connected](#the-agents-that-are-connected) |
 | `cutOff({ user })`, `cutOff({ agent })` | Ends every pass they had, and their agents' passes, in every space. See [Cutting somebody off](#cutting-somebody-off) |
 | `space(id)` | Another set of documents. Nothing reaches from one space into another, except that an ID is the same user or agent in all of them |
 
@@ -460,6 +463,21 @@ For whoever holds the secret. Runs in Workers, Node, Deno and Bun. Used directly
 Taking somebody off with `share` ends what they have of that document at once: an open view closes, and the addresses they got of its pictures, or for sending one, stop working. For that, whoever else has it open gets new addresses, and an app with pictures in it starts anew.
 
 If you would rather decide yourself, put it in the pass: `passFor(user, { grant: { "launch-plan": "view" } })`. Then nobody's list is looked at. A pass can also be limited with `max`, `document` and `seconds`. People's passes last an hour and agents' 90 days, unless you say otherwise.
+
+**Groups** are in the pass too. Say all that somebody is in, and `[]` when there are none. An agent's pass is older than its person's, so it may name a group that they have left since. From their next pass that says so, the agent has left it too. A group they have joined since, it gets with a new pass. A person's pass that leaves `groups` out says nothing about them.
+
+### The agents that are connected
+
+Once an agent has used a pass that lasts longer than an hour, as `mcp` makes them, the server keeps a record of it: which agent, for whom, what it may do, when the pass was made, until when it is good, and when it was last used, give or take a minute.
+
+- **People see their own** under **Connected agents**, in the menu under their name in the viewer's list, and can disconnect each of them. What it has open closes, an `artifact_wait` ends, and its pass is refused from then on. Their other agents go on, and so does the same agent of somebody else. Where the server runs in many places at once, each of them notices within ten seconds.
+- **It is for good.** To let the agent in again, give it a new pass.
+- **`artifacts.as(user).connections()`** is the same list, `artifacts.connections()` has everybody's in the space, and `endConnection(id)` ends one of those.
+- **No agent can list or end them**, whatever its pass allows, and neither can a person with a limited pass, such as a guest's link.
+- **Not in it** are agents that your app works as with `artifacts.as(agent)`, and the one in the chat. Their passes last five minutes, and your app or the chat makes the next one.
+- **Passes from before there were records** get one when they are next used. An agent that hasn't come back since isn't in the list.
+
+The pass that `npm start` prints for Claude Code can read and change, and what Claude makes with it is yours alone until you share it. The one that it printed before version 0.9 could also share and delete, and goes on doing so until it runs out or you disconnect it.
 
 ### Cutting somebody off
 
@@ -521,20 +539,21 @@ A hash is the SHA-256 of the change as JSON with sorted keys and no spaces: `v` 
 
 ### Without the client
 
-A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, kind: "person" | "agent" | "system", iat, exp }`, and optionally `space`, `for: { id, name }`, `groups`, `doc`, `grant`, `max`, `merge`, `share`. Any language can make one. Send it as `Authorization: Bearer <pass>` to:
+A pass is an ordinary JWT, signed with HS256: `{ aud: "artifacts", sub, name, kind: "person" | "agent" | "system", iat, exp }`, and optionally `space`, `for: { id, name }`, `groups`, `doc`, `grant`, `max`, `merge`, `share`, `jti`. Any language can make one. Put something random in `jti` for an agent, so that two connections are never the same one. Send it as `Authorization: Bearer <pass>` to:
 
 | | |
 |---|---|
 | `/v1/documents`, `/v1/documents/<name>`, and below it `/content`, `/log`, `/restore`, `/images` | What the client uses |
 | `/v1/folders`, `/v1/folders/move` | Folders. A document is put into one with `PATCH /v1/documents/<name>` and `{ "folder": "Clients/Acme" }` |
 | `/v1/cut-off` | `POST` `{ "sub": "user:<id>" }` or `"agent:<id>"`, with a pass of the kind `system`. With `"space": "*"` in the pass it counts for every space, and such a pass is good for nothing else. Otherwise it counts only for the pass's own |
+| `/v1/connections`, `/v1/connections/<id>` | The agents that are connected. `DELETE` ends one. For people, and for everybody's with a pass of the kind `system` |
 | `/v1/types` | The document types, with their commands and queries as JSON Schema |
 | `/v1/tools`, `/v1/tools/<tool>` | The tools, as plain JSON. Two agents at once: tell them apart with `X-Agent-Session` |
 | `/mcp` | The same tools over MCP |
 | `/v1/sign-in` | With a sign-in plugin: `POST` swaps its proof for a pass, and a browser that is sent there signs in and comes back. This one takes no pass |
 | `/v1/logins` | Who has signed in. `POST` with `{ login, person }` links one, `DELETE` with `{ login }` undoes that. Only for a pass of the kind `system` |
 | `/v1/chat` | `GET` says who answers in the chat. `POST` asks it, and the answer is a line of JSON per event |
-| `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]` |
+| `/live?doc=<name>` | A WebSocket with every change. The pass goes in as a subprotocol: `["artifacts", pass]`. It closes with 4401 when the pass runs out, and for an agent whose pass names groups after an hour. Then connect again |
 | `/view#doc=<name>&pass=<pass>` | The viewer on its own, with that document open and the list of the others beside it. A pass that is limited to the document, as `link(who, { document })` makes, shows it alone, such as in a web view in a native app or for a guest |
 
 ## Safety
@@ -547,7 +566,7 @@ Everything in a document is treated as hostile. It runs in a sandboxed frame wit
 
 ## Storage and new versions
 
-State lives in each document's own Durable Object: the current document, every change since the beginning, drafts and pictures. A second kind holds the list of each space, and one more of that kind holds who was cut off and which spaces there are.
+State lives in each document's own Durable Object: the current document, every change since the beginning, drafts and pictures. A second kind holds the list of each space and its agents' connections, and one more of that kind holds who was cut off and which spaces there are.
 
 To update, install the new package. Each document brings its tables up to date by itself when it is next opened, so there is nothing to run, however many there are. `src/schema-steps.ts` has the rules. A document that a newer version has opened can't be opened by an older one.
 
@@ -593,7 +612,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 - **Sharing in the viewer.** It can't know your users, so sharing is only in the client.
 - **Conversations with an agent** are kept only by the chat component. The earlier chat forgets them when the page is loaded again. A plugin or an adapter of yours can keep them, by `conversation`.
 - **What a draft changes, in a type without a viewer of its own.** There, **Merge** says it in words.
-- **Ending one pass.** [`cutOff`](#cutting-somebody-off) ends all passes of a user or an agent. An agent's pass is good for 90 days, so treat it like a key.
+- **Ending one pass of a person.** [`cutOff`](#cutting-somebody-off) ends all of theirs. An agent's can be ended by itself, but it is good for 90 days, so treat it like a key.
 - **Clearing old history.** It grows for as long as the document lives.
 
 **Good to know:** when two people type over the same words, the last one wins and the other version is in the history. An agent that sends a read and an edit in one turn counts as having read, though its model had not seen the answer yet.
@@ -611,6 +630,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `src/folders.ts` | What a folder's path may be |
 | `src/deleted.ts` | What somebody may bring back |
 | `src/pass.ts`, `access.ts` | Who somebody is, and the one function that decides what they may do |
+| `src/connections.ts` | What is kept of the agents that are connected, and of their people's groups |
 | `src/sign-in.ts`, `people.ts` | Swapping a sign-in from outside for a pass, and which logins are one person |
 | `identity/`, `types/identity.d.ts` | The sign-in plugins, public as `artifacts/identity`, and what one is |
 | `src/serve.ts`, `tools.ts`, `frame.ts` | Routes, MCP, the sandboxed page |
@@ -621,7 +641,7 @@ For the list, with 10,000 documents in 200 folders on the same machine, the serv
 | `app.json`, `src/desktop.ts` | The same server as a desktop app, with a pass and a secret of its own. Not in the package |
 | `types/` | What is offered to a page around it, an agent and a type's own viewer, as types |
 | `src/client.ts`, `src/web/` | The client, the viewer with the chat, and `embedArtifact` |
-| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, and `agent.js`, the mark of an agent |
+| `src/web/parts/` | What the viewer is drawn with: icons, letters, the cards for a new document, what was deleted, the connected agents, and `agent.js`, the mark of an agent |
 
 `npm test` runs the tests. `npm run test:e2e` packs it, installs it in the example and uses both from outside. `npm run typecheck` checks the types.
 
